@@ -1,0 +1,109 @@
+import { pool } from '../../config/database.js';
+import * as integrationMod from '../integrationService.js';
+
+let kvTableReady = false;
+
+async function ensureKvStateTable() {
+  if (kvTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS agent_kv_state (
+      state_key VARCHAR(180) PRIMARY KEY,
+      state_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+  `).catch(() => {});
+  kvTableReady = true;
+}
+
+async function resolveConnectorSecret(providerKey: string, envFallback = ''): Promise<string> {
+  if (envFallback) return envFallback;
+  try {
+    const res = await pool.query(
+      `SELECT config FROM external_connectors WHERE LOWER(provider_key) = LOWER($1) LIMIT 1;`,
+      [providerKey]
+    );
+    const cfg = res.rows[0]?.config || {};
+    return String(cfg.api_key || cfg.auth_token || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = false) {
+  const cleanBase = (serverBaseUrl || process.env.SERVER_BASE_URL || 'http://127.0.0.1:3333').replace(/\/+$/, '');
+  const tavilyKey = await resolveConnectorSecret('tavily', process.env.TAVILY_API_KEY || '');
+
+  return {
+    BASE_URL: cleanBase,
+    NODE_ENV: process.env.NODE_ENV || 'development',
+    TAVILY_API_KEY: tavilyKey,
+    IS_PREFLIGHT: isPreflight,
+
+    sendWhatsApp: async (text: string, number?: string) => {
+      const target = String(number || '5567991289607').replace(/\D/g, '');
+      const message = String(text || '').trim();
+      if (!message) return { ok: false, error: 'Mensagem vazia.' };
+      if (isPreflight) {
+        return { ok: true, simulated: true, number: target, preview: message.slice(0, 120) };
+      }
+      const evoUrl = (process.env.EVOLUTION_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
+      const evoKey = process.env.EVOLUTION_API_KEY || 'jarvis-evolution-secret-2026';
+      const res = await fetch(`${evoUrl}/message/sendText/jarvis-whats`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: evoKey },
+        body: JSON.stringify({ number: target, text: message }),
+        signal: AbortSignal.timeout(10000)
+      });
+      return { ok: res.ok, status: res.status };
+    },
+
+    state: {
+      get: async (key: string, defaultValue: any = null) => {
+        await ensureKvStateTable();
+        const k = String(key || '').trim();
+        if (!k) return defaultValue;
+        const r = await pool.query('SELECT state_value FROM agent_kv_state WHERE state_key = $1;', [k]).catch(() => ({ rows: [] as any[] }));
+        return r.rows.length > 0 ? r.rows[0].state_value : defaultValue;
+      },
+      set: async (key: string, value: any) => {
+        await ensureKvStateTable();
+        const k = String(key || '').trim();
+        if (!k) return false;
+        await pool.query(
+          `INSERT INTO agent_kv_state (state_key, state_value, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = NOW();`,
+          [k, JSON.stringify(value ?? null)]
+        );
+        return true;
+      }
+    },
+
+    callConnector: async (providerKey: string, params: Record<string, any> = {}) => {
+      const execFn =
+        (integrationMod as any).executeExternalConnector ||
+        (integrationMod as any).default?.executeExternalConnector;
+      if (typeof execFn === 'function') {
+        return await execFn({
+          providerKey,
+          action: params.action || 'execute',
+          payload: params
+        });
+      }
+      return { success: false, error: 'Conector indisponível no runtime.' };
+    }
+  };
+}
+
+export async function executeDeterministicCode(
+  codeSnippet: string,
+  payload: any,
+  extraEnv: Record<string, any> = {},
+  isPreflight = false
+): Promise<any> {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const sdkEnv = await buildCodeRuntimeEnv(extraEnv?.BASE_URL, isPreflight);
+  const mergedEnv = { ...sdkEnv, ...extraEnv };
+  const runner = new AsyncFunction('payload', 'env', codeSnippet);
+  return await runner(payload, mergedEnv);
+}

@@ -1,3 +1,4 @@
+import { executeDeterministicCode } from '../agents/codeRuntimeSdk.js';
 // src/services/orchestrator/esteiraEspecialistas.ts
 import { pool } from '../../config/database.js';
 import OpenAI from 'openai';
@@ -129,7 +130,7 @@ export async function executarEsteiraEspecialistas(
       try {
         const codeToRun = currentAgent.code_snippet || currentAgent.script_code;
         const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-        const fn = new AsyncFunction('payload', 'env', codeToRun);
+        const fn = ((__code: string) => async (__p: any, __e: any) => executeDeterministicCode(__code, __p, typeof __e === 'object' && __e !== null ? __e : { environment: __e }, false))( codeToRun);
         let portaAtiva = 3333;
         try {
           portaAtiva = typeof getEnvRegisteredPort === 'function' ? getEnvRegisteredPort() : 3333;

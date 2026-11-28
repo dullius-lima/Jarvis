@@ -6,10 +6,7 @@
         <h1>🗂️ Arquitetura de Memória Neural em 3 Níveis</h1>
         <p>Inspecione e gerencie a retenção: Curto Prazo (Sessões), Médio Prazo (Episódica/Projetos) ou Longo Prazo (RAG Permanente).</p>
       </div>
-
-    <PainelGrafoECache />
-
-      <div class="actions-row" style="margin: 0;">
+<div class="actions-row" style="margin: 0;">
         <button
           v-if="nivelMemoriaAtivo === 'medio'"
           @click="exibirModalNovaEpisodica = true"
@@ -97,6 +94,8 @@
         🏛️ Longo Prazo (RAG Permanente)
       </button>
     </div>
+
+    <PainelGrafoECache />
 
     <!-- 1. PAINEL DE CURTO PRAZO (SESSÕES DE CHAT / EXISTENTE) -->
     <div v-if="nivelMemoriaAtivo === 'curto'" class="memory-layout">

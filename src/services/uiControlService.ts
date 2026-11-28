@@ -35,6 +35,18 @@ export async function tryHandleUiControlCommand(prompt: string, originDeviceId: 
   let action = '';
   let payload: Record<string, any> = {};
 
+  // 0.05 Organizar pasta no PC
+  if (/^(?:organiz[ae]|arrum[ae])\s+(?:a\s+|minha\s+)?pasta\s*(.*)/i.test(clean)) {
+    const m = clean.match(/^(?:organiz[ae]|arrum[ae])\s+(?:a\s+|minha\s+)?pasta\s*(.*)/i);
+    action = 'organize_folder';
+    payload = { path: stripDeviceSuffix((m?.[1] || '').replace(/^(?:de|do|da)\s+/i, '')) };
+  }
+  // 0.06 Abrir aba / site / link
+  else if (/^(?:abr[aei]|abrir)\s+(?:uma\s+)?(?:aba|site|link|p[aá]gina)\s+(?:do\s+|da\s+|no\s+|na\s+|para\s+|em\s+)?(.+)/i.test(clean)) {
+    const m = clean.match(/^(?:abr[aei]|abrir)\s+(?:uma\s+)?(?:aba|site|link|p[aá]gina)\s+(?:do\s+|da\s+|no\s+|na\s+|para\s+|em\s+)?(.+)/i);
+    action = 'open_url';
+    payload = { url: stripDeviceSuffix(m?.[1] || '') };
+  }
   // 0. Busca rápida de documentos no dispositivo
   if (/^(?:busc[ae]|procur[ae]|ach[ae]|encontr[ae]|vasculh[ae])\s+(?:o\s+|um\s+|meus?\s+)?(?:documento|arquivo|pdf|contrato|planilha|foto)s?\s*(.*)/i.test(clean)) {
     const m = clean.match(/^(?:busc[ae]|procur[ae]|ach[ae]|encontr[ae]|vasculh[ae])\s+(?:o\s+|um\s+|meus?\s+)?(?:documento|arquivo|pdf|contrato|planilha|foto)s?\s*(.*)/i);

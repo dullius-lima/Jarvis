@@ -613,7 +613,7 @@
 </template>
 
 <script setup lang="ts">
-import {ref, reactive, onMounted, computed} from 'vue';
+import {ref, reactive, onMounted, computed, watch } from 'vue';
 
 const ENDPOINTS_PADRAO: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
@@ -1373,6 +1373,15 @@ async function copyAgentWebhook(slug?: string) {
   }
 }
 // WEBHOOK_SCRIPT_END
+
+
+watch(() => agenteEmEdicao.value?.id || agenteEmEdicao.value?.slug, () => {
+  if (typeof saidaCronManual !== 'undefined') saidaCronManual.value = '';
+  if (typeof relatorioHacker !== 'undefined') relatorioHacker.value = '';
+  if (typeof sandboxResult !== 'undefined') sandboxResult.value = '';
+  if (typeof scheduleTestResult !== 'undefined') scheduleTestResult.value = '';
+  if (typeof testOutput !== 'undefined') testOutput.value = '';
+});
 
 </script>
 

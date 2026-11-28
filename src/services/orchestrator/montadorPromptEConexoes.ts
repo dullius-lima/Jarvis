@@ -1,3 +1,4 @@
+import { toolDelegarCriacaoSubagente, toolGerenciarPropostasHacker, toolGerenciarMemoria, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
 import { queryRelevantSubgraph } from "../knowledgeGraphService.js";
 import { ensureActiveWebMcpTools } from "../webMcpService.js";
 // src/services/orchestrator/montadorPromptEConexoes.ts
@@ -5,8 +6,7 @@ import { pool } from '../../config/database.js';
 import { searchVectorDocuments } from '../ragService.js';
 import { getCentralBrainConfig, sanitizeToolName } from './brainConfigAndUtils.js';
 import { getDynamicToolsCatalog } from './catalogAndDatabase.js';
-import { toolDelegarCriacaoSubagente, toolGerenciarMemoria,
-    toolRegistrarGrafoConhecimento, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
+
 
 export async function montarContextoEConexoes(
   userPrompt: string,
@@ -26,7 +26,7 @@ export async function montarContextoEConexoes(
     candidatosRes,
     todosAgentesRes,
     dadosCatalogoTools
-  ] = await Promise.all([
+  , propostasHackerRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
       .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 8;`, [sessionId])
@@ -64,7 +64,7 @@ export async function montarContextoEConexoes(
       .catch(() => ({ rows: [] as any[] })),
     pool.query(`SELECT * FROM ai_agents ORDER BY is_active DESC, id ASC;`).catch(() => ({ rows: [] as any[] })),
     getDynamicToolsCatalog()
-  ]);
+  , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
   const contextoTemporal = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:
@@ -289,21 +289,7 @@ export async function montarContextoEConexoes(
         }
       }
     },
-    {
-      type: 'function',
-      function: {
-        name: 'hacker_sec_agent',
-        description: 'Audita vulnerabilidades, rotas ou integridade do sistema.',
-        parameters: {
-          type: 'object',
-          properties: {
-            mode: { type: 'string', enum: ['red_team_audit', 'self_healing_debug', 'api_probe'] },
-            target_slug: { type: 'string' }
-          },
-          required: ['mode']
-        }
-      }
-    },
+    { type: 'function', function: { name: 'hacker_sec_agent', description: 'Agente Hacker: audita VM Oracle (vm_telemetry_audit), código src/ Read-Only (codebase_audit), falhas (self_healing_debug), segurança (red_team_audit), APIs (api_probe) e cria propostas (propose_improvement).', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['vm_telemetry_audit', 'codebase_audit', 'self_healing_debug', 'red_team_audit', 'propose_improvement', 'api_probe', 'sandbox_code_test', 'sandbox_code_patch_test', 'innovation_scout', 'full_system_gap_audit', 'batch_error_compiler'] }, target_slug: { type: 'string' }, target_path: { type: 'string' }, target_url: { type: 'string' }, custom_instruction: { type: 'string' }, proposal_type: { type: 'string', enum: ['agent_prompt_patch', 'create_or_update_agent', 'create_or_update_tool', 'jarvis_persona_rule'] }, proposal_title: { type: 'string' }, exact_change_json: { type: 'string' }, file_patches_json: { type: 'string' }, smoke_tests_json: { type: 'string' }, code_to_test: { type: 'string' }, topic: { type: 'string' }, auto_create_proposal: { type: 'boolean' }, batch_size: { type: 'number' }, max_batches: { type: 'number' }, reset_cursor: { type: 'boolean' }, estimated_ram_mb: { type: 'number' }, estimated_disk_mb: { type: 'number' } }, required: ['mode'] } } },
     {
       type: 'function',
       function: {
@@ -337,6 +323,8 @@ export async function montarContextoEConexoes(
     }
   );
 
+  
+  const blocoPropostasHacker = propostasHackerRes.rows.length > 0 ? `\n\n[PROPOSTAS DO AGENTE HACKER AGUARDANDO AUTORIZAÇÃO]:\n${propostasHackerRes.rows.map((p: any) => `- [#${p.id} | ${p.execution_id}] ${p.agent_name}: ${p.approval_prompt}`).join('\n')}\nREGRA: Discuta com o usuário e NUNCA chame gerenciar_propostas_hacker(acao="aprovar") sem ordem explícita.` : '';
   let promptSistemaCompleto = `${configuracaoCerebro.system_prompt}
 ${contextoTemporal}
 Identidade Autenticada / Locutor: ${activeSpeakerName} (${speakerRole})
@@ -390,6 +378,10 @@ ${contextoMemoriaCompleto}`;
   } catch {}
   // [WEBMCP_MONTADOR_END]
 
+  if (typeof promptSistemaCompleto === 'string') { promptSistemaCompleto += blocoPropostasHacker; }
+  if (typeof promptSistemaCompleto === 'string') {
+    promptSistemaCompleto += `\n\n[ROTEAMENTO EXCLUSIVO AGENTE HACKER]: Para verificar capacidade/telemetria da VM Oracle (CPU, RAM, disco, swap, PM2), auditar código-fonte em src/, depurar falhas ou criar propostas de melhoria, acione EXCLUSIVAMENTE a tool nativa "hacker_sec_agent" (nunca "cliente_direto_mcp").`;
+  }
   const _seenTools = new Set<string>();
   const toolsUnicas = tools.filter((t: any) => {
     const nm = t?.function?.name;

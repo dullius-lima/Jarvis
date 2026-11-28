@@ -16,6 +16,7 @@ import path from 'path';
 import fs from 'fs';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import observabilityRoutes from './routes/observabilityRoutes.js';
 import { transcribeWithLocalWhisper } from './services/whisperLocalService.js';
 import { processarExecucaoWorkflow } from './services/orchestratorService.js';
 
@@ -129,6 +130,7 @@ const messagingRoutes = resolveRouter(messagingRoutesMod);
 const app = express();
 app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3333);
+const IS_SANDBOX_MODE = process.env.SANDBOX_MODE === 'true';
 
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
@@ -612,6 +614,7 @@ app.get('/health', (_req: Request, res: Response) => {
   return res.json({
     status: 'online',
     timestamp: new Date().toISOString(),
+    sandboxMode: IS_SANDBOX_MODE,
     environment: process.env.NODE_ENV || 'development'
   });
 });
@@ -667,10 +670,12 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-syncModelsFromGistAndHealAgents().catch(() => {});
-setInterval(() => {
+if (!IS_SANDBOX_MODE) {
   syncModelsFromGistAndHealAgents().catch(() => {});
-}, 5 * 60 * 1000);
+  setInterval(() => {
+    syncModelsFromGistAndHealAgents().catch(() => {});
+  }, 5 * 60 * 1000);
+}
 
 const server = http.createServer(app);
 initBrainWebSocketServer(server);
@@ -688,15 +693,17 @@ app.post('/api/v1/queue/enqueue', async (req, res) => {
 
 startQueueWorker().catch(console.error);
 
-server.listen(PORT, async () => {
-  console.log(`🚀 Servidor backend e WebSocket Neural rodando na porta ${PORT}`);
+server.listen(PORT, IS_SANDBOX_MODE ? '127.0.0.1' : '0.0.0.0', async () => {
+  console.log(`🚀 Servidor backend e WebSocket Neural rodando na porta ${PORT} (Sandbox: ${IS_SANDBOX_MODE})`);
   try {
     await testConnection();
-    await initializeDatabaseSchema();
-    await initializeTriggerSchema();
-    startScheduleTriggerEngine();
-    startAgentWatchdog();
-    startMemoryAndBackupScheduler();
+    if (!IS_SANDBOX_MODE) {
+      await initializeDatabaseSchema();
+      await initializeTriggerSchema();
+      startScheduleTriggerEngine();
+      startAgentWatchdog();
+      startMemoryAndBackupScheduler();
+    }
   } catch (err: any) {
     console.error('❌ Falha na inicialização do banco/esquema:', err.message);
   }

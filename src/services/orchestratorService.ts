@@ -281,7 +281,7 @@ export async function processarExecucaoWorkflow(
             type: 'object',
             properties: {
               dispositivo: { type: 'string', enum: ['galaxy_s25', 'tv_sala', 'pc_windows', 'galaxy_watch'], description: 'Dispositivo alvo.' },
-              acao: { type: 'string', enum: ['open_app', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file'], description: 'Ação a executar na tela ou armazenamento.' },
+              acao: { type: 'string', enum: ['open_app', 'open_url', 'organize_folder', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file'], description: 'Ação a executar na tela ou armazenamento.' },
               valor: { type: 'string', description: 'Nome do app, texto para clicar/digitar, direção (up/down/left/right), tecla (back/home), termo de busca de arquivo ou caminho completo do arquivo.' }
             },
             required: ['acao']
@@ -485,6 +485,8 @@ export async function processarExecucaoWorkflow(
               const val = String(a.valor || '');
               const pld: Record<string, any> =
                 act === 'open_app' ? { app: val } :
+              act === 'open_url' ? { url: val } :
+              act === 'organize_folder' ? { path: val } :
                 act === 'scroll' ? { direction: val || 'down' } :
                 act === 'global' ? { key: val || 'back' } :
                 act === 'search_files' ? { query: val } :

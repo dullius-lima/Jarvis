@@ -1,0 +1,204 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import readline from 'readline';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
+const SERVER_HTTP = process.env.JARVIS_SERVER_URL || 'http://163.176.111.18';
+const SERVER_WS = SERVER_HTTP.replace(/^http/i, 'ws') + '/ws';
+const CONFIG_PATH = path.join(os.homedir(), '.jarvis-pc-device.json');
+
+function ask(q) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((r) => rl.question(q, (ans) => { rl.close(); r(ans.trim()); }));
+}
+
+async function runPs(script) {
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 15000, maxBuffer: 15 * 1024 * 1024 });
+  return String(stdout || '').trim();
+}
+
+async function ensurePaired() {
+  if (fs.existsSync(CONFIG_PATH)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      if (cfg?.deviceId && cfg?.deviceToken) return cfg;
+    } catch {}
+  }
+  console.log('\n=== PAREAMENTO DO PC WINDOWS COM O JARVIS ===');
+  console.log('Abra o painel (/settings.html) -> aba Dispositivos -> + Novo Dispositivo (Tipo: PC/Windows)');
+  const code = await ask('Digite o Codigo de Acesso (ex: JRV-XXXX-XXXX): ');
+  const resp = await fetch(`${SERVER_HTTP}/api/v1/devices/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pairingCode: code,
+      hardwareId: `win_${os.hostname()}`,
+      platform: 'windows',
+      deviceType: 'pc',
+      modelInfo: `${os.hostname()} (${os.release()})`
+    })
+  });
+  const data = await resp.json();
+  if (!data?.success) {
+    console.error('Falha no pareamento:', data?.error || 'Codigo invalido');
+    process.exit(1);
+  }
+  const cfg = { deviceId: data.deviceId, deviceToken: data.deviceToken, customName: data.customName };
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  console.log(`Pareado com sucesso: ${cfg.customName} (${cfg.deviceId})\n`);
+  return cfg;
+}
+
+async function executePcAction(action, payload) {
+  const act = String(action || '').toLowerCase();
+  const val = String(payload?.app || payload?.url || payload?.text || payload?.query || payload?.path || '').trim();
+
+  if (act === 'open_url') {
+    const u = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    await runPs(`Start-Process '${u.replace(/'/g, "''")}'`);
+    return `ACK:URL aberta no navegador do Windows: ${u}`;
+  }
+  if (act === 'open_app') {
+    const low = val.toLowerCase();
+    const map = {
+      whatsapp: 'whatsapp:',
+      chrome: 'chrome',
+      edge: 'msedge',
+      calculadora: 'calc',
+      bloco: 'notepad',
+      explorador: 'explorer',
+      pastas: 'explorer',
+      downloads: path.join(os.homedir(), 'Downloads'),
+      documentos: path.join(os.homedir(), 'Documents')
+    };
+    const target = map[low] || val;
+    await runPs(`Start-Process '${target.replace(/'/g, "''")}'`);
+    return `ACK:Aplicativo/local "${val}" aberto no Windows.`;
+  }
+  if (act === 'open_file') {
+    await runPs(`Start-Process '${val.replace(/'/g, "''")}'`);
+    return `ACK:Arquivo aberto no Windows: ${val}`;
+  }
+  if (act === 'search_files') {
+    const out = await runPs(`
+      $roots = @("$env:USERPROFILE\\Desktop", "$env:USERPROFILE\\Documents", "$env:USERPROFILE\\Downloads")
+      Get-ChildItem -Path $roots -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*${val.replace(/'/g, "''")}*' } |
+        Select-Object -First 8 -ExpandProperty FullName
+    `);
+    return out ? `TEXT:Arquivos encontrados no PC:\n${out}` : `TEXT:Nenhum arquivo encontrado com "${val}".`;
+  }
+  if (act === 'organize_folder') {
+    const folder = val && fs.existsSync(val) ? val : path.join(os.homedir(), 'Downloads');
+    const summary = await runPs(`
+      $dir = '${folder.replace(/'/g, "''")}'
+      $rules = @{
+        'Documentos' = @('.pdf','.doc','.docx','.txt','.xlsx','.xls','.csv','.ppt','.pptx');
+        'Imagens'    = @('.jpg','.jpeg','.png','.gif','.webp','.svg');
+        'Videos'     = @('.mp4','.mkv','.avi','.mov');
+        'Instaladores' = @('.exe','.msi','.zip','.rar','.7z')
+      }
+      $moved = 0
+      Get-ChildItem -Path $dir -File | ForEach-Object {
+        $ext = $_.Extension.ToLower()
+        foreach ($k in $rules.Keys) {
+          if ($rules[$k] -contains $ext) {
+            $dest = Join-Path $dir $k
+            if (!(Test-Path $dest)) { New-Item -ItemType Directory -Path $dest | Out-Null }
+            Move-Item -Path $_.FullName -Destination (Join-Path $dest $_.Name) -Force
+            $moved++
+            break
+          }
+        }
+      }
+      Write-Output "Organizados $moved arquivos em $dir"
+    `);
+    return `ACK:${summary}`;
+  }
+  if (act === 'read_screen') {
+    const titles = await runPs(`Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -First 12 -ExpandProperty MainWindowTitle`);
+    return titles ? `TEXT:Janelas abertas no PC Windows:\n${titles}` : 'TEXT:Nenhuma janela ativa detectada.';
+  }
+  if (act === 'tap_percent') {
+    const xPct = Number(payload?.xPct ?? 50), yPct = Number(payload?.yPct ?? 50);
+    await runPs(`
+      Add-Type -AssemblyName System.Windows.Forms
+      Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int c, int i);' -Name U32 -Namespace W
+      $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $x = [int]($b.Width * (${xPct} / 100.0))
+      $y = [int]($b.Height * (${yPct} / 100.0))
+      [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+      [W.U32]::mouse_event(2,0,0,0,0); [W.U32]::mouse_event(4,0,0,0,0)
+    `);
+    return `ACK:Clique executado no PC em ${xPct}%, ${yPct}%.`;
+  }
+  if (act === 'type_text' || act === 'type_and_search') {
+    const enter = act === 'type_and_search' ? '{ENTER}' : '';
+    await runPs(`
+      Add-Type -AssemblyName System.Windows.Forms
+      [System.Windows.Forms.SendKeys]::SendWait('${val.replace(/'/g, "''")}${enter}')
+    `);
+    return `ACK:Texto digitado no PC Windows.`;
+  }
+  if (act === 'scroll') {
+    const delta = payload?.direction === 'up' ? 360 : -360;
+    await runPs(`
+      Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int c, int i);' -Name U32 -Namespace W
+      [W.U32]::mouse_event(2048,0,0,${delta},0)
+    `);
+    return `ACK:Rolagem executada no PC.`;
+  }
+  if (act === 'global') {
+    const k = payload?.key === 'home' ? '^{ESC}' : payload?.key === 'recents' ? '%{TAB}' : '%{LEFT}';
+    await runPs(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${k}')`);
+    return `ACK:Atalho global executado no PC.`;
+  }
+  return `ACK:Comando ${act} recebido no PC.`;
+}
+
+async function captureScreenJpeg() {
+  const b64 = await runPs(`
+    Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    [Convert]::ToBase64String($ms.ToArray())
+  `);
+  return b64 ? `data:image/jpeg;base64,${b64}` : null;
+}
+
+async function connectLoop(cfg) {
+  const ws = new WebSocket(SERVER_WS);
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify({ type: 'register_device', deviceId: cfg.deviceId, deviceToken: cfg.deviceToken, platform: 'windows' }));
+  });
+  ws.addEventListener('message', async (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data || '{}'));
+      if (msg.type === 'device_auth_status') {
+        console.log(`Conectado na malha JARVIS como "${msg.customName || cfg.customName}"!`);
+      } else if (msg.type === 'UI_CONTROL' || msg.type === 'device_command') {
+        const result = await executePcAction(msg.action, msg.payload || msg).catch((e) => `ACK:Erro no PC: ${e.message}`);
+        if (msg.requestId) ws.send(JSON.stringify({ type: 'ui_ack', requestId: msg.requestId, result }));
+      } else if (msg.type === 'CAPTURE_SENSORY' && msg.requestId) {
+        const img = await captureScreenJpeg().catch(() => null);
+        ws.send(JSON.stringify({ type: 'sensory_frame', requestId: msg.requestId, imageBase64: img }));
+      }
+    } catch {}
+  });
+  ws.addEventListener('close', () => {
+    console.log('Desconectado. Reconectando em 4s...');
+    setTimeout(() => connectLoop(cfg), 4000);
+  });
+  ws.addEventListener('error', () => {});
+}
+
+const cfg = await ensurePaired();
+connectLoop(cfg);

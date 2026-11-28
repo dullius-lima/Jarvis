@@ -7,6 +7,8 @@ import {
   sanitizeToolName
 } from './brainConfigAndUtils.js';
 import { construirOuEvoluirSubagente } from '../agents/fabricaAgentesService.js';
+import { runHackerAgent, HackerTaskInput } from '../agents/hackerAgent.js';
+import { listarPropostasHacker, detalharPropostaHacker, aprovarEAplicarPropostaHacker, rejeitarPropostaHacker } from '../agents/hackerProposalExecutor.js';
 
 // ============================================================================
 // 1. META-TOOL DO SUBAGENTE ARQUITETO (CRIAÇÃO/AJUSTE DE AGENTES)
@@ -80,7 +82,23 @@ export const toolGerenciarMemoria = {
 /**
  * Registra o catálogo de Meta-Tools universais na chamada da LLM Central
  */
+export const toolGerenciarPropostasHacker = {
+  type: 'function' as const,
+  function: {
+    name: 'gerenciar_propostas_hacker',
+    description: 'Lista, detalha, aprova ou rejeita propostas do Agente Hacker. NUNCA use acao="aprovar" sem ordem explícita.',
+    parameters: { type: 'object', properties: { acao: { type: 'string', enum: ['listar', 'detalhar', 'aprovar', 'rejeitar'] }, proposta_id: { type: 'string' }, status_filtro: { type: 'string', enum: ['WAITING', 'APPROVED', 'REJECTED', 'ALL'] }, observacoes: { type: 'string' } }, required: ['acao'] }
+  }
+};
+export async function executarGerenciamentoPropostasHacker(params: any) {
+  const a = String(params?.acao || 'listar').toLowerCase();
+  if (a === 'detalhar') return await detalharPropostaHacker(String(params?.proposta_id || ''));
+  if (a === 'aprovar') return await aprovarEAplicarPropostaHacker(String(params?.proposta_id || ''), String(params?.observacoes || ''), params?.decidedBy || 'Matheus-Admin');
+  if (a === 'rejeitar') return await rejeitarPropostaHacker(String(params?.proposta_id || ''), String(params?.observacoes || ''), params?.decidedBy || 'Matheus-Admin');
+  return await listarPropostasHacker(params?.status_filtro || 'WAITING');
+}
 export function registrarMetaToolsDoBrain(tools: any[]) {
+  tools.push(toolGerenciarPropostasHacker);
   tools.push(toolDelegarCriacaoSubagente);
   tools.push(toolGerenciarMemoria);
 }
@@ -768,65 +786,13 @@ export async function atualizarPersonaAgenteOuJarvis(params: {
 // ============================================================================
 // SUÍTE DE SEGURANÇA E DIAGNÓSTICO (RED TEAM, PROBE E AUTO-CURA)
 // ============================================================================
-export async function executarSuiteSegurancaHacker(params?: {
-  mode?: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | string;
-  target_slug?: string;
-  target_url?: string;
-}) {
-  const modo = params?.mode || 'red_team_audit';
-
-  if (modo === 'self_healing_debug') {
-    const logsRecentes = await pool.query(`
-      SELECT agent_name, action_payload, response_payload, execution_time_ms, created_at
-      FROM agent_audit_logs
-      ORDER BY id DESC
-      LIMIT 5;
-    `).catch(() => ({ rows: [] as any[] }));
-
-    return {
-      success: true,
-      mode: 'self_healing_debug',
-      status: 'inspected',
-      ultimos_eventos: logsRecentes.rows,
-      diagnostico: 'Nenhum erro de colapso detectado nas últimas sessões de auditoria.'
-    };
-  }
-
-  if (modo === 'api_probe' && params?.target_url) {
-    try {
-      const inicio = Date.now();
-      const respostaProbe = await fetch(params.target_url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
-      return {
-        success: true,
-        mode: 'api_probe',
-        target_url: params.target_url,
-        http_status: respostaProbe.status,
-        latency_ms: Date.now() - inicio,
-        acessivel: respostaProbe.ok
-      };
-    } catch (err: any) {
-      return {
-        success: false,
-        mode: 'api_probe',
-        target_url: params.target_url,
-        error: err?.message || 'Timeout/Inacessível'
-      };
-    }
-  }
-
-  const agentesSemProtecao = await pool.query(`
-    SELECT count(*)::int as total
-    FROM ai_agents
-    WHERE is_active = true AND (endpoint_url IS NOT NULL AND auth_token IS NULL);
-  `).catch(() => ({ rows: [{ total: 0 }] }));
-
-  return {
-    success: true,
-    mode: 'red_team_audit',
-    status: 'audited',
-    agentes_sem_autenticacao: agentesSemProtecao.rows[0]?.total || 0,
-    message: 'Auditoria de segurança concluída. Nenhum vazamento de credenciais em plain-text detectado.'
-  };
+export async function executarSuiteSegurancaHacker(params?: Record<string, any>, callLLMHelper?: (sys: string, usr: string) => Promise<string>) {
+  return await runHackerAgent({ mode: (params?.mode as any) || 'self_healing_debug', target_slug: params?.target_slug, target_path: params?.target_path, target_url: params?.target_url, proposed_system_prompt: params?.proposed_system_prompt, proposed_endpoint_url: params?.proposed_endpoint_url, create_proposal: Boolean(params?.create_proposal), proposal_type: params?.proposal_type, proposal_title: params?.proposal_title, exact_change: params?.exact_change, exact_change_json: params?.exact_change_json,
+    file_patches: params?.file_patches,
+    file_patches_json: params?.file_patches_json,
+    smoke_tests: params?.smoke_tests,
+    smoke_tests_json: params?.smoke_tests_json,
+    code_to_test: params?.code_to_test, estimated_ram_mb: params?.estimated_ram_mb, estimated_disk_mb: params?.estimated_disk_mb, custom_instruction: params?.custom_instruction || params?.task_details, limit_logs: params?.limit_logs, topic: params?.topic, auto_create_proposal: params?.auto_create_proposal, batch_size: params?.batch_size, max_batches: params?.max_batches, reset_cursor: Boolean(params?.reset_cursor) }, callLLMHelper);
 }
 
 // ============================================================================

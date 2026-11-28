@@ -4,6 +4,8 @@ import { pool } from '../config/database.js';
 import { dispatchErrorTrigger } from '../services/errorTriggerService.js';
 import { executeScheduledAgent, matchesCronExpression } from '../services/scheduleTriggerService.js';
 
+import { listarPropostasHacker, aprovarEAplicarPropostaHacker, rejeitarPropostaHacker } from '../services/agents/hackerProposalExecutor.js';
+
 const router = Router();
 
 // 1. Listar histórico recente do Schedule Trigger e do Error Trigger
@@ -98,6 +100,25 @@ router.post('/schedule/validate-cron', (req: Request, res: Response) => {
     isValidFormat,
     matchesCurrentMinute: matchesNow
   });
+});
+
+
+router.get('/hacker-proposals', async (req: Request, res: Response) => {
+  try {
+    const data = await listarPropostasHacker(String(req.query.status || 'WAITING'));
+    return res.status(200).json(data);
+  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
+router.post('/hacker-proposals/:id/decision', async (req: Request, res: Response) => {
+  try {
+    const { decision, notes = '' } = req.body || {};
+    const dec = String(decision || '').toUpperCase();
+    const out = dec === 'APPROVED'
+      ? await aprovarEAplicarPropostaHacker(req.params.id, String(notes), 'Matheus-Admin')
+      : await rejeitarPropostaHacker(req.params.id, String(notes), 'Matheus-Admin');
+    return res.status(200).json(out);
+  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
 });
 
 export const triggerRoutes = router;

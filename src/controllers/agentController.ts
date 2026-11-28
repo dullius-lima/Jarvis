@@ -1,3 +1,4 @@
+import { executeDeterministicCode } from '../services/agents/codeRuntimeSdk.js';
 // src/controllers/agentController.ts
 import { Request, Response } from 'express';
 import { pool } from '../config/database.js';
@@ -164,7 +165,7 @@ export async function executeSingleAgentLogic(
 
   if (agent.agent_type === 'code' && codeToRun) {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const runner = new AsyncFunction('payload', 'env', codeToRun);
+    const runner = ((__code: string) => async (__p: any, __e: any) => executeDeterministicCode(__code, __p, typeof __e === 'object' && __e !== null ? __e : { environment: __e }, false))( codeToRun);
     outputResult = await runner(inputPayload, environment);
   } else if (agent.agent_type === 'mcp' && agent.endpoint_url) {
     const resolvedUrl = resolveDynamicUrl(agent.endpoint_url, brainConfig.server_base_url);

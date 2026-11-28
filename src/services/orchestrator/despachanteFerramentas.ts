@@ -6,7 +6,7 @@ import {
   createOrUpdateToolFromBrain,
   deleteToolConnectorFromBrain,
   updateAgentOrJarvisPersona,
-  executeHackerSecuritySuite,
+  executeHackerSecuritySuite, executarGerenciamentoPropostasHacker,
   executarDelegacaoSubagente,
   executarGerenciamentoMemoria
 } from './brainMetaTools.js';
@@ -397,19 +397,22 @@ export async function processarChamadasDeFerramentas(params: {
         continue;
       }
 
-      if (fnName === 'hacker_sec_agent') {
-        triggeredAgentName = 'Agente Hacker';
-        triggeredAgentId = 'hacker_sec_agent';
-        triggeredNodeType = 'code';
-        const res = await executeHackerSecuritySuite(argsParsed as any);
-        saidasFerramentasParaSintese.push({
-          step: saidasFerramentasParaSintese.length + 1,
-          toolName: fnName,
-          agentName: triggeredAgentName,
-          result: res
-        });
-        continue;
-      }
+    if (fnName === 'hacker_sec_agent') {
+      triggeredAgentName = 'Agente Hacker'; triggeredAgentId = 'hacker_sec_agent'; triggeredNodeType = 'code'; toolsUsadas.push('hacker_sec_agent');
+      const helper = async (sys: string, usr: string) => {
+        const out: any = await callOpenAICompatibleLLM({ provider: configuracaoCerebro.provider, model: configuracaoCerebro.model, apiKey: configuracaoCerebro.api_key, baseUrl: configuracaoCerebro.base_url, messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }], temperature: 0.15 });
+        return String(out?.choices?.[0]?.message?.content || '').trim();
+      };
+      const res = await executeHackerSecuritySuite(argsParsed as any, helper);
+      saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: fnName, agentName: triggeredAgentName, result: res });
+      continue;
+    }
+    if (fnName === 'gerenciar_propostas_hacker') {
+      triggeredAgentName = 'Governança Agente Hacker'; triggeredAgentId = 'gerenciar_propostas_hacker'; triggeredNodeType = 'code'; toolsUsadas.push('gerenciar_propostas_hacker');
+      const res = await executarGerenciamentoPropostasHacker({ ...(argsParsed as any), decidedBy: activeSpeakerName });
+      saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: fnName, agentName: triggeredAgentName, result: res });
+      continue;
+    }
 
       if (fnName === 'save_to_database') {
         triggeredAgentName = 'PostgreSQL Dinâmico';

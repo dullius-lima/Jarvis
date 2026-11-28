@@ -145,12 +145,7 @@ export async function requestLiveSensoryFrame(
   const intent = detectSensoryIntent(prompt, originDeviceId, sessionId);
   if (!intent.isVisual || intent.stopAction) return { frame: null, intent };
 
-  if (intent.targetDeviceId === 'pc_windows' && intent.modality === 'screen') {
-    const pcScreen = await captureActiveScreenBase64().catch(() => null);
-    if (pcScreen?.success && pcScreen.base64Image) {
-      return { frame: `data:image/jpeg;base64,${pcScreen.base64Image}`, intent };
-    }
-  }
+  // Captura de tela remota prioriza o nó conectado na malha /ws
 
   const requestId = `sens_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   console.log(`📡 [SensoryRouter] Solicitando ${intent.modality} (${intent.facing}) de ${intent.targetDeviceId} [${requestId}]`);

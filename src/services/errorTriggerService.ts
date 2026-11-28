@@ -16,6 +16,7 @@ export interface ErrorTriggerPayload {
 
 // Trava anti-loop para garantir que uma falha dentro do Error Trigger nunca gere recursão infinita
 let isHandlingErrorTrigger = false;
+const recentHackerAutoHeals = new Map<string, number>();
 
 /**
  * Emite evento visual para o Cérebro 3D de forma segura (sem risco de quebrar caso o módulo varie)
