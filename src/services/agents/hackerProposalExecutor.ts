@@ -60,9 +60,29 @@ export async function aprovarEAplicarPropostaHacker(identifier: string, notes = 
   } else if (pType === 'create_or_update_agent') {
     const slug = sanitizeToolName(exact.slug || exact.name || rec.agent_slug);
     const name = String(exact.name || slug).trim();
+    const aType = String(exact.agent_type || 'llm').toLowerCase();
     const tools = Array.isArray(exact.tools) ? exact.tools.map((t: any) => sanitizeToolName(String(t))) : [];
-    await pool.query(`INSERT INTO ai_agents (name, slug, agent_type, description, system_prompt, provider, model, icon, tools, is_active, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,TRUE,NOW()) ON CONFLICT (slug) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, system_prompt=EXCLUDED.system_prompt, tools=EXCLUDED.tools, is_active=TRUE, updated_at=NOW();`, [name, slug, String(exact.agent_type || 'llm'), String(exact.description || name), String(exact.system_prompt || ''), String(exact.provider || 'groq'), String(exact.model || 'llama-3.3-70b-versatile'), String(exact.icon || '🤖'), JSON.stringify(tools)]);
-    summary = `Especialista "${name}" (${slug}) criado/atualizado.`;
+    const prevAg = await pool.query('SELECT system_prompt, model, provider FROM ai_agents WHERE slug = $1 LIMIT 1;', [slug]).catch(() => ({ rows: [] as any[] }));
+    if (prevAg.rows.length > 0) {
+      await pool.query('INSERT INTO prompt_versions (target_slug, system_prompt, model, provider) VALUES ($1, $2, $3, $4);', [slug, prevAg.rows[0].system_prompt || '', prevAg.rows[0].model || '', prevAg.rows[0].provider || 'groq']).catch(() => {});
+    }
+    await pool.query(
+      `INSERT INTO ai_agents (name, slug, agent_type, description, system_prompt, provider, model, icon, tools, code_snippet, endpoint_url, http_method, is_active, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,TRUE,NOW())
+       ON CONFLICT (slug) DO UPDATE SET
+         name = EXCLUDED.name,
+         agent_type = EXCLUDED.agent_type,
+         description = EXCLUDED.description,
+         system_prompt = EXCLUDED.system_prompt,
+         tools = EXCLUDED.tools,
+         code_snippet = COALESCE(EXCLUDED.code_snippet, ai_agents.code_snippet),
+         endpoint_url = COALESCE(EXCLUDED.endpoint_url, ai_agents.endpoint_url),
+         http_method = COALESCE(EXCLUDED.http_method, ai_agents.http_method),
+         is_active = TRUE,
+         updated_at = NOW();`,
+      [name, slug, aType, String(exact.description || name), String(exact.system_prompt || ''), String(exact.provider || 'groq'), String(exact.model || 'llama-3.3-70b-versatile'), String(exact.icon || (aType === 'code' ? '💻' : '🤖')), JSON.stringify(tools), exact.code_snippet || null, exact.endpoint_url || null, String(exact.http_method || 'POST').toUpperCase()]
+    );
+    summary = `Especialista "${name}" (${slug}) atualizado para o modo ${aType.toUpperCase()} com backup.`;
   } else if (pType === 'create_or_update_tool') {
     const key = sanitizeToolName(exact.provider_key || exact.name || 'hacker_tool');
     const name = String(exact.name || key).trim();

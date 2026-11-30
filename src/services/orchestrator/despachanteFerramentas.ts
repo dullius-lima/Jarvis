@@ -760,14 +760,40 @@ export async function processarChamadasDeFerramentas(params: {
   }
 
   if (!textoFinal && saidasFerramentasParaSintese.length > 0) {
-    textoFinal = saidasFerramentasParaSintese
-      .map((s) => {
-        const corpo = typeof s.result === "string" ? limparRelatorioInterno(s.result) : JSON.stringify(s.result);
-        return `**${s.agentName || s.toolName}:**\n${corpo}`;
-      })
-      .join("\n\n");
-  } else if (textoFinal) {
-    textoFinal = limparRelatorioInterno(textoFinal);
+    const ultimoItem = saidasFerramentasParaSintese[saidasFerramentasParaSintese.length - 1];
+    const resTxt = typeof ultimoItem.result === 'string' ? ultimoItem.result.trim() : '';
+    if (resTxt.length > 0 && !resTxt.startsWith('{') && !resTxt.startsWith('[')) {
+      textoFinal = resTxt;
+    } else {
+      try {
+        const sinteseDireta: any = await callOpenAICompatibleLLM({
+          provider: configuracaoCerebro.provider,
+          model: configuracaoCerebro.model,
+          apiKey: configuracaoCerebro.api_key,
+          baseUrl: configuracaoCerebro.base_url,
+          messages: [
+            {
+              role: 'system',
+              content: `Você é o JARVIS respondendo para ${activeSpeakerName}. Sintetize em português natural, claro e objetivo os resultados técnicos abaixo. Se houver [CONTRATO_FALHA_REAL], explique o motivo da falha sem inventar sucesso. NUNCA retorne JSON cru nem deixe a resposta vazia.`
+            },
+            {
+              role: 'user',
+              content: `Pedido original: "${userPrompt}"\n\nResultados obtidos:\n${resumoPassosExecutados}`
+            }
+          ],
+          temperature: 0.2
+        });
+        textoFinal = String(sinteseDireta?.choices?.[0]?.message?.content || '').trim();
+      } catch {}
+
+      if (!textoFinal) {
+        const rawJson = JSON.stringify(saidasFerramentasParaSintese.map((s) => s.result));
+        textoFinal =
+          rawJson === '[]' || rawJson === '[""]' || rawJson === '[null]'
+            ? `Concluí a execução de ${triggeredAgentName}, mas não houve dados textuais retornados.`
+            : `Retorno técnico de ${triggeredAgentName}: ${rawJson.slice(0, 800)}`;
+      }
+    }
   }
 
   return {

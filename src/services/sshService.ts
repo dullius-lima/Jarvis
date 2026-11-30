@@ -68,6 +68,29 @@ export async function executeSshCommand(
     ? `cd ${payload.workingDirectory} && ${payload.command}`
     : payload.command;
 
+  // Execução local direta quando o alvo é a própria VM Oracle (evita falha de handshake SSH em 127.0.0.1)
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+    const { exec } = await import('child_process');
+    return await new Promise<SshCommandResult>((resolve) => {
+      exec(
+        finalCommand,
+        { timeout: payload.timeoutMs || 20000, maxBuffer: 5 * 1024 * 1024 },
+        (err: any, stdout: string, stderr: string) => {
+          const exitCode = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
+          resolve({
+            success: exitCode === 0,
+            host,
+            command: finalCommand,
+            exitCode,
+            stdout: String(stdout || '').trim(),
+            stderr: String(stderr || err?.message || '').trim(),
+            executionTimeMs: Date.now() - startTime
+          });
+        }
+      );
+    });
+  }
+
   // Carrega dinamicamente o módulo ssh2
   let Client: any;
   try {

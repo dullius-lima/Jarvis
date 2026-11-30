@@ -2,13 +2,14 @@ import { pool } from '../../config/database.js';
 import { createWorkflowWaitState } from '../waitApprovalService.js';
 import { emitBrainLinkEvent } from '../brainSocketService.js';
 import { evaluateVmResourceBudget, listProjectTreeSafe, readProjectFileSafe } from './vmTelemetryService.js';
+import { runTokenCostOptimizer } from './tokenOptimizerService.js';
 import { runBatchErrorCompiler } from './logBatchAuditorService.js';
 import { runInnovationScout } from './innovationScoutService.js';
 import { runIsolatedScriptSandbox, runWorktreeBackendSandbox, FilePatch, SmokeTestItem } from './sandboxRunnerService.js';
 import type { HackerProposalType } from './hackerProposalExecutor.js';
 
 export interface HackerTaskInput {
-  mode: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler';
+  mode: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler' | 'cost_optimizer';
   target_slug?: string; target_path?: string; target_url?: string; code_to_test?: string;
   proposed_system_prompt?: string; proposed_endpoint_url?: string; create_proposal?: boolean;
   proposal_type?: HackerProposalType; proposal_title?: string; exact_change?: Record<string, any>;
@@ -92,6 +93,14 @@ export async function runHackerAgent(input: HackerTaskInput, callLLMHelper?: (sy
 
   if (mode === 'innovation_scout') {
     return await runInnovationScout({ topic: input.topic, auto_create_proposal: input.auto_create_proposal, custom_instruction: input.custom_instruction }, callLLMHelper);
+  }
+
+  if (mode === 'cost_optimizer') {
+    return await runTokenCostOptimizer({
+      target_slug: input.target_slug,
+      create_proposal: input.create_proposal,
+      custom_instruction: input.custom_instruction
+    }, callLLMHelper);
   }
 
   if (mode === 'batch_error_compiler') {
@@ -193,7 +202,7 @@ Analise TODOS os logs (auditErrors, errorTriggerLogs e pm2Tail) e compare com ex
 
     const sbxRes = await runWorktreeBackendSandbox({ patches, smokeTests: smokes, sandboxPort: 3334 });
     if (!sbxRes.passed) {
-      return { success: false, mode: 'SANDBOX_CODE_PATCH_TEST', sandbox_report: sbxRes, message: 'O teste na segunda janela (porta 3334) falhou. Nenhuma proposta foi aberta.' };
+      return { success: false, mode: 'SANDBOX_CODE_PATCH_TEST', sandbox_report: sbxRes, available_src_files: listProjectTreeSafe('src', 120), message: 'O teste na segunda janela (porta 3334) falhou. Use apenas caminhos listados em available_src_files ou cost_optimizer para agentes do banco.' };
     }
 
     const budget = await evaluateVmResourceBudget(Number(input.estimated_ram_mb) || 20, Number(input.estimated_disk_mb) || 5);
