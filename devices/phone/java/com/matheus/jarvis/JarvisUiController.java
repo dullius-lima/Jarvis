@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class JarvisUiController {
+    private static Context appCtx;
     private static String norm(String s) {
         if (s == null) return "";
         return Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
@@ -26,63 +27,107 @@ public class JarvisUiController {
     }
 
     public static void execute(Context ctx, JSONObject obj) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         String reqId = obj.optString("requestId", "");
         String action = obj.optString("action", "");
         JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
 
         if ("search_files".equals(action)) {
             String q = obj.optString("query", "").trim();
-            postAck(reqId, "ACK:" + searchLocalFiles(q));
+            postAck(ctx, reqId, "ACK:" + searchLocalFiles(q));
             return;
         }
         if ("open_file".equals(action)) {
             String path = obj.optString("path", "").trim();
-            postAck(reqId, "ACK:" + openLocalFile(ctx, path));
+            postAck(ctx, reqId, "ACK:" + openLocalFile(ctx, path));
+            return;
+        }
+        if ("open_and_read".equals(action)) {
+            String app = obj.optString("app", "").trim();
+            boolean opened = (acc != null && acc.launchApp(app));
+            if (!opened) {
+                String res = JarvisAppLauncher.openByName(ctx, app);
+                opened = (res != null && !res.toLowerCase().contains("não encontrei"));
+            }
+            if (!opened) {
+                postAck(ctx, reqId, "ERR:Não encontrei o aplicativo '" + app + "' instalado no Galaxy S25.");
+                return;
+            }
+            new Thread(() -> {
+                try { Thread.sleep(1800); } catch (Exception ignored) {}
+                JarvisAccessibilityService liveAcc = JarvisAccessibilityService.instance;
+                if (liveAcc == null) {
+                    postAck(ctx, reqId, "ACK:Abri " + app + ", mas a Acessibilidade do JARVIS Core está desativada.");
+                    return;
+                }
+                String screenTxt = liveAcc.readScreenText();
+                postAck(ctx, reqId, "TEXT:" + screenTxt);
+            }).start();
+            return;
+        }
+        if ("open_and_search".equals(action)) {
+            String app = obj.optString("app", "").trim();
+            String txt = obj.optString("text", "").trim();
+            boolean opened = (acc != null && acc.launchApp(app));
+            if (!opened) {
+                String res = JarvisAppLauncher.openByName(ctx, app);
+                opened = (res != null && !res.toLowerCase().contains("não encontrei"));
+            }
+            if (!opened) {
+                postAck(ctx, reqId, "ERR:Não encontrei o aplicativo '" + app + "' instalado no Galaxy S25.");
+                return;
+            }
+            new Thread(() -> {
+                try { Thread.sleep(1600); } catch (Exception ignored) {}
+                JarvisAccessibilityService liveAcc = JarvisAccessibilityService.instance;
+                boolean ok = (liveAcc != null && liveAcc.inputTextAndSearch(txt, true));
+                postAck(ctx, reqId, ok ? "ACK:Abri " + app + " e pesquisei por '" + txt + "'." : "ACK:Abri " + app + ", mas a barra de pesquisa não respondeu para '" + txt + "'.");
+            }).start();
             return;
         }
         if ("open_app".equals(action)) {
             String app = obj.optString("app", obj.optString("text", "")).trim();
             if (acc != null && acc.launchApp(app)) {
-                postAck(reqId, "ACK:Aplicativo '" + app + "' aberto.");
+                postAck(ctx, reqId, "ACK:Aplicativo '" + app + "' aberto.");
                 return;
             }
             String res = JarvisAppLauncher.openByName(ctx, app);
-            postAck(reqId, "ACK:" + (res != null ? res : "Não consegui abrir " + app));
+            postAck(ctx, reqId, "ACK:" + (res != null ? res : "Não consegui abrir " + app));
             return;
         }
 
         if (acc == null) {
-            postAck(reqId, "ACK:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
+            postAck(ctx, reqId, "ACK:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
             return;
         }
 
         if ("read_screen".equals(action)) {
-            postAck(reqId, "TEXT:" + acc.readScreenText());
+            postAck(ctx, reqId, "TEXT:" + acc.readScreenText());
             return;
         }
         if ("click_text".equals(action)) {
             String target = obj.optString("text", "");
             boolean ok = acc.clickByText(target);
-            postAck(reqId, ok ? "ACK:Cliquei em " + target + "." : "ACK:Não encontrei '" + target + "' clicável na tela.");
+            postAck(ctx, reqId, ok ? "ACK:Cliquei em " + target + "." : "ACK:Não encontrei '" + target + "' clicável na tela.");
             return;
         }
         if ("tap_percent".equals(action)) {
             float x = (float) obj.optDouble("xPct", 50.0);
             float y = (float) obj.optDouble("yPct", 50.0);
             boolean ok = acc.tapPercent(x, y);
-            postAck(reqId, ok ? "ACK:Toque executado." : "ACK:Falha ao tocar na coordenada.");
+            postAck(ctx, reqId, ok ? "ACK:Toque executado." : "ACK:Falha ao tocar na coordenada.");
             return;
         }
         if ("scroll".equals(action)) {
             acc.scrollScreen(obj.optString("direction", "down"));
-            postAck(reqId, "ACK:Tela rolada.");
+            postAck(ctx, reqId, "ACK:Tela rolada.");
             return;
         }
         if ("type_text".equals(action) || "type_and_search".equals(action)) {
             String txt = obj.optString("text", "");
             boolean submit = "type_and_search".equals(action);
             boolean ok = acc.inputText(txt, submit);
-            postAck(reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ACK:Nenhum campo editável encontrado na tela.");
+            postAck(ctx, reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ACK:Nenhum campo editável encontrado na tela.");
             return;
         }
         if ("global".equals(action)) {
@@ -92,7 +137,7 @@ public class JarvisUiController {
             else if ("recents".equals(key)) code = AccessibilityService.GLOBAL_ACTION_RECENTS;
             else if ("notifications".equals(key)) code = AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
             acc.performGlobalAction(code);
-            postAck(reqId, "ACK:Navegação executada.");
+            postAck(ctx, reqId, "ACK:Navegação executada.");
         }
     }
 
@@ -146,18 +191,44 @@ public class JarvisUiController {
         }
     }
 
+
+
     private static void postAck(String requestId, String payload) {
+        postAck(appCtx, requestId, payload);
+    }
+
+    private static void postAck(Context ctx, String requestId, String payload) {
         if (requestId == null || requestId.isEmpty()) return;
+        final Context useCtx = (ctx != null) ? ctx.getApplicationContext() : appCtx;
         new Thread(() -> {
             try {
+                String devId = "phone_galaxy_s25_2591";
+                String devToken = "";
+                if (useCtx != null) {
+                    try {
+                        Class<?> idCls = Class.forName("com.matheus.jarvis.JarvisDeviceIdentity");
+                        Object dId = idCls.getMethod("getOrCreateDeviceId", Context.class).invoke(null, useCtx);
+                        if (dId != null && !dId.toString().isEmpty()) devId = dId.toString();
+                        Object dTok = idCls.getMethod("getDeviceToken", Context.class).invoke(null, useCtx);
+                        if (dTok != null) devToken = dTok.toString();
+                    } catch (Exception ignored) {
+                        android.content.SharedPreferences sp = useCtx.getSharedPreferences("jarvis_device_identity", Context.MODE_PRIVATE);
+                        devId = sp.getString("device_id", devId);
+                        devToken = sp.getString("device_token", "");
+                    }
+                }
                 HttpURLConnection c = (HttpURLConnection) new URL("http://163.176.111.18/api/v1/sensory/frame").openConnection();
                 c.setRequestMethod("POST");
                 c.setRequestProperty("Content-Type", "application/json");
-                c.setConnectTimeout(2500);
-                c.setReadTimeout(2500);
+                c.setRequestProperty("x-device-id", devId);
+                if (devToken != null && !devToken.isEmpty()) c.setRequestProperty("x-device-token", devToken);
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(3000);
                 c.setDoOutput(true);
                 JSONObject b = new JSONObject();
                 b.put("requestId", requestId);
+                b.put("deviceId", devId);
+                if (devToken != null && !devToken.isEmpty()) b.put("deviceToken", devToken);
                 b.put("imageBase64", payload);
                 try (OutputStream os = c.getOutputStream()) { os.write(b.toString().getBytes("UTF-8")); }
                 c.getResponseCode();
@@ -165,4 +236,5 @@ public class JarvisUiController {
             } catch (Exception ignored) {}
         }).start();
     }
+
 }

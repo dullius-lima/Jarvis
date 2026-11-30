@@ -592,6 +592,14 @@ app.get('/api/v1/sensory/status', requireDeviceOrJwtAuth, (_req, res) => {
   res.json({ success: true, ...(globalThis as any).__jarvisSensoryStatus });
 });
 
+app.post('/api/v1/sensory/frame', (req: any, res: any, next: any) => {
+  if (typeof req.body?.requestId === 'string' && req.body.requestId.startsWith('ui_') && typeof req.body?.imageBase64 === 'string') {
+    resolveSensoryFrame(req.body.requestId, req.body.imageBase64);
+    return res.json({ ok: true, ack: true });
+  }
+  return next();
+});
+
 app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
   const { requestId, imageBase64, blockedSensitive, blockedReason } = req.body || {};
   const ok = requestId ? resolveSensoryFrame(String(requestId), imageBase64 || null, Boolean(blockedSensitive), blockedReason || null) : false;

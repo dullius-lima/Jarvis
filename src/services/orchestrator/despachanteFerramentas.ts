@@ -403,7 +403,16 @@ export async function processarChamadasDeFerramentas(params: {
         const out: any = await callOpenAICompatibleLLM({ provider: configuracaoCerebro.provider, model: configuracaoCerebro.model, apiKey: configuracaoCerebro.api_key, baseUrl: configuracaoCerebro.base_url, messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }], temperature: 0.15 });
         return String(out?.choices?.[0]?.message?.content || '').trim();
       };
-      const res = await executeHackerSecuritySuite(argsParsed as any, helper);
+      const res = await Promise.race([
+        executeHackerSecuritySuite(argsParsed as any, helper),
+        new Promise((resolve) =>
+          setTimeout(() => resolve({
+            success: false,
+            timeout: true,
+            message: 'A auditoria do Agente Hacker excedeu 13s. Peça um modo específico (ex: self_healing_debug ou vm_telemetry_audit).'
+          }), 13000)
+        )
+      ]);
       saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: fnName, agentName: triggeredAgentName, result: res });
       continue;
     }

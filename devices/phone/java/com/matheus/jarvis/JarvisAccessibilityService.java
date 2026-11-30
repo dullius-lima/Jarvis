@@ -110,30 +110,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    public boolean typeInFocused(String txt) { return inputText(txt, false); }
-    public boolean inputText(String txt) { return inputText(txt, false); }
 
-    public boolean inputText(String txt, boolean submitSearch) {
-        if (SensitiveAppGuard.isProtectedNow()) return false;
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return false;
-        AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (target == null) {
-            target = findFirstEditable(root, 0);
-            if (target != null) {
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-            }
-        }
-        if (target == null) return false;
-        Bundle b = new Bundle();
-        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, txt);
-        boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-        if (ok && submitSearch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
-        }
-        return ok;
-    }
 
     public String dumpScreenText() {
         if (SensitiveAppGuard.isProtectedNow()) return "Bloqueado por segurança: aplicativo bancário/protegido ativo.";
@@ -181,45 +158,171 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return dispatchGesture(b.build(), null, null);
     }
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    private AccessibilityNodeInfo getTargetAppRoot() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                java.util.List<android.view.accessibility.AccessibilityWindowInfo> ws = getWindows();
+                if (ws != null) {
+                    for (android.view.accessibility.AccessibilityWindowInfo w : ws) {
+                        if (w == null || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r == null) continue;
+                        CharSequence pkg = r.getPackageName();
+                        if (pkg != null && "com.matheus.jarvis".equals(pkg.toString())) continue;
+                        return r;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return getRootInActiveWindow();
+    }
+
     public String readScreenText() {
         if (SensitiveAppGuard.isProtectedNow()) return "";
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return "";
         StringBuilder sb = new StringBuilder();
-        collect(root, sb, 0);
+        AccessibilityNodeInfo root = getTargetAppRoot();
+        if (root != null) collect(root, sb, 0);
         return SensitiveAppGuard.sanitizeSensitiveText(sb.toString(), false);
     }
 
     private void collect(AccessibilityNodeInfo n, StringBuilder sb, int d) {
-        if (n == null || d > 14 || sb.length() > 1800) return;
+        if (n == null || d > 18 || sb.length() > 2600) return;
         String tag = n.isEditable() ? "[CAMPO] " : (n.isClickable() ? "[BTN] " : "");
-        if (n.getText() != null && n.getText().length() > 0) sb.append(tag).append(n.getText()).append(" | ");
-        else if (n.getContentDescription() != null && n.getContentDescription().length() > 0) sb.append(tag).append(n.getContentDescription()).append(" | ");
-        for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), sb, d + 1);
+        CharSequence txt = n.getText();
+        CharSequence desc = n.getContentDescription();
+        if (txt != null && txt.length() > 0) {
+            sb.append(tag).append(txt).append(" | ");
+        } else if (desc != null && desc.length() > 0) {
+            sb.append(tag).append(desc).append(" | ");
+        }
+        int c = n.getChildCount();
+        for (int i = 0; i < c; i++) {
+            AccessibilityNodeInfo ch = n.getChild(i);
+            if (ch != null) collect(ch, sb, d + 1);
+        }
     }
 
     public boolean launchApp(String name) {
-        String q = norm(name);
-        if (q.isEmpty()) return false;
-        if (q.equals("zap") || q.equals("whats")) q = "whatsapp";
-        if (q.equals("yt")) q = "youtube";
+        if (name == null || name.trim().isEmpty()) return false;
+        String q = java.text.Normalizer.normalize(name.toLowerCase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replaceAll("^(o|a|meu|minha)\\s+", "")
+                .replaceAll("\\s+(para mim|pra mim|por favor|agora)$", "")
+                .trim();
+        if (q.equals("zap") || q.equals("whats") || q.contains("wathapp") || q.contains("wattsapp") || q.contains("whatapp") || q.contains("watsapp")) q = "whatsapp";
         if (q.equals("insta")) q = "instagram";
-        Intent main = new Intent(Intent.ACTION_MAIN, null);
-        main.addCategory(Intent.CATEGORY_LAUNCHER);
-        String bestPkg = null;
-        for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(main, 0)) {
-            String label = norm(ri.loadLabel(getPackageManager()).toString());
-            String pkg = norm(ri.activityInfo.packageName);
-            if (label.equals(q) || label.contains(q) || pkg.contains(q)) {
-                bestPkg = ri.activityInfo.packageName;
-                if (label.equals(q)) break;
+        if (q.equals("yt")) q = "youtube";
+        if (q.equals("gogle") || q.equals("guugle")) q = "google";
+
+        android.content.pm.PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.ApplicationInfo> apps = pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA);
+        String exactPkg = null;
+        String partialPkg = null;
+        for (android.content.pm.ApplicationInfo app : apps) {
+            android.content.Intent launch = pm.getLaunchIntentForPackage(app.packageName);
+            if (launch == null) continue;
+            String label = java.text.Normalizer.normalize(pm.getApplicationLabel(app).toString().toLowerCase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+                    .replaceAll("\\p{InCombiningDiacriticalMarks}+", "").trim();
+            String pkgLow = app.packageName.toLowerCase(java.util.Locale.ROOT);
+            if (label.equals(q) || (q.equals("google") && pkgLow.equals("com.google.android.googlequicksearchbox"))) {
+                exactPkg = app.packageName;
+                break;
+            }
+            if (partialPkg == null && label.contains(q)) {
+                partialPkg = app.packageName;
             }
         }
+        String bestPkg = exactPkg != null ? exactPkg : partialPkg;
         if (bestPkg == null) return false;
-        Intent li = getPackageManager().getLaunchIntentForPackage(bestPkg);
+        android.content.Intent li = pm.getLaunchIntentForPackage(bestPkg);
         if (li == null) return false;
-        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        li.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         startActivity(li);
         return true;
     }
+
+    private AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo n, int d) {
+        if (n == null || d > 16) return null;
+        if (n.isEditable()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo r = findEditableNode(n.getChild(i), d + 1);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    private boolean clickSearchTrigger(AccessibilityNodeInfo n, int d) {
+        if (n == null || d > 16) return false;
+        String t = n.getText() != null ? n.getText().toString().toLowerCase() : "";
+        String desc = n.getContentDescription() != null ? n.getContentDescription().toString().toLowerCase() : "";
+        String combined = t + " " + desc;
+        if (combined.contains("pesquis") || combined.contains("search") || combined.contains("digite") || combined.contains("endere")) {
+            AccessibilityNodeInfo cur = n;
+            while (cur != null) {
+                if (cur.isClickable()) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                cur = cur.getParent();
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            if (clickSearchTrigger(n.getChild(i), d + 1)) return true;
+        }
+        return false;
+    }
+
+    public boolean inputText(String txt) {
+        return inputText(txt, false);
+    }
+
+    public boolean typeInFocused(String txt) {
+        return inputText(txt, false);
+    }
+
+    public boolean inputTextAndSearch(String txt, boolean submitSearch) {
+        return inputText(txt, submitSearch);
+    }
+
+    public boolean inputText(String txt, boolean submitSearch) {
+        if (SensitiveAppGuard.isProtectedNow() || txt == null) return false;
+        AccessibilityNodeInfo root = getTargetAppRoot();
+        if (root == null) return false;
+        AccessibilityNodeInfo target = findEditableNode(root, 0);
+        if (target == null) {
+            if (clickSearchTrigger(root, 0)) {
+                try { Thread.sleep(650); } catch (Exception ignored) {}
+                root = getTargetAppRoot();
+                if (root != null) {
+                    target = findEditableNode(root, 0);
+                }
+            }
+        }
+        if (target == null) return false;
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        android.os.Bundle b = new android.os.Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, txt);
+        boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+        if (ok && submitSearch && android.os.Build.VERSION.SDK_INT >= 30) {
+            try { Thread.sleep(250); } catch (Exception ignored) {}
+            target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+        }
+        return ok;
+    }
+
 }
