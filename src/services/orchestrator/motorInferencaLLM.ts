@@ -206,7 +206,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payloadGemini),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(90000)
     });
 
     if (resp.ok) {
@@ -258,7 +258,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     apiKey: apiKey || 'ollama',
     baseURL: resolvedBaseURL,
     defaultHeaders,
-    timeout: 35000
+    timeout: 90000
   });
 
   let modeloAlvo = creds.model;

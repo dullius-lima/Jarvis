@@ -1,4 +1,4 @@
-import { executarRegistroGrafoConhecimento } from "./brainMetaTools.js";
+import { executarRegistroGrafoConhecimento, executarRegistroConduta } from "./brainMetaTools.js";
 import { callWebMcpTool, ensureActiveWebMcpTools } from "../webMcpService.js";
 // src/services/orchestrator/despachanteFerramentas.ts
 import { sanitizeToolName } from './brainConfigAndUtils.js';
@@ -118,7 +118,7 @@ export async function processarChamadasDeFerramentas(params: {
     cicloOrquestrador++;
 
     // __FANOUT_REACT_PARALELO__
-    const _ehSequencialExplicito = /\b(depois|em seguida|após|apos|então|entao|encaminh\w+|mand\w+|envi\w+)\b/i.test(userPrompt);
+    const _ehSequencialExplicito = /\b(depois|em seguida|após|apos|então|entao|encaminh\w+|mand\w+|envi\w+|google\s*docs|docs|documento|relat[oó]rio|gerar)\b/i.test(userPrompt);
     if (filaToolCallsAtual.length > 1 && !_ehSequencialExplicito) {
       const _pares = filaToolCallsAtual
         .filter((tc: any) => tc.type === "function")
@@ -127,6 +127,7 @@ export async function processarChamadasDeFerramentas(params: {
           let agArgs: Record<string, any> = {};
           try { agArgs = JSON.parse(tc.function?.arguments || "{}"); } catch { agArgs = { task_details: tc.function?.arguments }; }
           if (!agArgs.task_details) agArgs.task_details = userPrompt;
+          else if (userPrompt.length > 180 && !String(agArgs.task_details).includes(userPrompt.slice(0, 80))) agArgs.task_details += '\n\n[CARTEIRA COMPLETA]:\n' + userPrompt;
           if (!agArgs.query) agArgs.query = agArgs.symbol || userPrompt;
           const alv = normalizar(fn);
           const ag = agentesAtivos.find((a: any) => normalizar(a.slug) === alv || normalizar(a.name) === alv);
@@ -226,6 +227,8 @@ export async function processarChamadasDeFerramentas(params: {
       }
       if (!argsParsed.task_details) {
         argsParsed.task_details = userPrompt;
+      } else if (userPrompt.length > 180 && !String(argsParsed.task_details).includes(userPrompt.slice(0, 80))) {
+        argsParsed.task_details += '\n\n[CARTEIRA COMPLETA]:\n' + userPrompt;
       }
       if (!argsParsed.query) {
         argsParsed.query = argsParsed.symbol || userPrompt;
@@ -243,6 +246,7 @@ export async function processarChamadasDeFerramentas(params: {
       }
 
       // 0. Gestão Cognitiva de Memória (Curto, Médio e Longo Prazo)
+      if (fnName === "registrar_licao_conduta") { const rC=await executarRegistroConduta(argsParsed).catch((e:any)=>({success:false,message:e.message})); triggeredAgentName="JARVIS (Conduta)"; triggeredAgentId="registrar_licao_conduta"; toolsUsadas.push("registrar_licao_conduta"); saidasFerramentasParaSintese.push({step:saidasFerramentasParaSintese.length+1,toolName:"registrar_licao_conduta",agentName:triggeredAgentName,result:rC}); continue; }
       if (fnName === "registrar_grafo_conhecimento") {
         let gArgs: any = {};
         try { gArgs = JSON.parse(toolCall.function?.arguments || "{}"); } catch {}
@@ -787,7 +791,7 @@ export async function processarChamadasDeFerramentas(params: {
             },
             {
               role: 'user',
-              content: `Pedido original: "${userPrompt}"\n\nResultados obtidos:\n${resumoPassosExecutados}`
+              content: `Pedido original: "${userPrompt}"\n\nResultados obtidos:\n${saidasFerramentasParaSintese.map((x, i) => `Passo ${i+1} [${x.agentName || x.toolName}]: ${typeof x.result === 'string' ? x.result : JSON.stringify(x.result)}`).join('\n\n').slice(0, 14000)}`
             }
           ],
           temperature: 0.2

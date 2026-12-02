@@ -438,13 +438,13 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
         ...conversationThread.slice(-4),
         {
           role: 'user',
-          content: `Solicitação original do utilizador: "${userPrompt}"\nTarefa específica para você agora: ${
+          content: `Solicitação original integral do utilizador:\n"${userPrompt}"\n\nTarefa específica para você agora: ${
             typeof promptText === 'string' ? promptText : JSON.stringify(promptText)
           }${contextoEtapasAnteriores}`
         }
       ];
 
-      const MAX_TOOL_TURNS = 5;
+      const MAX_TOOL_TURNS = 10;
       let turnoAtual = 0;
       let respostaTextualEspecialista = '';
 
