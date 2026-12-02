@@ -93,9 +93,12 @@
       >
         🏛️ Longo Prazo (RAG Permanente)
       </button>
+      <button @click="mudarNivelMemoria('visao')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'visao' }]">👁️ Visão & Rotinas (Perfis/Placas)</button>
     </div>
 
     <PainelGrafoECache />
+
+    <PainelVisaoERotinas v-if="nivelMemoriaAtivo === 'visao'" />
 
     <!-- 1. PAINEL DE CURTO PRAZO (SESSÕES DE CHAT / EXISTENTE) -->
     <div v-if="nivelMemoriaAtivo === 'curto'" class="memory-layout">
@@ -288,7 +291,9 @@
 import PainelGrafoECache from './PainelGrafoECache.vue';
 import { ref, reactive, onMounted } from 'vue';
 
-type NivelMemoria = 'curto' | 'medio' | 'longo';
+import PainelVisaoERotinas from './PainelVisaoERotinas.vue';
+
+type NivelMemoria = 'curto' | 'medio' | 'longo' | 'visao';
 const nivelMemoriaAtivo = ref<NivelMemoria>('curto');
 
 function mudarNivelMemoria(nivel: NivelMemoria) {

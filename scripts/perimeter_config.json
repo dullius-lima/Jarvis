@@ -1,0 +1,176 @@
+{
+  "cam1": {
+    "key": "cam1",
+    "label": "Câmera 1 (Rua / Calçada)",
+    "entity_id": "camera.camera_1_sala_substream",
+    "fallback_ids": [
+      "camera.camera_1_sala_substream",
+      "camera.camera_1_sala_mainstream"
+    ],
+    "enabled": true,
+    "auto_watch": false,
+    "conf": 0.5,
+    "zones": [
+      {
+        "name": "Limite 1 (Calçada Inferior)",
+        "enabled": true,
+        "points": [
+          [
+            0.25,
+            0.75
+          ],
+          [
+            0.46,
+            0.76
+          ],
+          [
+            0.71,
+            0.99
+          ],
+          [
+            0.27,
+            1
+          ]
+        ]
+      },
+      {
+        "name": "Limite 2 (Calçada Superior)",
+        "enabled": true,
+        "points": [
+          [
+            0.02,
+            0.28
+          ],
+          [
+            0.35,
+            0.28
+          ],
+          [
+            0.55,
+            0.49
+          ],
+          [
+            0.02,
+            0.49
+          ]
+        ]
+      }
+    ]
+  },
+  "cam2": {
+    "key": "cam2",
+    "label": "Câmera 2 (Portão)",
+    "entity_id": "camera.camera_2_mainstream",
+    "fallback_ids": [
+      "camera.camera_2_mainstream",
+      "camera.camera_2_substream"
+    ],
+    "enabled": true,
+    "auto_watch": true,
+    "conf": 0.3,
+    "zones": [
+      {
+        "name": "Limite 1 (Portão / Pátio)",
+        "enabled": true,
+        "points": [
+          [
+            0.03,
+            0.7
+          ],
+          [
+            0.98,
+            0.74
+          ],
+          [
+            0.91,
+            1
+          ],
+          [
+            0.02,
+            0.98
+          ]
+        ]
+      },
+      {
+        "name": "Limite 2 (Área Superior)",
+        "enabled": true,
+        "points": [
+          [
+            0.62,
+            0.05
+          ],
+          [
+            0.53,
+            0.49
+          ],
+          [
+            0.87,
+            0.48
+          ],
+          [
+            0.96,
+            0.1
+          ]
+        ]
+      }
+    ]
+  },
+  "cam3": {
+    "key": "cam3",
+    "label": "Câmera 3 (Varanda Lateral)",
+    "entity_id": "camera.camera_3_mainstream",
+    "fallback_ids": [
+      "camera.camera_3_mainstream",
+      "camera.camera_3_substream"
+    ],
+    "enabled": true,
+    "auto_watch": true,
+    "conf": 0.5,
+    "zones": [
+      {
+        "name": "Limite 1 (Garagem)",
+        "enabled": true,
+        "points": [
+          [
+            0.04,
+            0.5
+          ],
+          [
+            0.96,
+            0.5
+          ],
+          [
+            0.96,
+            0.98
+          ],
+          [
+            0.04,
+            0.98
+          ]
+        ]
+      },
+      {
+        "name": "Limite 2 (Corredor Lateral)",
+        "enabled": true,
+        "points": [
+          [
+            0.42,
+            0.06
+          ],
+          [
+            0.78,
+            0.06
+          ],
+          [
+            0.78,
+            0.49
+          ],
+          [
+            0.42,
+            0.49
+          ]
+        ]
+      }
+    ]
+  }
+}

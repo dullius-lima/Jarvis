@@ -1,3 +1,6 @@
+import { streamTextSentencesToWs } from './services/voiceStreamService.js';
+import visionAccessRoutes from "./routes/visionAccessRoutes.js";
+import networkDiscoveryRoutes from './routes/networkDiscoveryRoutes.js';
 import knowledgeCacheRoutes from "./routes/knowledgeCacheRoutes.js";
 import { asyncWebhookQueueMiddleware } from './services/queue/webhookQueueBridge.js';
 import { queueRouter } from './routes/queueRoutes.js';
@@ -145,6 +148,7 @@ app.get('/download/jarvis-watch.apk', (_req, res) => res.download('/home/ubuntu/
 const authRateLimiter = createRateLimiter(15, 60 * 1000);
 const webhookRateLimiter = createRateLimiter(120, 60 * 1000);
 
+app.use('/api/v1/network-nodes', networkDiscoveryRoutes);
 app.use('/api/v1/auth', authRateLimiter, authRoutes);
 
 // __SYNC_AGENT_SCHEDULE_FIELDS__
@@ -348,6 +352,27 @@ app.post('/api/v1/audio/voice-sample', requireJwtAuth, async (req: Request, res:
 
 // Síntese de fala offline / TTS
 app.post('/api/v1/audio/speak', async (req: Request, res: Response) => {
+    try {
+      const _haUrl = (process.env.HOME_ASSISTANT_URL || 'http://127.0.0.1:8123').replace(/\/$/, '');
+      const _haTok = (process.env.HOME_ASSISTANT_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ').replace(/^Bearer\s+/i, '').trim();
+      const _b = req.body || {};
+      if (_b.entity_id && _b.message) {
+        const _alexaRes = await fetch(`${_haUrl}/api/services/notify/alexa_media`, {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${_haTok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: String(_b.message),
+            target: [String(_b.entity_id)],
+            data: { type: 'tts' }
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (_alexaRes.ok) {
+          return res.json({ success: true, provider: 'alexa_media', entity_id: _b.entity_id, message: 'Mensagem enviada para a Alexa.' });
+        }
+      }
+    } catch (_e) {}
+
   try {
     const { text, mode = 'auto', voice = '', rate = '', pitch = '' } = req.body || {};
     if (!text) return res.status(400).json({ success: false, error: 'Texto obrigatório.' });
@@ -689,7 +714,8 @@ const server = http.createServer(app);
 initBrainWebSocketServer(server);
 
 app.use('/api/v1/queue', queueRouter);
-app.use('/api/v1/webhook', asyncWebhookQueueMiddleware);
+app.use("/api/v1/vision", visionAccessRoutes);
+app.use("/api/v1/webhook", asyncWebhookQueueMiddleware);
 app.post('/api/v1/queue/enqueue', async (req, res) => {
   try {
     const { jobType, payload, priority, delaySeconds } = req.body || {};

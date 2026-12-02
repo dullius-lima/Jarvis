@@ -212,7 +212,79 @@ export async function processarExecucaoWorkflow(
 
   const hasFrame = Boolean(sensoryInput?.webcamFrame || sensoryInput?.screenFrame || sensoryInput?.sensorData?.webcamFrame || sensoryInput?.sensorData?.screenFrame);
   let offlineTarget: string | undefined;
-  if (!hasFrame && sCheck.isVisual) {
+
+
+
+  // Interfone por voz: faz o JARVIS falar diretamente no alto-falante das câmeras iCSee (porta 34567)
+  const __camTalkMatch = (userPrompt || '').match(
+    /(?:fala|falar|diz|dizer|avisa|avisar|manda\s+um\s+recado|comunica)\s+(?:na\s+|pela\s+|no\s+)?(?:c[aâ]mera\s*(1|um|primeira|2|dois|segunda|3|tr[eê]s|terceira|de\s+fora|externa|da\s+frente)|lado\s+de\s+fora)(?:\s*[:,-]\s*|\s+que\s+|\s+dizendo\s+)(.+)$/i
+  );
+  if (__camTalkMatch) {
+    const targetRaw = (__camTalkMatch[1] || '1').toLowerCase();
+    const spokenText = (__camTalkMatch[2] || '').trim();
+    if (spokenText.length >= 2) {
+      const camIp = /2|dois|segunda/.test(targetRaw)
+        ? '192.168.3.32'
+        : /3|tr[eê]s|terceira/.test(targetRaw)
+        ? '192.168.3.34'
+        : '192.168.3.33';
+      const camFriendly = camIp === '192.168.3.33'
+        ? 'Câmera 1 do lado de fora'
+        : camIp === '192.168.3.32'
+        ? 'Câmera 2'
+        : 'Câmera 3';
+      try {
+        const fs = await import('fs');
+        const { execFile } = await import('child_process');
+        const { promisify } = await import('util');
+        const execFileAsync = promisify(execFile);
+
+        const ttsRes = await fetch('http://127.0.0.1:3333/api/v1/audio/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: spokenText })
+        });
+        const ttsJson: any = await ttsRes.json();
+        if (ttsJson?.audioBase64) {
+          const tmpFile = `/tmp/jarvis_cam_${Date.now()}.mp3`;
+          fs.writeFileSync(tmpFile, Buffer.from(ttsJson.audioBase64, 'base64'));
+          try {
+            await execFileAsync('python3', ['scripts/cam_speak.py', camIp, tmpFile], { timeout: 20000 });
+            return {
+              success: true,
+              triggeredSuccess: true,
+              agent: 'JARVIS (Interfone)',
+              agentId: 'jarvis_core',
+              nodeType: 'core',
+              memoryStored: false,
+              identity: activeSpeakerName,
+              sessionId,
+              response: `Mensagem transmitida na ${camFriendly}, Matheus.`,
+              executionTimeMs: Date.now() - startTime
+            };
+          } finally {
+            try { fs.unlinkSync(tmpFile); } catch {}
+          }
+        }
+      } catch (e: any) {
+        console.warn('⚠️ [CamTalk] Falha ao falar na câmera:', e?.message || e);
+      }
+    }
+  }
+
+  const forceHaCam = /(?:c[aâ]mera|cam)\s*(?:1|um|primeira|da\s+sala\s*1|de\s+fora|do\s+lado\s+de\s+fora|externa|da\s+frente|frente|rua|port[aã]o|quintal)|lado\s+de\s+fora|(?:c[aâ]mera|cam)\s*(?:2|dois|segunda|3|tr[eê]s|terceira)|c[aâ]meras\s+da\s+casa/i.test(userPrompt || '') && !/celular|telem[oó]vel|galaxy|frontal|traseira|selfie/i.test(userPrompt || '');
+  if (forceHaCam && sensoryInput) {
+    delete sensoryInput.screenFrame;
+    delete sensoryInput.webcamFrame;
+    if (sensoryInput.sensorData) {
+      delete sensoryInput.sensorData.screenFrame;
+      delete sensoryInput.sensorData.screenBase64;
+      delete sensoryInput.sensorData.webcamFrame;
+      delete sensoryInput.sensorData.faceFrameBase64;
+      delete sensoryInput.sensorData.imagePayload;
+    }
+  }
+  if ((!hasFrame || forceHaCam) && (sCheck.isVisual || forceHaCam)) {
     const liveCap = await requestLiveSensoryFrame(userPrompt, originDev, sessionId, sendToDeviceById);
     offlineTarget = liveCap.offlineDevice;
     if (liveCap.frame) {
@@ -222,6 +294,8 @@ export async function processarExecucaoWorkflow(
         sensoryInput.screenFrame = liveCap.frame;
         sensoryInput.sensorData.screenFrame = liveCap.frame;
       } else {
+        delete sensoryInput.screenFrame;
+        delete sensoryInput.sensorData.screenFrame;
         sensoryInput.webcamFrame = liveCap.frame;
         sensoryInput.sensorData.webcamFrame = liveCap.frame;
       }
@@ -238,6 +312,9 @@ export async function processarExecucaoWorkflow(
   }
 
   const visual = processarEntradaVisual(sensoryInput, userPrompt, activeSpeakerName);
+  if (forceHaCam && visual.frameAtivo) {
+    visual.instrucaoVisualSistema = '\n\n[CÂMERA DE VIGILÂNCIA RESIDENCIAL ATIVA - HOME ASSISTANT]: Esta imagem foi capturada em tempo real pela câmara de segurança da residência (Câmera 1 = lado de fora / área externa). Descreva objetivamente o que aparece na câmara sem mencionar telemóvel nem questionar a integração.';
+  }
   if (visual.ehPerguntaVisual && !visual.frameAtivo && offlineTarget) {
     return { success: true, triggeredSuccess: true, agent: 'JARVIS (Córtex Visual)', agentId: 'jarvis_vision', nodeType: 'core', executedTools: [], response: `Não consegui conectar ao sensor de ${offlineTarget} no momento. Abra o app JARVIS nesse aparelho para mantê-lo ativo na rede.`, executionTimeMs: Date.now() - inicioExecucao, data: null as any };
   }

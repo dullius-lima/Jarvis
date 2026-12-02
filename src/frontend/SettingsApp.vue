@@ -49,6 +49,7 @@
         >
           🔌 Conexões Externas &amp; IoT
         </button>
+        <button @click="abaAtiva = 'network'" :style="{ padding: '8px 12px', borderRadius: '9px', border: abaAtiva === 'network' ? '1px solid #38bdf8' : '1px solid #1e293b', background: abaAtiva === 'network' ? '#0c4a6e' : '#0f172a', color: '#e0f2fe', fontWeight: '700', fontSize: '12px', cursor: 'pointer' }">🌐 Rede & Nós IP</button>
 
         <button
           @click="abaAtiva = 'memory'"
@@ -94,6 +95,7 @@
       <AbaVozes v-else-if="abaAtiva === 'voices'" />
       <AbaAgentes v-else-if="abaAtiva === 'agents'" />
       <AbaConexoes v-else-if="abaAtiva === 'connectors'" />
+      <AbaRedeNos v-if="abaAtiva === 'network'" />
       <AbaMemoria v-else-if="abaAtiva === 'memory'" />
       <AbaDispositivos v-else-if="abaAtiva === 'devices'" />
       <AbaPreferencias v-else-if="abaAtiva === 'prefs'" />
@@ -103,6 +105,7 @@
 </template>
 
 <script setup lang="ts">
+import AbaRedeNos from './components/AbaRedeNos.vue';
 if (typeof window !== 'undefined' && (localStorage.getItem('jarvis_authenticated_session') !== 'true' || !localStorage.getItem('jarvis_auth_jwt_token'))) {
   window.location.href = '/';
 }
@@ -118,8 +121,8 @@ import AbaPreferencias from './components/settings/AbaPreferencias.vue';
 import AbaDispositivos from './components/settings/AbaDispositivos.vue';
 import AbaManual from './components/settings/AbaManual.vue';
 
-type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'memory' | 'devices' | 'prefs' | 'manual';
-const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'memory', 'devices', 'prefs', 'manual'];
+type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'network' | 'memory' | 'devices' | 'prefs' | 'manual';
+const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'network', 'memory', 'devices', 'prefs', 'manual'];
 const abaSalva = localStorage.getItem('jarvis_settings_tab') as TipoAba;
 const abaInicial: TipoAba = abasValidas.includes(abaSalva) ? abaSalva : 'brain';
 

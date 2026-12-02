@@ -42,6 +42,72 @@
       </button>
     </div>
   </section>
+
+    <!-- AUTOMAÇÃO NATIVA DE PERÍMETRO: PORTEIRO VOCAL & DISSUASÃO CASA VAZIA -->
+    <div class="card" style="margin-top:16px;border:1px solid #0284c7;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0;color:#38bdf8;">🎙️ Automação de Perímetro: Porteiro Vocal & Dissuasão (0 Tokens)</h3>
+          <p style="margin:4px 0 0 0;font-size:0.82rem;color:#94a3b8;">
+            Ferramentas nativas do aplicativo (<code>porteiro_vocal_alexa</code> e <code>dissuasao_casa_vazia</code>) acionadas automaticamente pelas câmeras ou vinculáveis a qualquer agente.
+          </p>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px;">
+        <label style="display:flex;align-items:center;gap:8px;background:#020617;padding:10px;border-radius:8px;border:1px solid #1e293b;cursor:pointer;">
+          <input type="checkbox" v-model="visAuto.porteiro_enabled" />
+          <span style="font-size:0.84rem;color:#f8fafc;font-weight:600;">🎙️ Porteiro Vocal & Luz Automática</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;background:#020617;padding:10px;border-radius:8px;border:1px solid #1e293b;cursor:pointer;">
+          <input type="checkbox" v-model="visAuto.dissuasao_enabled" />
+          <span style="font-size:0.84rem;color:#f8fafc;font-weight:600;">🚨 Dissuasão com Casa Vazia</span>
+        </label>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">
+        <div>
+          <label style="font-size:0.76rem;color:#94a3b8;display:block;margin-bottom:4px;">Alexa da Dissuasão</label>
+          <input v-model="visAuto.alexa_dissuasao" class="input-field" style="width:100%;" placeholder="media_player.cozinha" />
+        </div>
+        <div>
+          <label style="font-size:0.76rem;color:#94a3b8;display:block;margin-bottom:4px;">Volume Dissuasão (0.1 a 1.0)</label>
+          <input type="number" step="0.05" min="0.1" max="1" v-model.number="visAuto.volume_dissuasao" class="input-field" style="width:100%;" />
+        </div>
+        <div>
+          <label style="font-size:0.76rem;color:#94a3b8;display:block;margin-bottom:4px;">Silêncio Noturno (Início / Fim)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="number" min="0" max="23" v-model.number="visAuto.hora_silencio_inicio" class="input-field" style="width:50%;" />
+            <input type="number" min="0" max="23" v-model.number="visAuto.hora_silencio_fim" class="input-field" style="width:50%;" />
+          </div>
+        </div>
+        <div>
+          <label style="font-size:0.76rem;color:#94a3b8;display:block;margin-bottom:4px;">Luzes de Perímetro (separadas por vírgula)</label>
+          <input v-model="visLuzesTxt" class="input-field" style="width:100%;" />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label style="font-size:0.76rem;color:#94a3b8;display:block;margin-bottom:4px;">Sensores de Presença dos Moradores (Casa Vazia quando ambos OFF)</label>
+          <input v-model="visSensoresTxt" class="input-field" style="width:100%;" />
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+        <button @click="salvarVisAuto" class="btn-primary" :disabled="visSalvando">
+          {{ visSalvando ? '⏳ Salvando...' : '💾 Salvar Configurações no App' }}
+        </button>
+        <button @click="testarToolVisao('porteiro')" class="btn-primary" style="background:#0f766e;">
+          🎙️ Testar Porteiro Vocal
+        </button>
+        <button @click="testarToolVisao('dissuasao')" class="btn-primary" style="background:#b91c1c;">
+          🚨 Testar Dissuasão Casa Vazia
+        </button>
+      </div>
+
+      <div v-if="visMsg" class="feedback-box success" style="margin-top:10px;">
+        {{ visMsg }}
+      </div>
+    </div>
+
 </template>
 
 <script setup lang="ts">
@@ -87,6 +153,69 @@ async function salvarCredenciaisAcesso() {
     feedbackSeguranca.value = { type: 'error', message: '❌ Erro: ' + err.message };
   }
 }
+
+const visAuto = ref<any>({
+  porteiro_enabled: true,
+  dissuasao_enabled: true,
+  alexa_dissuasao: 'media_player.cozinha',
+  volume_dissuasao: 0.85,
+  som_alarme_alexa: 'amzn_sfx_scifi_alarm_01',
+  hora_silencio_inicio: 22,
+  hora_silencio_fim: 7,
+  cooldown_seg: 90
+});
+const visLuzesTxt = ref('switch.quarto_luz_da_varanda, switch.cozinha_luz_do_fundo');
+const visSensoresTxt = ref('binary_sensor.s25_de_matheus_presenca, binary_sensor.s23_ultra_de_estefana_presenca');
+const visSalvando = ref(false);
+const visMsg = ref('');
+
+async function carregarVisAuto() {
+  try {
+    const r = await fetch('/api/v1/vision/automation-config');
+    const j = await r.json();
+    if (j.success && j.config) {
+      visAuto.value = j.config;
+      visLuzesTxt.value = (j.config.luzes_perimetro || []).join(', ');
+      visSensoresTxt.value = (j.config.sensores_presenca || []).join(', ');
+    }
+  } catch {}
+}
+
+async function salvarVisAuto() {
+  visSalvando.value = true;
+  visMsg.value = '';
+  try {
+    const payload = {
+      ...visAuto.value,
+      luzes_perimetro: visLuzesTxt.value.split(',').map((x) => x.trim()).filter(Boolean),
+      sensores_presenca: visSensoresTxt.value.split(',').map((x) => x.trim()).filter(Boolean)
+    };
+    const r = await fetch('/api/v1/vision/automation-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    visMsg.value = j.success ? '✅ Configurações salvas no aplicativo!' : '⚠️ Erro ao salvar.';
+  } finally {
+    visSalvando.value = false;
+  }
+}
+
+async function testarToolVisao(tipo: 'porteiro' | 'dissuasao') {
+  visMsg.value = '⏳ Executando ferramenta nativa...';
+  const url = tipo === 'porteiro' ? '/api/v1/vision/test-porteiro' : '/api/v1/vision/test-deterrence';
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ camera_id: 'cam2', forceTest: true })
+  });
+  const j = await r.json();
+  visMsg.value = `✅ Resultado: ${JSON.stringify(j.data || j)}`;
+}
+
+onMounted(carregarVisAuto);
+
 </script>
 
 <style scoped>

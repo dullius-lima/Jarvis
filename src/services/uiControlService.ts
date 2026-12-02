@@ -112,6 +112,10 @@ async function dispatchUiWithContract(
 }
 
 export async function tryHandleUiControlCommand(prompt: string, originDeviceId: string): Promise<UiCommandResult | null> {
+  if (/c[aâ]mera|cam\s*(?:1|2|3|da\s+sala|sala)/i.test(String(prompt || '')) && !/celular|telem[oó]vel|galaxy|frontal|traseira|selfie/i.test(String(prompt || ''))) {
+    return { handled: false };
+  }
+
   const rawClean = (prompt || '').replace(/^(?:jarvis[,:\s]+)/i, '').trim();
   if (!rawClean) return null;
 

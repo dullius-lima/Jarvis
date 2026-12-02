@@ -1,3 +1,4 @@
+import { ensureVisionAccessTables } from "../services/vision/accessTriageService.js";
 // src/models/databaseSetup.ts
 import { pool } from '../config/database.js';
 
@@ -401,6 +402,7 @@ export async function initializeDatabaseSchema() {
     `);
 
     console.log('✅ [Database Setup] Esquema e tabelas unificadas alinhados com sucesso!');
+    await ensureVisionAccessTables();
   } catch (error: any) {
     console.error('❌ [Database Setup] Falha ao alinhar esquema:', error.message);
     throw error;

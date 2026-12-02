@@ -199,6 +199,95 @@ export function useVoiceAndAudio(
     isJarvisSpeaking.value = false;
   }
 
+  
+  // Fila ordenada para reprodução imediata frase a frase via WebSocket (/ws)
+  const jarvisVoiceStreamQueue: Array<{ seq: number; text: string; audioBase64: string; mimeType: string; isFinal: boolean }> = [];
+  let isPlayingStreamQueue = false;
+  let activeStreamId = '';
+  let lastStreamedReplyAt = 0;
+  let voiceStreamWs: WebSocket | null = null;
+
+  function playNextStreamChunk() {
+    if (isPlayingStreamQueue) return;
+    jarvisVoiceStreamQueue.sort((a, b) => a.seq - b.seq);
+    const next = jarvisVoiceStreamQueue.shift();
+    if (!next) return;
+
+    isPlayingStreamQueue = true;
+    isJarvisSpeaking.value = true;
+    if (recognition && isRecognitionRunning) {
+      try { recognition.stop(); } catch {}
+    }
+
+    const doneChunk = () => {
+      isPlayingStreamQueue = false;
+      if (jarvisVoiceStreamQueue.length > 0) {
+        playNextStreamChunk();
+      } else if (next.isFinal) {
+        isJarvisSpeaking.value = false;
+        voiceStatusText.value = '🟢 Vigília ativa: Diga "Jarvis" ou toque no Globo';
+        if (isVigilanceEnabled.value && recognition && !isRecognitionRunning) {
+          setTimeout(() => { try { recognition.start(); } catch {} }, 250);
+        }
+      }
+    };
+
+    if (isVoiceMuted.value) {
+      doneChunk();
+      return;
+    }
+
+    if (next.audioBase64) {
+      const audio = new Audio(`data:${next.mimeType || 'audio/mpeg'};base64,${next.audioBase64}`);
+      audio.onended = doneChunk;
+      audio.onerror = () => (next.text ? fallbackSpeech(next.text, doneChunk) : doneChunk());
+      audio.play().catch(() => (next.text ? fallbackSpeech(next.text, doneChunk) : doneChunk()));
+    } else if (next.text) {
+      fallbackSpeech(next.text, doneChunk);
+    } else {
+      doneChunk();
+    }
+  }
+
+  function handleIncomingVoiceStreamChunk(chunk: any) {
+    if (!chunk || chunk.type !== 'voice_stream_chunk') return;
+    if (chunk.streamId && chunk.streamId !== activeStreamId) {
+      activeStreamId = chunk.streamId;
+      jarvisVoiceStreamQueue.length = 0;
+    }
+    lastStreamedReplyAt = Date.now();
+    jarvisVoiceStreamQueue.push({
+      seq: Number(chunk.seq || 0),
+      text: String(chunk.text || ''),
+      audioBase64: String(chunk.audioBase64 || ''),
+      mimeType: String(chunk.mimeType || 'audio/mpeg'),
+      isFinal: Boolean(chunk.isFinal)
+    });
+    playNextStreamChunk();
+  }
+
+  function initVoiceStreamSocket() {
+    if (typeof window === 'undefined' || voiceStreamWs) return;
+    try {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      voiceStreamWs = new WebSocket(`${proto}//${window.location.host}`);
+      voiceStreamWs.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data);
+          const meta = parsed?.metadata || parsed;
+          if (meta?.type === 'voice_stream_chunk') {
+            handleIncomingVoiceStreamChunk(meta);
+          }
+        } catch {}
+      };
+      voiceStreamWs.onclose = () => {
+        voiceStreamWs = null;
+        setTimeout(initVoiceStreamSocket, 4000);
+      };
+    } catch {}
+  }
+  initVoiceStreamSocket();
+
   async function speakJarvisResponse(rawText: string, forceKeepAwake?: boolean) {
     const cleanText = (rawText || '')
       .replace(/```[\s\S]*?```/g, '')

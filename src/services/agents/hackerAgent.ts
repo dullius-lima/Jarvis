@@ -1,3 +1,4 @@
+import { runCameraAndVisionAudit } from './cameraAuditProbe.js';
 import { pool } from '../../config/database.js';
 import { createWorkflowWaitState } from '../waitApprovalService.js';
 import { emitBrainLinkEvent } from '../brainSocketService.js';
@@ -167,6 +168,23 @@ Analise TODOS os logs (auditErrors, errorTriggerLogs e pm2Tail) e compare com ex
       vm_budget: budget.reason,
       proposal_created: proposalCreated,
       senior_report: seniorReport
+    };
+  }
+
+  if (mode === 'camera_vision_audit') {
+    const probe = await runCameraAndVisionAudit();
+    let diagnosis = 'Auditoria técnica das câmaras e do agente de visão concluída.';
+    if (callLLMHelper) {
+      diagnosis = await callLLMHelper(
+        'Você é o Agente Hacker e Engenheiro de Visão do JARVIS. Analise a telemetria real das câmaras do Home Assistant, o serviço de perímetro (porta 8765) e os logs de erro. Explique exatamente qual câmara falhou, o motivo técnico (timeout, HTTP 404/500, substream desativado ou oscilação de rede) e a solução prática.',
+        `Pedido do utilizador: ${input.custom_instruction || 'Diagnosticar falha nas câmaras e agente de visão'}\nDados reais coletados:\n${JSON.stringify(probe, null, 2)}`
+      ).catch(() => diagnosis);
+    }
+    return {
+      success: true,
+      mode: 'CAMERA_VISION_AUDIT',
+      ...probe,
+      diagnosis
     };
   }
 

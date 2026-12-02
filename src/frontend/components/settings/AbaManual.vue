@@ -2,8 +2,8 @@
   <section class="tab-section">
     <header class="section-header">
       <div>
-        <h1>📘 Manual de Operação &amp; Arquitetura do Ecossistema</h1>
-        <p>Guia completo de tudo o que já está ativo no JARVIS &amp; n8n. Clique em qualquer módulo para expandir os detalhes.</p>
+        <h1>📘 Manual Completo de Operação &amp; Arquitetura do Ecossistema</h1>
+        <p>Documentação detalhada de todas as funcionalidades ativas do JARVIS &amp; n8n: Voz em Streaming, Home Assistant, Rede &amp; Nós IP, Visão Computacional, APIs e Memórias.</p>
       </div>
 
       <div class="header-actions">
@@ -18,12 +18,12 @@
         v-model="busca"
         type="text"
         class="search-input"
-        placeholder="🔍 Filtrar módulo, recurso ou rota (ex: Cron, Cache, WhatsApp, Fan-Out, Backup, B3)..."
+        placeholder="🔍 Buscar no manual (ex: Home Assistant, Câmeras, Rede, Sub-rede, API, Gist, Sensibilidade, APK, Backup)..."
       />
       <button v-if="busca" type="button" @click="busca = ''" class="clear-search-btn">✕ Limpar</button>
     </div>
 
-    <!-- LISTA DE MÓDULOS EXPANSÍVEIS (ACORDEÃO COMPACTO) -->
+    <!-- LISTA DE 12 MÓDULOS EXPANSÍVEIS (ACORDEÃO COMPACTO) -->
     <div class="accordion-list">
       <article
         v-for="secao in secoesFiltradas"
@@ -59,10 +59,13 @@
           <div v-for="(bloco, idx) in secao.blocks" :key="idx" class="detail-block">
             <h4>{{ bloco.heading }}</h4>
             <ul>
-              <li v-for="(item, i) in bloco.items" :key="i">{{ item }}</li>
+              <li v-for="(item, i) in bloco.items" :key="i" v-html="item"></li>
             </ul>
+            <div v-if="bloco.code" class="code-box">
+              <pre><code>{{ bloco.code }}</code></pre>
+            </div>
             <div v-if="bloco.tip" class="tip-box">
-              <strong>💡 Nota Operacional:</strong> {{ bloco.tip }}
+              <strong>💡 Orientação Operacional:</strong> {{ bloco.tip }}
             </div>
           </div>
         </div>
@@ -71,46 +74,7 @@
       <div v-if="secoesFiltradas.length === 0" class="empty-search">
         Nenhum módulo encontrado para "{{ busca }}". Tente outro termo ou limpe o filtro.
       </div>
-    
-    <section class="dl-manual-card">
-      <div class="dl-head">
-        <div>
-          <h3>📥 Central de Downloads &amp; Instaladores por Dispositivo</h3>
-          <p>Hospedados diretamente na sua VM Oracle. Gere o código <code>JRV-XXXX-XXXX</code> na aba <strong>📱 Dispositivos</strong> e vincule cada aparelho:</p>
-        </div>
-      </div>
-      <div class="dl-grid">
-        <div class="dl-item">
-          <span class="dl-badge">📱 Celular &amp; Tablet Android</span>
-          <strong>JARVIS Core (jarvis.apk)</strong>
-          <p>Assistente digital, Acessibilidade, Câmera Headless e Globo 3D flutuante.</p>
-          <a href="http://163.176.111.18/download/jarvis.apk" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
-        </div>
-        <div class="dl-item">
-          <span class="dl-badge">📺 Smart TV (Android / Google TV)</span>
-          <strong>JARVIS TV (jarvis-tv.apk)</strong>
-          <p>Modo controle remoto (Leanback) sem sobreposição flutuante em filmes.</p>
-          <a href="http://163.176.111.18/download/jarvis-tv.apk" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
-        </div>
-        <div class="dl-item">
-          <span class="dl-badge">⌚ Smartwatch (Galaxy Watch / Wear OS)</span>
-          <strong>JARVIS Watch (jarvis-watch.apk)</strong>
-          <p>Interface circular AMOLED sob demanda para economia máxima de bateria.</p>
-          <a href="http://163.176.111.18/download/jarvis-watch.apk" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
-        </div>
-        <div class="dl-item">
-          <span class="dl-badge">💻 PC &amp; Notebook Windows</span>
-          <strong>Agente Malha Windows (.bat / .mjs)</strong>
-          <p>Controle de abas, pastas, aplicativos, clique e captura de tela via WebSocket.</p>
-          <div class="dl-row-btns">
-            <a href="http://163.176.111.18/download/iniciar-jarvis-pc.bat" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
-            <a href="http://163.176.111.18/download/jarvis-pc-agent.mjs" download class="dl-btn-sec">📄 .mjs</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-  </div>
+    </div>
   </section>
 </template>
 
@@ -120,6 +84,7 @@ import { ref, reactive, computed } from 'vue';
 interface ManualBlock {
   heading: string;
   items: string[];
+  code?: string;
   tip?: string;
 }
 
@@ -163,31 +128,164 @@ const secoesManual: ManualSection[] = [
     icon: '🧠',
     badge: 'SNC + SNP ATIVO',
     title: '1. Arquitetura Bioinspirada: Cérebro Central & Especialistas',
-    summary: 'Orquestrador modular Node.js/TypeScript com roteamento Multi-LLM e hierarquia de custo zero.',
+    summary: 'Orquestrador modular Node.js/TypeScript com roteamento Multi-LLM, cascata econômica e GitHub Gist.',
     blocks: [
       {
         heading: 'Sistema Nervoso Central (SNC — src/services/orchestratorService.ts)',
         items: [
-          'Núcleo modular dividido em 4 motores especializados: brainConfigAndUtils.ts (credenciais e variáveis), catalogAndDatabase.ts (catálogo dinâmico), brainMetaTools.ts (auto-criação) e llmAndPipelineRunner.ts (execução cognitiva).',
-          'Recebe estímulos de chat, voz, câmera, cron ou webhooks, consulta as camadas de memória e decide via Function/Tool Calling qual especialista ou conector acionar.',
-          'Auto-evolução nativa: possui as meta-ferramentas create_or_update_ai_agent e create_or_update_tool_connector para criar ou atualizar especialistas e APIs sob demanda.'
+          '<strong>Núcleo Modular:</strong> Dividido em <code>brainConfigAndUtils.ts</code> (credenciais e variáveis), <code>catalogAndDatabase.ts</code> (catálogo dinâmico), <code>brainMetaTools.ts</code> (auto-criação) e <code>llmAndPipelineRunner.ts</code> (raciocínio e pipelines).',
+          '<strong>Fluxo de Decisão Seguro:</strong> Carrega primeiro 100% das 4 camadas de memória e dispara as ferramentas/subagentes necessários antes de iniciar qualquer resposta falada, eliminando alucinações ou falsas confirmações.',
+          '<strong>Auto-Evolução Nativa:</strong> Possui as meta-ferramentas <code>create_or_update_ai_agent</code> e <code>create_or_update_tool_connector</code> para criar especialistas e APIs sob demanda por comando de voz ou chat.'
         ]
       },
       {
-        heading: 'Sistema Nervoso Periférico (SNP — Os 4 Tipos de Nós)',
+        heading: 'Hub Multi-LLM & Atualização Automática via GitHub Gist',
         items: [
-          '🤖 Cognitivo (llm): Usa raciocínio por IA com System Prompt dedicado, modelo próprio ou herdado e ferramentas vinculadas.',
-          '⚡ Determinístico (code): Executa funções em JavaScript/TypeScript puro (cálculos financeiros Bazin, filtros JSON, telemetria) em milissegundos com consumo ZERO de tokens.',
-          '🌐 Integração Externa (api): Dispara requisições REST (GET, POST, PUT, DELETE) e GraphQL com substituição automática de variáveis como {{BASE_URL}} e {{symbol}}.',
-          '🔌 Servidor MCP (mcp): Conecta servidores Model Context Protocol (JSON-RPC/SSE) com descoberta automática de ferramentas.'
+          '<strong>Provedores Homologados:</strong> Groq, Google Gemini, OpenAI, DeepSeek, OpenRouter, Hugging Face e Ollama (100% local offline), com chaves isoladas por provedor no PostgreSQL.',
+          '<strong>Catálogo Dinâmico (models.json):</strong> Lê automaticamente o JSON do GitHub Gist (sem hash fixo de revisão e sem cache) sempre que o painel abre ou ao clicar em <strong>🔄 Atualizar Modelos do GitHub Gist</strong>.',
+          '<strong>Inserção Manual (CUSTOM_INPUT):</strong> Permite digitar o ID exato de qualquer modelo recém-lançado sem sobrescrever configurações personalizadas já salvas.'
         ],
-        tip: 'Priorize sempre nós code e api para tarefas objetivas e reserve nós llm apenas quando houver interpretação semântica.'
+        tip: 'Mantenha o Cérebro Central em um modelo rápido de Tool Calling (como Llama 3.3 70B ou DeepSeek V3) e delegue tarefas objetivas para nós code e api de custo zero.'
+      }
+    ]
+  },
+  {
+    id: 'home_assistant',
+    icon: '🏠',
+    badge: 'AUTOMAÇÃO + AUDITORIA',
+    title: '2. Home Assistant: Controle por Voz, Webhooks & Auditoria Anti-Loop',
+    summary: 'Descoberta automática de 60+ entidades, despacho universal de serviços, rest_command e nó determinístico.',
+    blocks: [
+      {
+        heading: 'Despachante Universal (executar_servico_home_assistant)',
+        items: [
+          '<strong>Leitura em Tempo Real (/api/states):</strong> Consulta estados de luzes (<code>light.*</code>), interruptores (<code>switch.*</code>), ares-condicionados (<code>climate.*</code>), sensores (<code>sensor.*</code>, <code>binary_sensor.*</code>), câmeras (<code>camera.*</code>) e cenas (<code>scene.*</code> / <code>script.*</code>).',
+          '<strong>Acionamento Agnóstico:</strong> Recebe <code>domain</code>, <code>service</code> e <code>service_data</code> (incluindo múltiplas entidades simultâneas, temperatura alvo, <code>hvac_mode</code>, <code>fan_mode</code> e <code>swing_mode</code>) sem precisar alterar código TypeScript ao parear novos aparelhos.',
+          '<strong>Protocolo de Auditoria com Trava Anti-Loop (Máx. 1 Retry):</strong> Após enviar um comando, o sistema consulta o estado real do dispositivo. Se não mudou, repete o comando <strong>no máximo 1 única vez</strong>; se persistir sem alteração, informa claramente ao usuário sem entrar em loop.'
+        ]
       },
       {
-        heading: 'Hub Multi-LLM & Sincronização GitHub Gist',
+        heading: 'Modo Determinístico Custo Zero (Nó Code)',
         items: [
-          'Suporta Groq, Google Gemini, OpenAI, DeepSeek, OpenRouter e Ollama (100% offline/local), mantendo isolamento estrito das chaves de API por provedor.',
-          'Lê automaticamente o catálogo models.json do GitHub Gist e permite troca instantânea de modelo sem reiniciar o servidor.'
+          '<strong>Execução em Milissegundos:</strong> O Especialista Residencial pode operar em modo <strong>💻 Nó de Script JavaScript (code)</strong> com mapa de sinônimos (ex.: "quarto do casal", "quarto da neném", "modo economia"), consumindo <strong>0 tokens de IA</strong> e funcionando mesmo se APIs externas estiverem offline.'
+        ]
+      },
+      {
+        heading: 'Gatilhos Proativos do Home Assistant para o JARVIS (rest_command)',
+        items: [
+          'Permite que sensores de presença, portas ou câmeras no Home Assistant disparem alertas ou rotinas no JARVIS via HTTP POST local (<code>http://127.0.0.1:3333</code>).'
+        ],
+        code: `rest_command:
+  jarvis_agente_direto:
+    url: "http://127.0.0.1:3333/api/v1/webhook/agents/{{ slug }}"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+    payload: '{"evento":"{{ evento }}","entidade":"{{ entidade }}","estado":"{{ estado }}","query":"{{ mensagem }}"}'
+  jarvis_cerebro_ingress:
+    url: "http://127.0.0.1:3333/api/v1/webhook/ingress"
+    method: POST
+    headers:
+      Content-Type: "application/json"
+    payload: '{"identityToken":"Matheus-Admin","sensorData":{"source":"home_assistant_webhook","textPrompt":"{{ prompt }}"}}'`,
+        tip: 'Se o Home Assistant rodar em container Docker sem File Editor, adicione o bloco acima no configuration.yaml da pasta montada em /config e reinicie o container (docker restart homeassistant).'
+      }
+    ]
+  },
+  {
+    id: 'rede_e_nos',
+    icon: '🌐',
+    badge: 'REDE + CÂMERAS 👁️',
+    title: '3. Rede & Nós IP, Migração de Sub-rede & Visão Computacional',
+    summary: 'Varredura unificada da rede/Tailscale, conversão em Nó 1-clique, polígonos duplos e auto-sync de câmeras.',
+    blocks: [
+      {
+        heading: 'Auto-Discovery de Dispositivos (Aba 🌐 Rede & Nós IP — /api/v1/network-nodes)',
+        items: [
+          '<strong>Escaneamento Unificado (🔍 Escanear Rede):</strong> Detecta simultaneamente aparelhos conectados sob o <strong>mesmo IP público</strong> (malha WebSocket <code>/ws</code>), dispositivos na <strong>rede local / túnel Tailscale</strong> (ex.: <code>192.168.3.0/24</code>) e todas as entidades ativas do Home Assistant.',
+          '<strong>Conversão em Nó com 1 Toque (🔌 Conectar como Nó):</strong> Registra câmeras, NVRs, roteadores ou servidores na tabela <code>external_connectors</code>, exibindo-os no Grafo 3D e liberando-os como ferramentas para qualquer agente.',
+          '<strong>Migração em Lote de Sub-rede:</strong> Ao trocar de roteador (ex.: migrar de <code>192.168.3.x</code> para <code>192.168.31.x</code>), atualiza todos os IPs cadastrados de uma só vez diretamente pelo painel, sem abrir o Termius.'
+        ]
+      },
+      {
+        heading: 'Auto-Descoberta de Câmeras & Selo 👁️ Sincronizado à Visão do JARVIS',
+        items: [
+          '<strong>Sincronização Automática:</strong> Toda nova câmera <code>camera.*</code> adicionada no Home Assistant é detectada dinamicamente via <code>/api/states</code> pelo <code>sensoryRouterService.ts</code> e pelo motor de perímetro (<code>jarvis-perimeter</code> na porta 8765), sem edição manual de código.',
+          '<strong>Indicador Visual de Status:</strong> Cada câmera vinculada exibe o selo verde <strong>👁️ Sincronizado à Visão do JARVIS</strong> na aba Rede & Nós IP, confirmando que está ativa tanto para perguntas por voz (ex.: <em>"Jarvis, tem alguém no portão?"</em>) quanto para vigilância contínua.'
+        ]
+      },
+      {
+        heading: 'Limites Poligonais Duplos & Filtro Anti-Cachorro',
+        items: [
+          '<strong>Duas Zonas Independentes (🟦 Limite 1 e 🟪 Limite 2):</strong> Permite desenhar diretamente sobre a foto ao vivo da câmera até duas áreas de detecção independentes com chaves <strong>Ativo / Off</strong> individuais.',
+          '<strong>Filtro Anti-Cachorro:</strong> Ignora movimentos de baixa altura/porte dentro do perímetro definido, disparando alertas apenas para pessoas ou veículos relevantes.'
+        ],
+        tip: 'Sempre que ajustar os vértices do polígono sobre a imagem da câmera, toque em 💾 Salvar Limites no App para sincronizar imediatamente com o serviço jarvis-perimeter (POST /config).'
+      }
+    ]
+  },
+  {
+    id: 'nos_api_mcp',
+    icon: '🔌',
+    badge: '4 TIPOS DE NÓS',
+    title: '4. Nós API, MCP, Code, LLM & Variáveis Dinâmicas',
+    summary: 'Como criar, parametrizar, autenticar e testar qualquer integração externa no padrão n8n.',
+    blocks: [
+      {
+        heading: 'Os 4 Tipos de Nós de Execução (ai_agents)',
+        items: [
+          '<strong>🤖 Cognitivo (llm):</strong> Agente com raciocínio de IA, System Prompt dedicado, temperatura ajustável e múltiplas ferramentas (checkboxes) vinculadas.',
+          '<strong>⚡ Determinístico (code):</strong> Executa código JavaScript/TypeScript isolado no Node.js (<code>AsyncFunction(\'payload\', \'env\', ...)</code>) em milissegundos e com <strong>0 tokens</strong>.',
+          '<strong>🌐 Integração Externa (api):</strong> Conector HTTP universal (<code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>DELETE</code>) e GraphQL com injeção automática de Bearer Token / API Key (Header ou Query String) e campo <strong>Instrução de Resposta</strong> para filtrar o JSON retornado.',
+          '<strong>🔌 Servidor MCP (mcp):</strong> Conecta servidores <em>Model Context Protocol</em> (JSON-RPC) com botão <strong>⚡ Testar Conexão MCP</strong> para descobrir ferramentas expostas em tempo real.'
+        ]
+      },
+      {
+        heading: 'Variáveis Dinâmicas & Encadeamento (Pipeline)',
+        items: [
+          '<strong>Interpolação Automática:</strong> Use <code>{{BASE_URL}}</code> para apontar automaticamente para o IP e porta ativos do servidor, e <code>{{query}}</code>, <code>{{symbol}}</code> ou <code>{{prompt}}</code> nas URLs e payloads JSON.',
+          '<strong>Encadeamento Sequencial (next_agent_slug):</strong> Permite ligar um nó ao próximo (ex.: Nó API B3 ➔ Nó Code Bazin ➔ Especialista WhatsApp) repassando a saída acumulada com trava anti-loop (<code>visitedSlugs</code>).'
+        ]
+      },
+      {
+        heading: 'Conectores Nativos Prontos & Webhooks de Entrada',
+        items: [
+          '<strong>Google Workspace:</strong> Gmail (leitura, envio, lixeira), Google Calendar (parser nativo de datas BR <code>DD/MM/YYYY</code> e fuso <code>-04:00</code>) e Google Drive com renovação OAuth2 automática.',
+          '<strong>Mercado Financeiro, Mensageria & SSH:</strong> Brapi (ações/FIIs B3), Finnhub, Evolution API (WhatsApp), Telegram Bot, Broker MQTT e Nó SSH remoto (<code>documentSshController.ts</code>).',
+          '<strong>Rotas de Entrada (Webhooks):</strong> <code>POST /api/v1/webhook/ingress</code> (triagem pelo JARVIS), <code>POST /api/v1/webhook/test/:slug</code> e <code>POST /api/v1/webhook/prod/:slug</code> (execução direta no especialista).'
+        ],
+        tip: 'Antes de salvar uma nova chave de IA ou conector externo, use sempre o botão ⚡ Testar Conexão / Testar Chave para validar a autenticação em tempo real.'
+      }
+    ]
+  },
+  {
+    id: 'voz_streaming',
+    icon: '🎙️',
+    badge: 'STREAMING + 256D',
+    title: '5. Voz em Streaming Frase a Frase, Biometria 256D & Sensibilidade',
+    summary: 'Locução imediata sem esperar o texto inteiro, Whisper em RAM, bloqueio Anti-TV e guia de 50% a 250%.',
+    blocks: [
+      {
+        heading: 'Streaming de Voz Frase a Frase (voiceStreamService.ts)',
+        items: [
+          '<strong>Trava Anti-Alucinação:</strong> O JARVIS aguarda 100% da leitura da memória e do retorno dos subagentes antes de falar a primeira palavra.',
+          '<strong>Corte Imediato por Sentença:</strong> Assim que a resposta final começa a ser formada, um buffer de segurança valida que não é JSON cru e envia cada frase completa (<code>.</code>, <code>!</code>, <code>?</code>) direto ao worker TTS em RAM, tocando a 1ª frase pelo WebSocket <code>/ws</code> enquanto as próximas ainda estão sendo sintetizadas.'
+        ]
+      },
+      {
+        heading: 'Ouvido Local em RAM, Sentinela & Biometria Vocal 256D',
+        items: [
+          '<strong>Transcrição Híbrida:</strong> Groq Whisper Turbo na nuvem com fallback automático para <code>faster-whisper</code> residente em RAM (<code>whisper_worker.py</code>) e correção fonética automática.',
+          '<strong>Biometria Vocal (Resemblyzer 256D):</strong> Compara o timbre de voz com os perfis cadastrados da família para autenticar o administrador e ignorar vozes vindas da TV.'
+        ]
+      },
+      {
+        heading: 'Guia de Sensibilidade do Microfone (50% a 250% — Aba Modos e Áudio)',
+        items: [
+          '<strong>🔇 50% a 80% — Anti-Ruído (Recomendado: 70%):</strong> Ideal para sala com TV ligada, música ambiente, ar-condicionado forte ou carro (até 50 cm do aparelho).',
+          '<strong>⚖️ 90% a 130% — Equilibrado (Recomendado: 130%):</strong> Uso diário na mesa de trabalho ou escritório (0,5 m a 1,5 m) captando voz natural sem amplificar ruídos leves.',
+          '<strong>🎙️ 140% a 180% — Voz Suave (Recomendado: 160%–170%):</strong> Quarto ou ambiente silencioso falando em tom normal ou baixo (1,5 m a 3 m).',
+          '<strong>📡 190% a 250% — Máxima (Recomendado: 230%):</strong> Longo alcance no cômodo (3 m a 5 m) ou sussurro à noite. Combine com o <strong>Bloqueio Anti-TV</strong> se houver pessoas falando perto.'
         ]
       }
     ]
@@ -196,23 +294,21 @@ const secoesManual: ManualSection[] = [
     id: 'paralelismo',
     icon: '⚡',
     badge: 'FAN-OUT / JOIN',
-    title: '2. Motor Paralelo (Fan-Out / Join) & Fila Persistente com Retry',
+    title: '6. Motor Paralelo (Fan-Out / Join) & Fila Persistente com Retry',
     summary: 'Execução simultânea de especialistas e fila PostgreSQL tolerante a falhas com Exponential Backoff.',
     blocks: [
       {
         heading: 'Execução Paralela & Barreira de Junção (fanOutJoinEngine.ts)',
         items: [
-          'Fan-Out (Ramificação): Um gatilho ou especialista pode disparar vários agentes simultaneamente via Promise.allSettled (até 4 ramos paralelos com timeout individual de 45s).',
-          'Nó Join (join_agent_slug): Funciona como barreira de encontro em grafos diamante — aguarda todos os ramos paralelos terminarem, empacota os resultados e entrega o resumo unificado ao especialista final (ex.: B3 + Agenda + Gmail -> Especialista WhatsApp).',
-          'Pipeline Sequencial (esteiraEspecialistas.ts): Encadeamento linear via next_agent_slug com repasse acumulado de contexto e trava anti-loop (visitedSlugs).'
+          '<strong>Fan-Out (Ramificação):</strong> Dispara até 4 especialistas simultaneamente via <code>Promise.allSettled</code> (com timeout individual de 45s) para consultas independentes.',
+          '<strong>Nó Join (join_agent_slug):</strong> Aguarda todos os ramos paralelos terminarem, consolida os resultados e entrega o pacote unificado ao nó final (ex.: B3 + Agenda + Gmail ➔ Resumo no WhatsApp).'
         ]
       },
       {
-        heading: 'Fila Persistente no PostgreSQL (job_queue + queueRepository.ts)',
+        heading: 'Fila PostgreSQL (job_queue) & Dead Letter Queue',
         items: [
-          'Processamento assíncrono usando FOR UPDATE SKIP LOCKED direto no PostgreSQL (sem consumir RAM adicional com Redis).',
-          'Retry com Exponential Backoff: Até 3 tentativas automáticas (max_attempts = 3) com espera progressiva de 15s -> 45s -> 135s quando APIs externas oscilam.',
-          'Dead Letter Queue: Tarefas que falham após 3 tentativas ficam registradas com last_error e podem ser reprocessadas via POST /api/v1/queue/jobs/:id/retry.'
+          '<strong>Sem Consumo Extra de RAM:</strong> Usa <code>FOR UPDATE SKIP LOCKED</code> nativo do PostgreSQL em vez de Redis.',
+          '<strong>Retry Automático:</strong> Executa até 3 tentativas com <em>Exponential Backoff</em> (15s ➔ 45s ➔ 135s) e permite reprocessamento manual via <code>POST /api/v1/queue/jobs/:id/retry</code>.'
         ]
       }
     ]
@@ -220,25 +316,24 @@ const secoesManual: ManualSection[] = [
   {
     id: 'memoria',
     icon: '🧬',
-    badge: '4 CAMADAS + GRAFO',
-    title: '3. Memória Cognitiva em 4 Camadas & Grafo de Conhecimento',
-    summary: 'Curto Prazo, Médio Prazo (Episódica), Longo Prazo (RAG Vetorial) e Grafo Relacional Multi-Salto.',
+    badge: '4 CAMADAS + VISÃO',
+    title: '7. Memória Cognitiva em 4 Camadas, Grafo & Memórias Visuais',
+    summary: 'Curto Prazo, Médio Prazo (Episódica), Longo Prazo (RAG), Grafo de 2 Saltos e Perfis/Placas.',
     blocks: [
       {
-        heading: 'As 3 Camadas Temporais (AbaMemoria.vue & memoryConsolidationService.ts)',
+        heading: 'As 4 Camadas Cognitivas (Aba 🗂️ Memória Neural)',
         items: [
-          '⚡ Camada 1 — Curto Prazo (jarvis_chat_memory): Histórico imediato da sessão atual + memória técnica por especialista (specialist_context_memory).',
-          '⏳ Camada 2 — Médio Prazo (jarvis_episodic_memory): Tarefas ativas, listas e lembretes com expiração automática por categoria (contexto_semanal = 21 dias, tarefa_ativa = 45 dias, projeto = 180 dias).',
-          '🏛️ Camada 3 — Longo Prazo (vector_documents + contatos_agenda): Base permanente com busca híbrida (pgvector / cosseno), Document Loader visual (PDF, CSV, DOCX, TXT) e agenda sincronizada.',
-          'Consolidação Autônoma: Detecta hábitos ou fatos citados 3 ou mais vezes em 14 dias no Médio Prazo e pergunta proativamente se deseja promovê-los ao Longo Prazo.'
+          '<strong>⚡ Camada 1 — Curto Prazo (jarvis_chat_memory):</strong> Contexto imediato da sessão atual + memória técnica individual por especialista.',
+          '<strong>⏳ Camada 2 — Médio Prazo (jarvis_episodic_memory):</strong> Listas, lembretes e tarefas com expiração automática (<code>contexto_semanal</code>: 21d, <code>tarefa_ativa</code>: 45d, <code>projeto</code>: 180d) e consolidação proativa quando citado &ge; 3 vezes em 14 dias.',
+          '<strong>🏛️ Camada 3 — Longo Prazo (vector_documents + Agenda):</strong> Base permanente com busca vetorial (pgvector / cosseno) e upload visual de PDF, CSV, DOCX, JSON e TXT.',
+          '<strong>🕸️ Camada 4 — Grafo Relacional (knowledge_nodes & knowledge_edges):</strong> Mapeia família, médicos, ativos da carteira e dispositivos da casa com travessia automática de 2 saltos.'
         ]
       },
       {
-        heading: 'Camada 4 — Grafo de Conhecimento Relacional (knowledge_nodes & knowledge_edges)',
+        heading: 'Memórias Visuais & Rotinas Aprendidas (👁️ Visão & Rotinas)',
         items: [
-          'Mapeia entidades duráveis e seus vínculos (família, médicos, ativos da carteira B3, cômodos e dispositivos da casa) através da meta-tool gerenciar_grafo_conhecimento.',
-          'Upsert Inteligente: Verifica se a entidade já existe no PostgreSQL antes de gravar — cria se for nova ou faz merge de atributos JSONB sem apagar dados antigos.',
-          'Travessia de 2 Saltos: Injeta automaticamente no prompt do JARVIS o subgrafo relacionado à pergunta para responder consultas indiretas sem alucinação.'
+          '<strong>Perfis e Placas:</strong> Exibe residentes, familiares, prestadores e veículos identificados pelas câmeras, com fila de desconhecidos para batizar/promover com 1 toque.',
+          '<strong>Rotinas e Passagens:</strong> Registra cronologicamente horários habituais de chegada/saída e alterna automaticamente entre vigília 0 tokens e aprendizagem ativa.'
         ]
       }
     ]
@@ -247,46 +342,20 @@ const secoesManual: ManualSection[] = [
     id: 'economia',
     icon: '🚀',
     badge: '< 15 MS / 0 TOKENS',
-    title: '4. Aceleração & Economia: Cache Semântico & Vigilante por Delta',
-    summary: 'Respostas em menos de 15 ms sem LLM para perguntas repetidas e monitoramento por hash SHA-256.',
+    title: '8. Aceleração & Economia: Cache Semântico 128D & Vigilante Delta',
+    summary: 'Respostas instantâneas sem gastar API para perguntas repetidas e monitoramento por hash SHA-256.',
     blocks: [
       {
-        heading: 'Cache Semântico de Rotas (semanticRouteCacheService.ts)',
+        heading: 'Cache Semântico Léxico 128D (semanticRouteCacheService.ts)',
         items: [
-          'Calcula um vetor léxico FNV-1a normalizado de 128 dimensões em Node.js (0 ms e 0 tokens externos).',
-          'Cache Hit (< 15 ms): Perguntas idênticas ou parafraseadas com similaridade >= 0,92 retornam direto do PostgreSQL sem acionar a API de LLM.',
-          'Segurança e Frescor: Comandos com efeito colateral (WhatsApp, e-mail, PIX, abrir app, agendar, cotação ao vivo) nunca são cacheados, e qualquer gravação na memória invalida o cache automaticamente.'
+          '<strong>Vetor FNV-1a Local:</strong> Calcula similaridade em Node.js sem chamar API de embeddings; perguntas com similaridade &ge; 0,92 retornam em <strong>&lt; 15 ms</strong>.',
+          '<strong>Trava de Segurança:</strong> Comandos que executam ações reais (Home Assistant, WhatsApp, e-mail, agenda, cotações ao vivo) nunca são cacheados, e qualquer gravação na memória invalida o cache automaticamente.'
         ]
       },
       {
-        heading: 'Vigilante Silencioso por Delta / Diff (deltaWatcherService.ts)',
+        heading: 'Vigilante Silencioso por Delta (deltaWatcherService.ts)',
         items: [
-          'Monitora páginas web ou endpoints REST calculando hash SHA-256 na tabela state_snapshots (tool vigiar_mudanca_estado).',
-          'Enquanto o conteúdo permanecer idêntico, o custo de IA é ZERO; no momento em que houver alteração real, devolve o comparativo Antes vs. Depois.'
-        ]
-      }
-    ]
-  },
-  {
-    id: 'voz',
-    icon: '🎙️',
-    badge: 'VOZ LOCAL + 256D',
-    title: '5. Voz Neural Local, Sentinela Always-On & Biometria Vocal 256D',
-    summary: 'Transcrição Whisper em RAM, síntese Kokoro-82M / Edge-TTS e reconhecimento biométrico de locutor.',
-    blocks: [
-      {
-        heading: 'Ouvido e Voz Residentes na VM (whisper_worker.py & tts_worker.py)',
-        items: [
-          'Transcrição Local: Motor faster-whisper mantido pré-carregado em RAM para resposta rápida, com filtro VAD acústico e correção fonética automática (Jarbas/Jarves -> Jarvis).',
-          'Síntese Neural Híbrida: Gera voz natural em português via Kokoro-82M local (sem depender de internet) ou Microsoft Edge-TTS (pt-BR-AntonioNeural) com ajuste de cadência e timbre.',
-          'Biometria Vocal 256D (Resemblyzer): Extrai a assinatura matemática de 256 dimensões da voz do locutor para identificar o administrador e filtrar vozes da TV ou de visitas.'
-        ]
-      },
-      {
-        heading: 'Sentinela de Segundo Plano no PC (scripts/jarvis_sentinel.py)',
-        items: [
-          'Escuta contínua em blocos de 250 ms (16 kHz) com consumo inferior a 1% de CPU em repouso.',
-          'Suporta ativação direta ("Jarvis, qual a cotação de PETR4?") ou modo vigília de 8 segundos após dizer apenas "Jarvis", anexando frame da webcam (OpenCV) para o Crachá Biométrico.'
+          '<strong>Hash SHA-256 (state_snapshots):</strong> Monitora URLs e APIs periodicamente (<code>vigiar_mudanca_estado</code>) com custo zero de IA enquanto nada muda, acionando a LLM apenas quando há alteração real.'
         ]
       }
     ]
@@ -294,71 +363,46 @@ const secoesManual: ManualSection[] = [
   {
     id: 'proatividade',
     icon: '⏰',
-    badge: 'AUTOMAÇÃO 24/7',
-    title: '6. Automação Proativa: Schedule Trigger (Cron), Error Trigger & Watchdog',
-    summary: 'Disparos agendados por especialista, autodepuração de falhas e supervisão contínua.',
+    badge: 'CRON + WATCHDOG',
+    title: '9. Automação Proativa: Schedule Trigger (Cron), Error & Watchdog',
+    summary: 'Agendamentos recorrentes por especialista, supervisão de falhas e monitoramento de saúde 24/7.',
     blocks: [
       {
-        heading: 'Schedule Trigger Dinâmico (scheduleTriggerService.ts)',
+        heading: 'Agendador Cron Nativo (scheduleTriggerService.ts)',
         items: [
-          'Avaliador nativo de expressões Cron de 5 campos (minuto, hora, dia_do_mes, mes, dia_da_semana) suportando intervalos (1-5, MON-FRI), passos (*/5) e listas.',
-          'Permite programar múltiplos horários por especialista direto na aba Especialistas Dinâmicos, gravando cada execução em schedule_execution_logs.'
+          '<strong>Expressões de 5 Campos:</strong> Suporta <code>minuto hora dia mês dia_semana</code> (incluindo intervalos <code>1-5</code>, <code>MON-FRI</code> e passos <code>*/5</code>) com múltiplos disparos configuráveis por especialista na aba <strong>🤖 Agentes</strong> e botão <strong>▶ Disparar Agora</strong>.'
         ]
       },
       {
         heading: 'Error Trigger & Agent Watchdog',
         items: [
-          'Error Trigger (errorTriggerService.ts): Intercepta falhas de APIs, timeouts ou exceções e despacha o diagnóstico com stack trace para fluxos supervisores.',
-          'Agent Watchdog (agentWatchdogService.ts): Verifica periodicamente a disponibilidade dos especialistas e conectores cadastrados.'
+          '<strong>Error Trigger (errorTriggerService.ts):</strong> Captura exceções ou falhas de API e notifica o fluxo supervisor com diagnóstico completo.',
+          '<strong>Agent Watchdog (agentWatchdogService.ts):</strong> Monitora continuamente a integridade dos serviços e conectores.'
         ]
       }
     ]
   },
   {
     id: 'dispositivos',
-    icon: '🌐',
-    badge: 'WS + ANDROID/TV/WATCH',
-    title: '7. Malha Multi-Dispositivo (/ws), WebMCP & Apps Nativos',
-    summary: 'Barramento WebSocket sináptico em tempo real, controle visual da interface e APKs Capacitor.',
+    icon: '📱',
+    badge: 'APPS + WEBMCP',
+    title: '10. Dispositivos Nativos (Android, TV, Relógio, PC) & Links Diretos',
+    summary: 'Instalação e pareamento em todos os aparelhos, Live Server automático e controle visual WebMCP.',
     blocks: [
       {
-        heading: 'Barramento Sináptico WebSocket (/ws) & WebMCP',
+        heading: 'Links Diretos de Download dos Instaladores (VM Oracle)',
         items: [
-          'Cérebro 3D Vivo (brainSocketService.ts): Transmite pulsos visuais de neurotransmissores em tempo real (Acetilcolina, Dopamina, Serotonina, Adrenalina, Glutamato, GABA e Cortisol) conforme cada etapa executa.',
-          'WebMCP Dinâmico (webMcpService.ts): Permite comandar a própria interface web por voz ou chat (navegar entre abas, abrir painéis e acionar controles).'
+          '📱 <strong>Smartphone Android (Galaxy S25 — Assistente Padrão & Acessibilidade):</strong> <a href="http://163.176.111.18/download/jarvis.apk" target="_blank" style="color:#38bdf8;">http://163.176.111.18/download/jarvis.apk</a>',
+          '📺 <strong>Smart TV Android / TCL (Leanback + Botão Microfone):</strong> <a href="http://163.176.111.18/download/jarvis-tv.apk" target="_blank" style="color:#38bdf8;">http://163.176.111.18/download/jarvis-tv.apk</a>',
+          '⌚ <strong>Smartwatch Wear OS (Galaxy Watch):</strong> <a href="http://163.176.111.18/download/jarvis-watch.apk" target="_blank" style="color:#38bdf8;">http://163.176.111.18/download/jarvis-watch.apk</a>',
+          '💻 <strong>Sentinela Windows / PC (Always-On + Visão Webcam):</strong> <a href="http://163.176.111.18/download/jarvis_sentinel.py" target="_blank" style="color:#38bdf8;">http://163.176.111.18/download/jarvis_sentinel.py</a>'
         ]
       },
       {
-        heading: 'Ecossistema Nativo Android (JARVIS Core — Capacitor)',
+        heading: 'Atualização Ao Vivo (Live Server) & Controle WebMCP',
         items: [
-          'Smartphone (jarvis.apk — Galaxy S25): Configurado como Assistente Digital Padrão (ACTION_ASSIST), com Serviço de Acessibilidade (ler tela, clicar e digitar), Câmera Headless e ForegroundService 24/7.',
-          'Smart TV (jarvis-tv.apk) & Smartwatch (jarvis-watch.apk): Builds dedicados para Android TV (LEANBACK_LAUNCHER) e Wear OS (build_phone.sh, build_tv.sh, build_watch.sh).',
-          'Live Remote WebDir: Os APKs carregam a interface direto da VM Oracle, aplicando melhorias de telas e agentes instantaneamente sem precisar recompilar ou reinstalar o APK.'
-        ]
-      }
-    ]
-  },
-  {
-    id: 'conectores',
-    icon: '🔌',
-    badge: 'HUB UNIVERSAL',
-    title: '8. Conectores Universais, Webhooks, Home Assistant & Workspace',
-    summary: 'Despachante agnóstico para casa inteligente, Google Workspace, WhatsApp, B3 e servidores SSH.',
-    blocks: [
-      {
-        heading: 'Despachantes Nativos (executorConectorApi.ts & integrationService.ts)',
-        items: [
-          '🏠 Home Assistant (executar_servico_home_assistant): Lê /api/states em tempo real e aciona domínios (light, switch, climate, script, scene) por linguagem natural ou rotinas automáticas.',
-          '☁️ Google Workspace (executar_chamada_google_workspace): Opera Gmail, Google Calendar (com parser de data BR DD/MM/YYYY e fuso -04:00) e Google Drive com renovação automática OAuth2.',
-          '🌍 HTTP Universal (executar_requisicao_http_universal): Conecta Evolution API (WhatsApp), Telegram, Brapi (ações/FIIs B3), Finnhub, Notion, Trello e APIs REST/GraphQL.',
-          '🖥️ Nó SSH Remoto (documentSshController.ts): Executa comandos e ingere logs de servidores Linux/OCI direto no RAG.'
-        ]
-      },
-      {
-        heading: 'Rotas de Webhook de Entrada',
-        items: [
-          'POST /api/v1/webhook/ingress: Entrada universal com triagem inteligente pelo Cérebro Central JARVIS.',
-          'POST /api/v1/webhook/test/:slug e POST /api/v1/webhook/prod/:slug: Disparo direto em um especialista específico em modo de teste ou produção.'
+          '<strong>Sem Reinstalar APK:</strong> Os aplicativos apontam para o servidor ativo da VM (<code>http://163.176.111.18</code>), atualizando telas, prompts e agentes automaticamente ao reabrir o app.',
+          '<strong>WebMCP Visual (webMcpService.ts):</strong> Permite comandar a interface por voz (ex.: <em>"Jarvis, abre a aba Rede e Nós IP"</em> ou <em>"volta para o Cérebro 3D"</em>).'
         ]
       }
     ]
@@ -366,23 +410,22 @@ const secoesManual: ManualSection[] = [
   {
     id: 'seguranca',
     icon: '🛡️',
-    badge: 'AES-256 + FINOPS',
-    title: '9. Segurança, RBAC, Backups AES-256 & Observabilidade FinOps',
-    summary: 'Autenticação JWT/HMAC, backups criptografados automáticos, rollback de prompts e métricas.',
+    badge: 'AES-256 + KNOX GUARD',
+    title: '11. Segurança, Guard Bancário Android, Backups AES-256 & FinOps',
+    summary: 'Proteção contra aplicativos bancários, JWT/HMAC, backups criptografados 24h e rollback de prompts.',
     blocks: [
       {
-        heading: 'Governança & Proteção de Dados (securityMiddleware.ts & securityGovernanceService.ts)',
+        heading: 'Blindagem de Acesso & Guard Bancário (SensitiveAppGuard.java)',
         items: [
-          'Blindagem de Acesso: Autenticação JWT (HS256), validação HMAC-SHA256 para webhooks de produção, hash scrypt para senhas e trava RBAC contra comandos destrutivos sem confirmação.',
-          'Backups Automáticos AES-256: Gera snapshots criptografados (backups/jarvis-backup-*.enc) na inicialização e a cada 24 horas contendo agentes, configurações, conectores e histórico de prompts.'
+          '<strong>Proteção Bancária no Celular:</strong> O serviço de acessibilidade e a esfera flutuante pausam automaticamente ao detectar aplicativos de bancos, carteiras digitais ou ambiente seguro Samsung Knox.',
+          '<strong>Autenticação e RBAC:</strong> Tokens JWT (HS256), validação HMAC-SHA256 em webhooks e confirmação explícita para ações críticas.'
         ]
       },
       {
-        heading: 'Observabilidade, FinOps & Rollback (/api/v1/observability)',
+        heading: 'Backups AES-256, FinOps & Rollback de Prompts',
         items: [
-          'GET /api/v1/observability/finops: Consolida execuções, latência média (ms) e taxa de erro por especialista nos últimos 7 dias.',
-          'POST /api/v1/observability/prompt-rollback/:id: Restaura com 1 clique qualquer versão anterior salva na tabela prompt_versions.',
-          'GET /knowledge-graph e GET /route-cache: Endpoints dedicados para inspecionar ou limpar nós do grafo e entradas do cache semântico.'
+          '<strong>Snapshots Criptografados:</strong> Gerados na inicialização e a cada 24h em <code>backups/jarvis-backup-*.enc</code> com chave <code>BACKUP_ENCRYPTION_KEY</code>.',
+          '<strong>Observabilidade & Rollback:</strong> Consulte métricas em <code>/api/v1/observability/finops</code> e restaure versões anteriores de prompts em 1 clique via <code>/api/v1/observability/prompt-rollback/:id</code>.'
         ]
       }
     ]
@@ -390,33 +433,27 @@ const secoesManual: ManualSection[] = [
   {
     id: 'manutencao',
     icon: '🛠️',
-    badge: 'GUIA PRÁTICO',
-    title: '10. Guia Rápido de Manutenção, Arquivos-Chave & Recuperação',
-    summary: 'Operação Zero-Code no painel, mapa de código-fonte e comandos de atualização na VM Oracle.',
+    badge: 'GITHUB + DEPLOY',
+    title: '12. Guia Prático de Manutenção, GitHub & Recuperação',
+    summary: 'Operação Zero-Code no painel, rotina de sincronização com GitHub e restauração de contingência.',
     blocks: [
       {
-        heading: 'O que Você Faz Sem Tocar em Código (Zero-Code)',
+        heading: 'O que Fazer Direto pelo Aplicativo (Zero-Code)',
         items: [
-          'Criar ou editar especialistas, alterar modelos/chaves de IA, configurar expressões Cron, cadastrar novos conectores HTTP/MCP e gerenciar as 4 camadas de memória diretamente aqui em /settings.html.'
+          'Criar/editar especialistas, trocar modelos/chaves de IA, configurar Cron, cadastrar nós de rede/IP, desenhar limites de câmeras, batizar perfis visuais e gerenciar as 4 camadas de memória sem abrir o terminal.'
         ]
       },
       {
-        heading: 'Mapa dos Arquivos Principais (~/meu-n8n-backend)',
+        heading: 'Sincronização Padrão VM Oracle ⇄ GitHub (dullius-lima/Jarvis)',
         items: [
-          'src/server.ts: Servidor Express, WebSockets e registro de rotas API.',
-          'src/services/orchestratorService.ts + src/services/orchestrator/: Núcleo SNC, catálogo e execução de pipelines.',
-          'src/models/databaseSetup.ts: Criação e migração automática das tabelas no PostgreSQL.',
-          'src/frontend/App.vue e src/frontend/SettingsApp.vue: Interface neural 3D e painel administrativo.'
-        ]
-      },
-      {
-        heading: 'Comandos Essenciais na VM Oracle (Termius)',
-        items: [
-          'Atualizar apenas o painel visual: npm run build:frontend && pm2 restart all --update-env',
-          'Atualizar backend e frontend juntos: npm run build && npm run build:frontend && pm2 restart all --update-env',
-          'Verificar logs em tempo real: pm2 logs --lines 50'
+          'O arquivo <code>.gitignore</code> bloqueia automaticamente <code>.env</code>, <code>models/</code>, <code>whisper-env/</code>, <code>backups/</code> e <code>*.apk</code> para nunca expor senhas nem travar o envio com binários pesados.'
         ],
-        tip: 'Em caso de restauração de emergência, os snapshots criptografados ficam salvos em ~/meu-n8n-backend/backups/ protegidos pela BACKUP_ENCRYPTION_KEY do arquivo .env.'
+        code: `# Sincronizar alterações da VM para o GitHub:
+cd ~/meu-n8n-backend && git add . && git commit -m "feat(jarvis): atualizacao do sistema" && git push origin main
+
+# Aplicar alterações do GitHub na VM sem perder o .env:
+cd ~/meu-n8n-backend && cp .env ~/env_backup_jarvis && git fetch --all && git reset --hard origin/main && cp ~/env_backup_jarvis .env && npm run build && npm run build:frontend && pm2 restart all --update-env && pm2 save`,
+        tip: 'Se editar algo pelo VS Code no computador antes de mexer no servidor, rode sempre git pull origin main para manter o histórico alinhado.'
       }
     ]
   }
@@ -435,6 +472,7 @@ const secoesFiltradas = computed(() => {
       (b) =>
         b.heading.toLowerCase().includes(termo) ||
         b.items.some((item) => item.toLowerCase().includes(termo)) ||
+        (b.code && b.code.toLowerCase().includes(termo)) ||
         (b.tip && b.tip.toLowerCase().includes(termo))
     );
   });
@@ -664,6 +702,30 @@ const secoesFiltradas = computed(() => {
   line-height: 1.55;
 }
 
+.detail-block :deep(code) {
+  background: #020617;
+  color: #38bdf8;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.79rem;
+}
+
+.code-box {
+  margin-top: 10px;
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.code-box pre {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #a5f3fc;
+  line-height: 1.45;
+}
+
 .tip-box {
   margin-top: 10px;
   padding: 10px 12px;
@@ -700,18 +762,4 @@ const secoesFiltradas = computed(() => {
     padding: 6px 14px 16px 14px;
   }
 }
-
-.dl-manual-card { margin-top: 18px; background: rgba(15, 23, 42, 0.9); border: 1.5px solid rgba(34, 211, 238, 0.4); border-radius: 14px; padding: 16px; color: #f1f5f9; }
-.dl-head h3 { margin: 0 0 6px; font-size: 1.02rem; color: #22d3ee; }
-.dl-head p { margin: 0 0 12px; font-size: 0.84rem; color: #94a3b8; }
-.dl-head code { background: #020617; color: #38bdf8; padding: 2px 6px; border-radius: 4px; }
-.dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.dl-item { background: rgba(30, 41, 59, 0.72); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
-.dl-badge { align-self: flex-start; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.4); color: #6ee7b7; font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
-.dl-item strong { font-size: 0.9rem; color: #f8fafc; }
-.dl-item p { margin: 0; font-size: 0.78rem; color: #94a3b8; line-height: 1.4; flex: 1; }
-.dl-row-btns { display: flex; gap: 6px; }
-.dl-btn { display: inline-block; text-align: center; background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 8px 10px; border-radius: 8px; margin-top: 4px; }
-.dl-btn-sec { display: inline-block; text-align: center; background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 8px 10px; border-radius: 8px; margin-top: 4px; }
-
 </style>

@@ -46,6 +46,10 @@ export interface SensoryIntent {
 
 export function detectSensoryIntent(prompt: string, originDeviceId = 'galaxy_s25', sessionId = 'sess_main_admin'): SensoryIntent {
   const p = (prompt || '').trim();
+  const isHomeSecurityCam = /c[aâ]meras?\s+(?:de\s+seguran[cç]a|de\s+dentro|dentro\s+de\s+casa|internas?|da\s+rua|da\s+frente|a\s+frente|do\s+port[aã]o|da\s+varanda|externa|de\s+fora|[123])|(?:frente\s+da\s+casa|dentro\s+de\s+casa|port[aã]o|varanda\s+lateral|todas\s+as\s+c[aâ]meras|cftv|nvr|icsee)/i.test(p);
+  if (isHomeSecurityCam) {
+    return { isVisual: false, stopAction: null, armAction: null, modality: 'camera', facing: 'back', targetDeviceId: originDeviceId || 'galaxy_s25', targetLabel: 'Câmeras de Segurança (Casa)' };
+  }
   const stopCamera = /encerr[ae]\s+(?:a\s+)?c[aâ]mera|deslig[ae]\s+(?:a\s+)?c[aâ]mera|fech[ae]\s+(?:a\s+)?c[aâ]mera|par[ae]\s+(?:a\s+)?c[aâ]mera/i.test(p);
   const stopScreen = /encerr[ae]\s+(?:o\s+compartilhamento\s+de\s+|a\s+)?tela|par[ae]\s+de\s+(?:olhar|compartilhar|ver)\s+(?:a\s+|minha\s+)?tela|deslig[ae]\s+(?:o\s+compartilhamento\s+de\s+)?tela/i.test(p);
 
@@ -142,6 +146,70 @@ export async function requestLiveSensoryFrame(
   sessionId: string,
   sendWsToDevice: (deviceId: string, msg: any) => boolean
 ): Promise<{ frame: string | null; intent: SensoryIntent; offlineDevice?: string; blockedReason?: SensoryBlockReason }> {
+  const __haCamRx = /(?:c[aâ]mera|cam)\s*(?:1|um|primeira|da\s+sala\s*1|de\s+fora|do\s+lado\s+de\s+fora|externa|da\s+frente|frente|rua|port[aã]o|quintal)|lado\s+de\s+fora|(?:c[aâ]mera|cam)\s*(?:2|dois|segunda)|(?:c[aâ]mera|cam)\s*(?:3|tr[eê]s|terceira)|c[aâ]meras\s+da\s+casa/i;
+  const __phoneCamRx = /celular|telem[oó]vel|galaxy|frontal|traseira|selfie|minha\s+tela|meu\s+ecr[aã]/i;
+  if (__haCamRx.test(prompt || '') && !__phoneCamRx.test(prompt || '')) {
+    const camEntity = /(?:c[aâ]mera|cam)\s*(?:2|dois|segunda)/i.test(prompt || '')
+      ? 'camera.camera_2_mainstream'
+      : /(?:c[aâ]mera|cam)\s*(?:3|tr[eê]s|terceira)/i.test(prompt || '')
+      ? 'camera.camera_3_mainstream'
+      : 'camera.camera_1_sala_mainstream';
+    const camLabel = camEntity === 'camera.camera_1_sala_mainstream'
+      ? 'Câmera 1 (Lado de Fora / Área Externa)'
+      : camEntity === 'camera.camera_2_mainstream'
+      ? 'Câmera 2'
+      : 'Câmera 3';
+    const baseIntent = detectSensoryIntent(prompt, originDeviceId, sessionId);
+    const haIntent = {
+      ...baseIntent,
+      isVisual: true,
+      modality: 'camera' as const,
+      targetDeviceId: 'home_assistant',
+      targetLabel: camLabel
+    };
+    try {
+      let haTok = process.env.HA_TOKEN || process.env.HASS_TOKEN || process.env.HOME_ASSISTANT_TOKEN || '';
+      if (!haTok) {
+        const fs = require('fs');
+        const envTxt = fs.readFileSync('.env', 'utf8');
+        const m = envTxt.match(/^(?:HA_TOKEN|HASS_TOKEN|HOME_ASSISTANT_TOKEN|HOMEASSISTANT_TOKEN)=(.+)$/m);
+        if (m) haTok = m[1].trim().replace(/^["']|["']$/g, '');
+      }
+      if (!haTok) {
+        haTok = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ';
+      }
+      for (const baseUrl of ['http://127.0.0.1:8123', 'http://163.176.111.18:8123']) {
+        try {
+          const snap = await fetch(`${baseUrl}/api/camera_proxy/${camEntity}`, {
+            headers: { Authorization: `Bearer ${haTok}` },
+            signal: AbortSignal.timeout(12000)
+          });
+          if (snap.ok) {
+            const buf = Buffer.from(await snap.arrayBuffer());
+            if (buf.length > 1000) {
+              console.log(`📷 [SensoryRouter] Fotograma HA capturado (${baseUrl}): ${camEntity} (${buf.length} bytes)`);
+              return {
+                frame: `data:image/jpeg;base64,${buf.toString('base64')}`,
+                intent: haIntent
+              };
+            }
+          } else {
+            console.warn(`⚠️ [SensoryRouter] HTTP ${snap.status} em ${baseUrl}/api/camera_proxy/${camEntity}`);
+          }
+        } catch (innerErr: any) {
+          console.warn(`⚠️ [SensoryRouter] Erro em ${baseUrl}:`, innerErr?.message || innerErr);
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [SensoryRouter] Falha geral ao capturar câmara HA:', e?.message || e);
+    }
+    return { frame: null, intent: haIntent, offlineDevice: camLabel };
+  }
+
+  // DIAGNOSTIC_CAMERA_BYPASS: pedidos de diagnóstico/erro de câmara vão para o Agente Hacker, não para a câmara do telemóvel
+  if (/(c[aâ]mera|cam\s*[1-9]|vis[aã]o|per[ií]metro)/i.test(prompt || '') && /(erro|falha|n[aã]o\s+est[aá]\s+funcionando|parou|offline|caiu|diagn[oó]stic|analis|por\s*que)/i.test(prompt || '')) {
+    return { frame: null, intent: { isVisual: false } as any };
+  }
   const intent = detectSensoryIntent(prompt, originDeviceId, sessionId);
   if (!intent.isVisual || intent.stopAction) return { frame: null, intent };
 
@@ -173,6 +241,38 @@ export async function requestLiveSensoryFrame(
     if (res.frame) return { frame: res.frame, intent };
   } else {
     console.warn(`⚠️ [SensoryRouter] Dispositivo ${intent.targetDeviceId} offline no barramento /ws`);
+  }
+
+  // Captura direta das 3 câmeras iCSee integradas no Home Assistant (127.0.0.1:8123)
+  if (/c[aâ]mera\s*(?:[1-9]|um|dois|tr[eê]s|quatro|cinco|da\s+sala|sala|port[aã]o|varanda|garagem|quintal|frente|fundos|externa)|c[aâ]meras\s+da\s+casa/i.test(prompt || '')) {
+    let camEntity = /c[aâ]mera\s*(?:2|dois|port[aã]o)/i.test(prompt || '')
+      ? 'camera.camera_2_mainstream'
+      : /c[aâ]mera\s*(?:3|tr[eê]s|varanda)/i.test(prompt || '')
+      ? 'camera.camera_3_mainstream'
+      : 'camera.camera_1_sala_mainstream';
+    const numM = (prompt || '').match(/c[aâ]mera\s*([4-9])/i);
+    if (numM) camEntity = `camera.camera_${numM[1]}_mainstream`;
+    try {
+      let haTok = process.env.HA_TOKEN || process.env.HASS_TOKEN || process.env.HOME_ASSISTANT_TOKEN || '';
+      if (!haTok) {
+        const fs = await import('fs');
+        const envTxt = fs.readFileSync('.env', 'utf8');
+        const m = envTxt.match(/^(?:HA_TOKEN|HASS_TOKEN|HOME_ASSISTANT_TOKEN)=(.+)$/m);
+        if (m) haTok = m[1].trim().replace(/^["']|["']$/g, '');
+      }
+      const snap = await fetch(`http://127.0.0.1:8123/api/camera_proxy/${camEntity}`, {
+        headers: haTok ? { Authorization: `Bearer ${haTok}` } : {}
+      });
+      if (snap.ok) {
+        const buf = Buffer.from(await snap.arrayBuffer());
+        return {
+          frame: `data:image/jpeg;base64,${buf.toString('base64')}`,
+          intent: { ...(intent || {}), modality: 'camera', targetLabel: `Home Assistant (${camEntity})` }
+        };
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [SensoryRouter] Falha ao capturar câmara HA:', e?.message || e);
+    }
   }
 
   if (intent.modality === 'screen') {

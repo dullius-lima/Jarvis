@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+import os, sys, json, time, urllib.request, urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import numpy as np
+import cv2
+from ultralytics import YOLO
+
+HA_URL = "http://127.0.0.1:8123"
+HA_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ"
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perimeter_config.json")
+
+DEFAULT_CONFIG = {
+    "cam1": {
+        "key": "cam1",
+        "label": "Câmera 1 (Rua / Calçada)",
+        "entity_id": "camera.camera_1_sala_substream",
+        "fallback_ids": ["camera.camera_1_sala_substream", "camera.camera_1_sala_mainstream"],
+        "enabled": True,
+        "conf": 0.50,
+        "zones": [
+            {
+                "name": "Limite 1 (Calçada Inferior)",
+                "enabled": True,
+                "points": [[0.22, 0.52], [0.48, 0.52], [0.72, 0.98], [0.22, 0.98]]
+            },
+            {
+                "name": "Limite 2 (Calçada Superior)",
+                "enabled": True,
+                "points": [[0.02, 0.28], [0.35, 0.28], [0.55, 0.49], [0.02, 0.49]]
+            }
+        ]
+    },
+    "cam2": {
+        "key": "cam2",
+        "label": "Câmera 2 (Portão)",
+        "entity_id": "camera.camera_2_mainstream",
+        "fallback_ids": ["camera.camera_2_mainstream", "camera.camera_2_substream"],
+        "enabled": True,
+        "conf": 0.50,
+        "zones": [
+            {
+                "name": "Limite 1 (Portão / Pátio)",
+                "enabled": True,
+                "points": [[0.02, 0.26], [0.98, 0.26], [0.98, 0.98], [0.02, 0.98]]
+            },
+            {
+                "name": "Limite 2 (Área Superior)",
+                "enabled": False,
+                "points": [[0.02, 0.02], [0.98, 0.02], [0.98, 0.25], [0.02, 0.25]]
+            }
+        ]
+    },
+    "cam3": {
+        "key": "cam3",
+        "label": "Câmera 3 (Varanda Lateral)",
+        "entity_id": "camera.camera_3_mainstream",
+        "fallback_ids": ["camera.camera_3_mainstream", "camera.camera_3_substream"],
+        "enabled": True,
+        "conf": 0.50,
+        "zones": [
+            {
+                "name": "Limite 1 (Garagem)",
+                "enabled": True,
+                "points": [[0.04, 0.50], [0.96, 0.50], [0.96, 0.98], [0.04, 0.98]]
+            },
+            {
+                "name": "Limite 2 (Corredor Lateral)",
+                "enabled": True,
+                "points": [[0.42, 0.06], [0.78, 0.06], [0.78, 0.49], [0.42, 0.49]]
+            }
+        ]
+    }
+}
+
+def normalize_entry(key: str, raw: dict) -> dict:
+    base = json.loads(json.dumps(DEFAULT_CONFIG[key]))
+    if not isinstance(raw, dict):
+        return base
+    for field in ("label", "entity_id", "fallback_ids", "enabled", "conf"):
+        if field in raw:
+            base[field] = raw[field]
+    if isinstance(raw.get("zones"), list) and len(raw["zones"]) >= 1:
+        for i in range(min(2, len(raw["zones"]))):
+            z = raw["zones"][i]
+            if isinstance(z, dict):
+                if "name" in z:
+                    base["zones"][i]["name"] = z["name"]
+                if isinstance(z.get("enabled"), bool):
+                    base["zones"][i]["enabled"] = z["enabled"]
+                if isinstance(z.get("points"), list) and len(z["points"]) == 4:
+                    base["zones"][i]["points"] = z["points"]
+    elif isinstance(raw.get("points"), list) and len(raw["points"]) == 4:
+        base["zones"][0]["points"] = raw["points"]
+    return base
+
+def load_config():
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return {k: normalize_entry(k, data.get(k, {})) for k in DEFAULT_CONFIG}
+        except Exception:
+            pass
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    save_config(cfg)
+    return cfg
+
+def save_config(cfg):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+CONFIG = load_config()
+MODEL = YOLO("yolov8n.pt")
+
+def resolve_cam_entry(cam_or_entity: str):
+    global CONFIG
+    CONFIG = load_config()
+    if cam_or_entity in CONFIG:
+        return CONFIG[cam_or_entity]
+    for entry in CONFIG.values():
+        if cam_or_entity == entry.get("entity_id") or cam_or_entity in entry.get("fallback_ids", []):
+            return entry
+    return CONFIG["cam1"]
+
+def fetch_frame(cam_entry: dict):
+    ids = cam_entry.get("fallback_ids") or [cam_entry.get("entity_id")]
+    for eid in ids:
+        try:
+            req = urllib.request.Request(
+                f"{HA_URL}/api/camera_proxy/{eid}",
+                headers={"Authorization": f"Bearer {HA_TOKEN}"}
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+            if len(raw) > 2000:
+                arr = np.frombuffer(raw, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    return img
+        except Exception:
+            continue
+    return None
+
+def ponto_no_limite(px_norm: float, py_norm: float, poly_norm) -> bool:
+    pts = np.array([[int(x * 1000), int(y * 1000)] for x, y in poly_norm], dtype=np.int32)
+    return cv2.pointPolygonTest(pts, (int(px_norm * 1000), int(py_norm * 1000)), False) >= 0
+
+def analisar_camera(cam_or_entity: str, frames: int = 2) -> dict:
+    entry = resolve_cam_entry(cam_or_entity)
+    if not entry.get("enabled", True):
+        return {
+            "camera": entry.get("entity_id"),
+            "camKey": entry.get("key"),
+            "enabled": False,
+            "alarme": False,
+            "confirmacoes": 0,
+            "pessoas_no_limite": []
+        }
+
+    active_zones = [z for z in entry.get("zones", []) if z.get("enabled", True) and len(z.get("points", [])) == 4]
+    if not active_zones:
+        return {
+            "camera": entry.get("entity_id"),
+            "camKey": entry.get("key"),
+            "enabled": True,
+            "alarme": False,
+            "confirmacoes": 0,
+            "pessoas_no_limite": []
+        }
+
+    min_conf = float(entry.get("conf", 0.50))
+    confirmacoes = 0
+    detalhes = []
+
+    for tentativa in range(frames):
+        img = fetch_frame(entry)
+        if img is None:
+            continue
+        h, w = img.shape[:2]
+        results = MODEL.predict(img, classes=[0], conf=min_conf, verbose=False)
+        pessoa_dentro = False
+
+        for r in results:
+            for box in r.boxes:
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                conf = float(box.conf[0])
+                foot_x = ((x1 + x2) / 2.0) / w
+                foot_y = y2 / h
+                for z_idx, zone in enumerate(active_zones):
+                    if ponto_no_limite(foot_x, foot_y, zone["points"]):
+                        pessoa_dentro = True
+                        detalhes.append({
+                            "zona": zone.get("name", f"Limite {z_idx + 1}"),
+                            "conf": round(conf, 2),
+                            "x": round(foot_x, 2),
+                            "y": round(foot_y, 2)
+                        })
+                        break
+
+        if pessoa_dentro:
+            confirmacoes += 1
+        if tentativa < frames - 1:
+            time.sleep(1.0)
+
+    exigido = 2 if frames >= 2 else 1
+    return {
+        "camera": entry.get("entity_id"),
+        "camKey": entry.get("key"),
+        "enabled": True,
+        "alarme": confirmacoes >= exigido,
+        "confirmacoes": confirmacoes,
+        "pessoas_no_limite": detalhes
+    }
+
+class GuardHandler(BaseHTTPRequestHandler):
+    def _send_json(self, code: int, payload: dict):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        global CONFIG
+        parsed = urllib.parse.urlparse(self.path)
+        params = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/config":
+            CONFIG = load_config()
+            self._send_json(200, {"success": True, "data": CONFIG})
+            return
+        if parsed.path == "/check":
+            cam_id = params.get("cam", ["cam1"])[0]
+            frames = int(params.get("frames", ["2"])[0])
+            try:
+                self._send_json(200, analisar_camera(cam_id, frames=frames))
+            except Exception as e:
+                self._send_json(500, {"alarme": False, "erro": str(e)})
+            return
+        self._send_json(404, {"erro": "Rota não encontrada"})
+
+    def do_POST(self):
+        global CONFIG
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/config":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8")
+                incoming = json.loads(raw)
+                CONFIG = load_config()
+                for k, val in incoming.items():
+                    if k in CONFIG and isinstance(val, dict):
+                        CONFIG[k] = normalize_entry(k, val)
+                save_config(CONFIG)
+                self._send_json(200, {"success": True, "data": CONFIG})
+            except Exception as e:
+                self._send_json(400, {"success": False, "erro": str(e)})
+            return
+        self._send_json(404, {"erro": "Rota não encontrada"})
+
+    def log_message(self, format, *args):
+        return
+
+if __name__ == "__main__":
+    if "--serve" in sys.argv:
+        server = HTTPServer(("127.0.0.1", 8765), GuardHandler)
+        print("🛡️ PerimeterGuard 2-Zonas ativo em http://127.0.0.1:8765")
+        server.serve_forever()
+    else:
+        cam = sys.argv[1] if len(sys.argv) > 1 else "cam1"
+        print(json.dumps(analisar_camera(cam)))
