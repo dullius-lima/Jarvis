@@ -134,6 +134,10 @@ async function despacharHomeAssistantUniversal(
     } catch {}
   }
 
+  if (entidadesAlvo.length === 0) {
+    return { status: 'error', message: 'Nenhuma entidade do Home Assistant identificada para executar o comando.' };
+  }
+
   // 3. Resolução Dinâmica de Domínio e Serviço
   const primeiraEntidade = entidadesAlvo[0] || '';
   const dominioDaEntidade = primeiraEntidade.includes('.')
@@ -224,15 +228,23 @@ async function despacharHomeAssistantUniversal(
 
   const resultadosDisparo: any[] = [];
 
-  if (domain === 'climate' && service === 'set_temperature' && temFan) {
-    const urlFan = `${baseUrl}/api/services/climate/set_fan_mode`;
-    await fetch(urlFan, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ entity_id: corpoServico.entity_id, fan_mode: corpoServico.fan_mode }),
-      signal: AbortSignal.timeout(8000)
-    }).catch(() => {});
-    delete corpoServico.fan_mode;
+  if (domain === 'climate' && service === 'set_temperature') {
+    const extrasClima: Array<[string, string]> = [
+      ['fan_mode', 'set_fan_mode'],
+      ['swing_mode', 'set_swing_mode'],
+      ['preset_mode', 'set_preset_mode']
+    ];
+    for (const [campo, srvExtra] of extrasClima) {
+      if (corpoServico[campo] !== undefined) {
+        await fetch(`${baseUrl}/api/services/climate/${srvExtra}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ entity_id: corpoServico.entity_id, [campo]: corpoServico[campo] }),
+          signal: AbortSignal.timeout(8000)
+        }).catch(() => {});
+        delete corpoServico[campo];
+      }
+    }
   }
 
   const urlServico = `${baseUrl}/api/services/${domain}/${service}`;
@@ -293,7 +305,7 @@ export async function executarFerramentaVinculada(
     let termoBusca = normalizarTexto(
       String(args?.nome || args?.contato || args?.target || valorConsulta || userPrompt || '')
     );
-    if (/\b(meu numero|meu telefone|para mim|pra mim|meu zap|meu whatsapp|matheus|eu)\b/i.test(termoBusca) || /\b(meu numero|meu telefone|para mim|pra mim|meu zap|meu whatsapp)\b/i.test(promptNormalizado)) {
+    if (/\b(meu numero|meu telefone|para mim|pra mim|meu zap|meu whatsapp|matheus)\b/i.test(termoBusca) || /\b(meu numero|meu telefone|para mim|pra mim|meu zap|meu whatsapp)\b/i.test(promptNormalizado)) {
       termoBusca = "matheus";
     } else if (/\b(amor|esposa|estefana|ester|este)\b/i.test(termoBusca) || /\b(amor|esposa|estefana|ester)\b/i.test(promptNormalizado)) {
       termoBusca = "amor";

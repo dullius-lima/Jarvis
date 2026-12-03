@@ -12,10 +12,10 @@ function normalizarChamadaMcp(
   if (isFetch) {
     toolName = 'fetch';
     const candidatoUrl = String(toolArgs?.url || argsObj?.url || argsObj?.endpoint || argsObj?.query || '').trim();
-    const termo = String(argsObj?.symbol || argsObj?.ticker || (!candidatoUrl.startsWith('http') ? candidatoUrl : '') || 'CMIN3').trim();
+    const termo = String(argsObj?.symbol || argsObj?.ticker || (!candidatoUrl.startsWith('http') ? candidatoUrl : '') || 'noticias brasil').trim();
     const rawUrl = candidatoUrl.startsWith('http')
       ? candidatoUrl
-      : 'https://news.google.com/rss/search?q=' + encodeURIComponent(termo + ' B3') + '&hl=pt-BR&gl=BR&ceid=BR:pt-419';
+      : 'https://news.google.com/rss/search?q=' + encodeURIComponent(argsObj?.symbol || argsObj?.ticker ? termo + ' B3' : termo) + '&hl=pt-BR&gl=BR&ceid=BR:pt-419';
     toolArgs = {
       url: rawUrl,
       max_length: Number(toolArgs?.max_length || argsObj?.max_length || 4500),

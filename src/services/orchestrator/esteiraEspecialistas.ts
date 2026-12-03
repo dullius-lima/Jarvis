@@ -59,6 +59,7 @@ export async function executarEsteiraEspecialistas(
   let hopCount = 0;
   const visitedSlugsInChain = new Set<string>(options?.preVisitedSlugs || []);
   const filaProximosSlugs: string[] = [];
+  const argsDelegacaoPorSlug = new Map<string, Record<string, any>>();
   const MAX_HOPS = 6;
   const cadeiaExecucao: Array<{
     traceSteps?: any[];
@@ -739,7 +740,7 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
         basePayload: { ...currentPayload, previousAgent: currentAgent.slug, previousOutput: stepOutput, etapasAnteriores: etapasBase, userPrompt },
         visitedSlugs: visitedSlugsInChain,
         executeBranch: async (branchAg, branchPay) => {
-          const sub = await executarEsteiraEspecialistas(branchAg, branchPay, sessionId, identityToken, conversationThread, serverBaseUrl, userPrompt, brainConfig, map, { singleNodeOnly: true, preVisitedSlugs: Array.from(visitedSlugsInChain) });
+          const sub = await executarEsteiraEspecialistas(branchAg, branchPay, sessionId, identityToken, conversationThread, serverBaseUrl, userPrompt, brainConfig, map, { singleNodeOnly: true, preVisitedSlugs: Array.from(visitedSlugsInChain).filter((sl) => sl.toLowerCase() !== String(branchAg.slug).toLowerCase()) });
           const last = sub[0];
           return { output: last?.output, executedTools: last?.executedTools, traceSteps: last?.traceSteps };
         }
@@ -772,8 +773,10 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
         ];
 
         currentAgent = nextRes.rows[0];
+        const argsDelegados = argsDelegacaoPorSlug.get(String(currentAgent.slug || '').toLowerCase()) || {};
         currentPayload = {
           ...currentPayload,
+          ...argsDelegados,
           previousAgent: cadeiaExecucao[cadeiaExecucao.length - 1].agentSlug,
           previousOutput: stepOutput,
           etapasAnteriores: etapasAcumuladas,

@@ -88,6 +88,8 @@ export async function interceptAndExecuteTextActions(params: {
 }): Promise<InterceptedActionResult | null> {
   const blocks = extractJsonActionBlocks(params.llmText);
   if (blocks.length === 0) return null;
+  const [brainConfig, { connectorsMap }] = await Promise.all([getCentralBrainConfig(), getDynamicToolsCatalog()]);
+  const serverBase = params.serverBaseUrl || brainConfig.server_base_url || 'http://127.0.0.1:3333';
 
   const firstBlock = blocks[0].parsed;
   const rawActionIdentifier =
@@ -153,14 +155,14 @@ export async function interceptAndExecuteTextActions(params: {
     // 1.1 FILTRO DE DISCERNIMENTO: Valida se a ferramenta já existe no ecossistema
     const requestedTools = tools.map((t: string) => t.toLowerCase());
     const existingToolsCheck = await pool.query(
-      `SELECT slug, name FROM external_connectors WHERE LOWER(slug) = ANY($1::text[]);`,
+      `SELECT provider_key AS slug, name FROM external_connectors WHERE LOWER(provider_key) = ANY($1::text[]);`,
       [requestedTools]
     ).catch(() => ({ rows: [] as any[] }));
 
     // Se o usuário pediu apenas ações de e-mail e a ferramenta 'gmail' já existe, não cria agente redundante
     if (requestedTools.includes('gmail') && existingToolsCheck.rows.length > 0 && tools.length === 1) {
       return {
-        interceptado: true,
+        intercepted: true,
         finalText: `ℹ️ O conector nativo do **Gmail** já está integrado e disponível no seu ecossistema. Não é necessário criar um subagente redundante para isso. Você já pode solicitar a leitura, envio ou organização de e-mails diretamente ao JARVIS.`,
         agentName: 'JARVIS (Orquestrador)',
         agentSlug: 'jarvis_core',
@@ -196,7 +198,7 @@ export async function interceptAndExecuteTextActions(params: {
     );
 
     return {
-      interceptado: true,
+      intercepted: true,
       finalText: `✅ **Subagente Configurado com Sucesso!**\n- **Nome:** ${name}\n- **Identificador (slug):** \`${slug}\`\n- **Tipo:** ${agentType.toUpperCase()}\n- **Ferramentas Vinculadas:** ${tools.join(', ') || 'Nenhuma'}\n- **Gatilho:** ${triggerDesc}`,
       agentName: name,
       agentSlug: slug,

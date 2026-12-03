@@ -208,20 +208,55 @@ export async function chamarLLMCompativelOpenAI(options: {
     const rawGemModel = (creds.model || options.model || 'gemini-2.5-flash').trim();
     const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-2.5-flash' : rawGemModel;
 
-    const partesFormatadas: any[] = [];
-    for (const msg of options.messages) {
-      if (Array.isArray(msg.content)) {
-        for (const pt of msg.content) {
-          if (pt.type === 'text') {
-            partesFormatadas.push({ text: '[' + msg.role + ']: ' + pt.text });
-          } else if (pt.type === 'image_url' && pt.image_url?.url) {
-            const base64Limpo = pt.image_url.url.replace(/^data:image\/\w+;base64,/, '');
-            partesFormatadas.push({ inline_data: { mime_type: 'image/jpeg', data: base64Limpo } });
+    const sysTexts: string[] = [];
+    const contentsGemini: any[] = [];
+    const toolIdToName = new Map<string, string>();
+    for (const msg of sanitizarToolMessages(options.messages)) {
+      if (msg.role === 'system') {
+        sysTexts.push(typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content));
+        continue;
+      }
+      if (msg.role === 'assistant') {
+        const parts: any[] = [];
+        if (typeof msg.content === 'string' && msg.content.trim()) parts.push({ text: msg.content });
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            const fnNm = String(tc?.function?.name || '').trim();
+            if (!fnNm) continue;
+            if (tc.id) toolIdToName.set(String(tc.id), fnNm);
+            let fnArgs: any = {};
+            try { fnArgs = JSON.parse(tc?.function?.arguments || '{}'); } catch {}
+            parts.push({ functionCall: { name: fnNm, args: fnArgs } });
           }
         }
-      } else {
-        partesFormatadas.push({ text: '[' + msg.role + ']: ' + msg.content });
+        if (parts.length > 0) contentsGemini.push({ role: 'model', parts });
+        continue;
       }
+      if (msg.role === 'tool') {
+        const fnNm = String(msg.name || toolIdToName.get(String(msg.tool_call_id || '')) || 'tool_result');
+        let respObj: any = {};
+        try {
+          const parsed = typeof msg.content === 'string' ? JSON.parse(msg.content) : msg.content;
+          respObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { result: parsed };
+        } catch {
+          respObj = { result: String(msg.content || '') };
+        }
+        contentsGemini.push({ role: 'user', parts: [{ functionResponse: { name: fnNm, response: respObj } }] });
+        continue;
+      }
+      const parts: any[] = [];
+      if (Array.isArray(msg.content)) {
+        for (const pt of msg.content) {
+          if (pt.type === 'text') parts.push({ text: pt.text });
+          else if (pt.type === 'image_url' && pt.image_url?.url) {
+            const base64Limpo = pt.image_url.url.replace(/^data:image\/\w+;base64,/, '');
+            parts.push({ inline_data: { mime_type: 'image/jpeg', data: base64Limpo } });
+          }
+        }
+      } else if (msg.content) {
+        parts.push({ text: String(msg.content) });
+      }
+      if (parts.length > 0) contentsGemini.push({ role: 'user', parts });
     }
 
     const geminiToolsPayload = temTools
@@ -248,9 +283,12 @@ export async function chamarLLMCompativelOpenAI(options: {
 
     const urlGemini = 'https://generativelanguage.googleapis.com/v1beta/models/' + modeloPrimario + ':generateContent?key=' + apiKey;
     const payloadGemini: any = {
-      contents: [{ parts: partesFormatadas }],
+      contents: contentsGemini.length > 0 ? contentsGemini : [{ role: 'user', parts: [{ text: 'Olá' }] }],
       generationConfig: { temperature: options.temperature ?? 0.2 }
     };
+    if (sysTexts.length > 0) {
+      payloadGemini.systemInstruction = { parts: [{ text: sysTexts.join('\n\n') }] };
+    }
 
     if (geminiToolsPayload) payloadGemini.tools = geminiToolsPayload;
 

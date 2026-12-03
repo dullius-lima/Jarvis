@@ -1,3 +1,4 @@
+import { executeDeterministicCode } from './agents/codeRuntimeSdk.js';
 import { enqueueScheduledTrigger } from './queue/scheduleQueueBridge.js';
 import { pool } from '../config/database.js';
 import { processOrchestratorWorkflow } from './orchestratorService.js';
@@ -91,10 +92,11 @@ REGRAS: Acione imediatamente "${agent.slug}" com suas ferramentas (${JSON.string
 
   let res: any;
   if (agent.agent_type === 'code' && agent.code_snippet) {
-    const AF = Object.getPrototypeOf(async function () {}).constructor;
-    const out = await new AF('payload', 'env', agent.code_snippet)(
+    const out = await executeDeterministicCode(
+      agent.code_snippet,
       { query: tarefa, prompt: tarefa, input: tarefa, trigger: isManual ? 'manual_ui' : 'cron_schedule' },
-      { BASE_URL: 'http://127.0.0.1:3333' }
+      { BASE_URL: 'http://127.0.0.1:3333' },
+      false
     );
     res = { response: typeof out === 'string' ? out : JSON.stringify(out), rota_completa: agent.name + ' (Code 0-Tokens)' };
   } else {

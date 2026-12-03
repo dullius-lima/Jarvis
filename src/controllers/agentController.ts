@@ -16,7 +16,9 @@ import {
   getCentralBrainConfig,
   resolveProviderCredentials,
   resolveDynamicUrl,
-  interpolateApiTemplate
+  interpolateApiTemplate,
+  executeSpecialistPipeline,
+  getDynamicToolsCatalog
 } from '../services/orchestratorService.js';
 import { executeMcpToolCall } from '../services/mcpHfService.js';
 import { runHackerAgent, HackerTaskInput } from '../services/agents/hackerAgent.js';
@@ -219,71 +221,22 @@ export async function executeSingleAgentLogic(
       outputResult = { status: resp.status, raw: textData };
     }
   } else {
-    // ROTA COGNITIVA (LLM)
-    const targetProvider = (agent.provider || brainConfig.provider || 'groq').toLowerCase().trim();
-    const cleanAgentKey = sanitizeApiKey(agent.api_key);
-
-    const vaultKey =
-      brainConfig.saved_keys && brainConfig.saved_keys[targetProvider]
-        ? sanitizeApiKey(brainConfig.saved_keys[targetProvider])
-        : '';
-
-    const effectiveKey =
-      cleanAgentKey ||
-      vaultKey ||
-      (targetProvider === (brainConfig.provider || '').toLowerCase() ? sanitizeApiKey(brainConfig.api_key) : '') ||
-      '';
-
-    const creds = resolveProviderCredentials(
-      targetProvider,
-      effectiveKey,
-      agent.base_url || brainConfig.base_url,
-      agent.model || brainConfig.model
+    // ROTA COGNITIVA (LLM) via Esteira Completa (com suporte a todas as tools, Gemini nativo e timeout)
+    const { connectorsMap } = await getDynamicToolsCatalog().catch(() => ({ connectorsMap: new Map() }));
+    const cadeiaUnitaria = await executeSpecialistPipeline(
+      agent,
+      typeof inputPayload === 'object' && inputPayload !== null ? { ...inputPayload, task_details: userPromptText } : { task_details: userPromptText, query: userPromptText },
+      `webhook_${agent.slug}_${Date.now()}`,
+      'Matheus-Admin',
+      [],
+      brainConfig.server_base_url,
+      userPromptText,
+      brainConfig,
+      connectorsMap,
+      { singleNodeOnly: true }
     );
-
-    const targetUrl = `${creds.baseURL.replace(/\/+$/, '')}/chat/completions`;
-
-    const requestHeaders: Record<string, string> = {
-      'Content-Type': 'application/json'
-    };
-
-    if (creds.apiKey && targetProvider !== 'ollama') {
-      requestHeaders['Authorization'] = `Bearer ${creds.apiKey}`;
-    }
-
-    if (targetProvider === 'openrouter') {
-      requestHeaders['HTTP-Referer'] = 'https://jarvis.local';
-      requestHeaders['X-Title'] = 'JARVIS Neural Core';
-    }
-
-    const llmRes = await fetch(targetUrl, {
-      method: 'POST',
-      headers: requestHeaders,
-      body: JSON.stringify({
-        model: creds.model,
-        temperature: Number(agent.temperature) || 0.2,
-        messages: [
-          {
-            role: 'system',
-            content: `${agent.system_prompt || 'Você é um especialista.'}\n${
-              agent.response_instruction ? `Instrução de resposta: ${agent.response_instruction}\n` : ''
-            }[Ambiente de Execução: ${environment.toUpperCase()}]`
-          },
-          {
-            role: 'user',
-            content: `Dados recebidos (${environment}):\n${serializedInput}`
-          }
-        ]
-      })
-    });
-
-    if (!llmRes.ok) {
-      const errText = await llmRes.text();
-      throw new Error(`Erro na LLM do agente [${agent.slug}]: HTTP ${llmRes.status} - ${errText}`);
-    }
-
-    const completion: any = await llmRes.json();
-    outputResult = completion.choices?.[0]?.message?.content || 'Sem resposta da LLM.';
+    const ultimoPasso = cadeiaUnitaria[cadeiaUnitaria.length - 1];
+    outputResult = ultimoPasso?.output ?? 'Sem resposta da LLM.';
   }
 
   const executionTimeMs = Date.now() - startTime;
@@ -319,8 +272,11 @@ export async function runAgentPipelineWithWaitSupport(
   let currentPayload = initialPayload;
   let hop = 0;
   const MAX_HOPS = 5;
+  const visitedPipelineSlugs = new Set<string>();
 
   while (currentAgent && hop < MAX_HOPS) {
+    if (visitedPipelineSlugs.has(String(currentAgent.slug || '').toLowerCase())) break;
+    visitedPipelineSlugs.add(String(currentAgent.slug || '').toLowerCase());
     const isFirstHop = hop === 0;
 
     if (currentAgent.requires_approval && !(isFirstHop && bypassApprovalForFirstNode)) {
