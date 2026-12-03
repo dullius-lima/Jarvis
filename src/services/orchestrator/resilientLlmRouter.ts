@@ -77,7 +77,7 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
   { provider: 'openrouter', model: 'deepseek/deepseek-chat:free', tier: 'Multi-Hub Gratuito (OpenRouter)' },
   { provider: 'openrouter', model: 'anthropic/claude-3.5-sonnet', tier: 'Alta Precisão (Claude)' },
   { provider: 'openai', model: 'gpt-4o', tier: 'Reserva Premium (OpenAI)' },
-  { provider: 'ollama', model: 'llama3.1:8b', tier: 'Contingência Local Offline' }
+  { provider: 'ollama', model: 'qwen2.5:3b', tier: 'Contingência Local Offline' }
 ];
 
 function cleanKey(raw?: string | null): string {

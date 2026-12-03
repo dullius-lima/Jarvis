@@ -137,7 +137,6 @@ export async function processarChamadasDeFerramentas(params: {
           let agArgs: Record<string, any> = {};
           try { agArgs = JSON.parse(tc.function?.arguments || "{}"); } catch { agArgs = { task_details: tc.function?.arguments }; }
           if (!agArgs.task_details) agArgs.task_details = userPrompt;
-          else if (userPrompt.length > 180 && !String(agArgs.task_details).includes(userPrompt.slice(0, 80))) agArgs.task_details += '\n\n[CARTEIRA COMPLETA]:\n' + userPrompt;
           if (!agArgs.query) agArgs.query = agArgs.symbol || userPrompt;
           const alv = normalizar(fn);
           const ag = agentesAtivos.find((a: any) => normalizar(a.slug) === alv || normalizar(a.name) === alv);
@@ -246,8 +245,6 @@ export async function processarChamadasDeFerramentas(params: {
       }
       if (!argsParsed.task_details) {
         argsParsed.task_details = userPrompt;
-      } else if (userPrompt.length > 180 && !String(argsParsed.task_details).includes(userPrompt.slice(0, 80))) {
-        argsParsed.task_details += '\n\n[CARTEIRA COMPLETA]:\n' + userPrompt;
       }
       if (!argsParsed.query) {
         argsParsed.query = argsParsed.symbol || userPrompt;
@@ -577,8 +574,8 @@ export async function processarChamadasDeFerramentas(params: {
           toolName: triggeredAgentId,
           agentName: triggeredAgentName,
           responseInstruction: agenteComTempo.system_prompt || undefined,
-          result: ehTextoLimpo ? ultimaSaida : resultadoCadeia,
-          isReadySpecialistText: ehTextoLimpo
+          result: ehTextoLimpo ? ultimaSaida : resultadoCadeia.map((e: any) => ({ agente: e.agentName || e.agentSlug, saida: e.output })),
+          isReadySpecialistText: ehTextoLimpo && triggeredNodeType === 'code' && String(ultimaSaida).trim().length <= 240
         });
         continue;
       }
@@ -675,7 +672,7 @@ export async function processarChamadasDeFerramentas(params: {
    - NÃO chame mais nenhuma ferramenta.
    - Responda diretamente ao utilizador (${activeSpeakerName}) em português natural, fluido, inteligente e objetivo, consolidando o resultado final.`
       },
-      ...threadConversa.slice(-4),
+      ...threadConversa.slice(-10),
       {
         role: 'user',
         content: `Pedido original: "${userPrompt}"\n\n[PASSOS E DADOS JÁ EXECUTADOS NESTE TURNO]:\n${resumoPassosExecutados}\n\nSe ainda faltar acionar outro especialista para concluir o pedido completo, dispare a tool call dele agora. Caso contrário, escreva a resposta final para ${activeSpeakerName}.`
@@ -773,7 +770,8 @@ export async function processarChamadasDeFerramentas(params: {
         messages: [
           {
             role: "system",
-            content: `És o JARVIS (${activeSpeakerName}). Consolida TODOS os resultados dos especialistas executados em paralelo numa única resposta clara, organizada por tópicos em português, sem omitir nenhum ramo. NUNCA incluas cabeçalhos internos como "RELATÓRIO DE EXECUÇÃO AO JARVIS" ou "SOLICITAÇÃO DE DISPARO AO JARVIS".`
+            content: `${String(configuracaoCerebro.system_prompt || "Você é o JARVIS.").replace(/REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/, "")}
+Consolide os resultados dos especialistas em uma resposta natural, direta e fluida em português do Brasil para ${activeSpeakerName}, sem cabeçalhos internos.`
           },
           {
             role: "user",
@@ -802,7 +800,7 @@ export async function processarChamadasDeFerramentas(params: {
           messages: [
             {
               role: 'system',
-              content: `Você é o JARVIS respondendo para ${activeSpeakerName}. Sintetize em português natural, claro e objetivo os resultados técnicos abaixo. Se houver [CONTRATO_FALHA_REAL], explique o motivo da falha sem inventar sucesso. NUNCA retorne JSON cru nem deixe a resposta vazia.`
+              content: `${String(configuracaoCerebro.system_prompt || 'Você é o JARVIS.').replace(/REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/, '')}\nResponda para ${activeSpeakerName} sintetizando de forma natural e objetiva os resultados abaixo. Se houver [CONTRATO_FALHA_REAL], explique o motivo da falha sem inventar sucesso. NUNCA retorne JSON cru nem deixe a resposta vazia.`
             },
             {
               role: 'user',
@@ -819,7 +817,7 @@ export async function processarChamadasDeFerramentas(params: {
         textoFinal =
           rawJson === '[]' || rawJson === '[""]' || rawJson === '[null]'
             ? `Concluí a execução de ${triggeredAgentName}, mas não houve dados textuais retornados.`
-            : `Retorno técnico de ${triggeredAgentName}: ${rawJson.slice(0, 800)}`;
+            : `Concluí a ação solicitada com ${triggeredAgentName}, ${activeSpeakerName}.`;
       }
     }
   }

@@ -20,7 +20,7 @@ export const DEFAULT_MODELS: Record<string, string> = {
   openai: 'gpt-4o-mini',
   deepseek: 'deepseek-chat',
   openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
-  ollama: 'llama3.1:8b'
+  ollama: 'qwen2.5:3b'
 };
 
 export let CATALOG_MODELS: Record<string, Array<{ label: string; value: string }>> = {
@@ -53,7 +53,7 @@ export let CATALOG_MODELS: Record<string, Array<{ label: string; value: string }
   ],
   ollama: [
     { label: '✍️ Inserir ID Manual do Ollama', value: 'CUSTOM_INPUT' },
-    { label: 'Llama 3.1 8B (Local)', value: 'llama3.1:8b' }
+    { label: 'Qwen 2.5 3B (Local VM)', value: 'qwen2.5:3b' }
   ]
 };
 
@@ -123,13 +123,13 @@ function detectProviderFromKeyAndInput(rawProvider: string, apiKey: string, base
   const cleanKey = cleanAndNormalizeApiKey(apiKey);
   const cleanUrl = (baseUrl || '').toLowerCase().trim();
 
-  if (cleanKey.startsWith('gsk_')) return 'groq';
-  if (cleanKey.startsWith('AIza')) return 'gemini';
-  if (cleanKey.startsWith('sk-or-')) return 'openrouter';
-
   if (rawProvider && rawProvider.trim()) {
     return rawProvider.toLowerCase().trim();
   }
+
+  if (cleanKey.startsWith('gsk_')) return 'groq';
+  if (cleanKey.startsWith('AIza')) return 'gemini';
+  if (cleanKey.startsWith('sk-or-')) return 'openrouter';
 
   if (cleanUrl.includes('openrouter.ai')) return 'openrouter';
   if (cleanUrl.includes('generativelanguage.googleapis.com')) return 'gemini';
@@ -310,52 +310,17 @@ export async function syncModelsFromGistAndHealAgents(): Promise<{
     console.warn('⚠️ [Gist Auto-Sync] Falha ao consultar Gist remoto, mantendo cache/fallback:', err?.message || err);
   }
 
-  // AUTO-HEAL: Atualiza automaticamente no PostgreSQL os Agentes e o Cérebro caso estejam com modelo fora do Gist
-  let updatedAgents = 0;
+  // AUTO-HEAL DESATIVADO: preserva sempre a LLM fixada pelo usuario
   try {
-    for (const [providerKey, modelsList] of Object.entries(activeCatalog)) {
-      if (!Array.isArray(modelsList)) continue;
-      const validModels = modelsList
-        .map((m) => m.value)
-        .filter((v) => v && v !== 'CUSTOM_INPUT');
-
-      if (validModels.length === 0) continue;
-      const primaryModel = validModels[0];
-
-      const updRes = await pool.query(
-        `UPDATE ai_agents
-         SET model = $1, updated_at = NOW()
-         WHERE LOWER(provider) = LOWER($2)
-           AND (model IS NULL OR model = '' OR NOT (model = ANY($3::text[])));`,
-        [primaryModel, providerKey, validModels]
-      );
-      updatedAgents += updRes.rowCount || 0;
-    }
-
-    const brainRes = await pool.query(
-      "SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;"
-    );
-    if (brainRes.rows.length > 0 && brainRes.rows[0].value) {
-      const cfg =
-        typeof brainRes.rows[0].value === 'string'
-          ? JSON.parse(brainRes.rows[0].value)
-          : brainRes.rows[0].value;
-      const prov = String(cfg.provider || 'groq').toLowerCase().trim();
-      const provModels = (activeCatalog[prov] || [])
-        .map((m) => m.value)
-        .filter((v) => v && v !== 'CUSTOM_INPUT');
-
-      if (provModels.length > 0 && !provModels.includes(cfg.model)) {
-        cfg.model = provModels[0];
-        await pool.query(
-          "UPDATE system_configs SET value = $1::jsonb, updated_at = NOW() WHERE key = 'brain_llm_config';",
-          [JSON.stringify(cfg)]
-        );
+    if (typeof getLocalOllamaModels === 'function') {
+      const localOllama = await getLocalOllamaModels();
+      if (Array.isArray(localOllama) && localOllama.length > 0) {
+        activeCatalog.ollama = localOllama;
+        CATALOG_MODELS.ollama = localOllama;
       }
     }
-  } catch (dbErr: any) {
-    console.warn('⚠️ [Gist Auto-Heal] Aviso ao alinhar modelos no banco:', dbErr?.message || dbErr);
-  }
+  } catch {}
+  const updatedAgents = 0;
 
   return {
     catalog: activeCatalog,
@@ -537,6 +502,7 @@ export async function updateBrainConfig(req: Request, res: Response) {
       (provider === 'gemini' && !rawUrl.includes('googleapis.com'));
     const resolvedBaseUrl = (!rawUrl || wrongUrl ? endpoints[provider] : rawUrl).replace(/\/+$/, '');
 
+    if (effectiveKey) syncKeyToEnvFile(provider, effectiveKey, chosenModel, resolvedBaseUrl);
     const newConfig = {
       ...prevCfg,
       agent_name: body.agent_name || prevCfg.agent_name || 'JARVIS',

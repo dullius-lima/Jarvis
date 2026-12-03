@@ -28,7 +28,7 @@ export async function montarContextoEConexoes(
     dadosCatalogoTools, subgrafoRel, licoesRes, propostasHackerRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
-      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 8;`, [sessionId])
+      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 16;`, [sessionId])
       .catch(() => ({ rows: [] as any[] })),
     searchVectorDocuments(userPrompt, 3).catch(() => []),
     pool

@@ -175,12 +175,13 @@ export async function processarExecucaoWorkflow(
     }
 
     // 2. Visão Multimodal
+    const userPromptOriginal = userPrompt;
     const originDev = String(sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim();
   const originToken = String(sensoryInput?.deviceToken || sensoryInput?.sensorData?.deviceToken || '').trim();
   if (originDev) {
     const authDev = await validateAuthorizedDevice(originDev, originToken).catch(() => null);
     if (!authDev) {
-      (globalThis as any).__ultimaFalaJarvis = { text: String(textoRespostaFinal || ''), at: Date.now() };
+      
   return {
         success: true,
         triggeredSuccess: true,
@@ -402,7 +403,7 @@ export async function processarExecucaoWorkflow(
     const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}
 
 [DIRETRIZES DE DELEGAÇÃO E APRENDIZADO DO JARVIS]:
-1. DELEGAÇÃO OBRIGATÓRIA: Se a dúvida ou comando for do domínio de um dos Agentes Especialistas Ativos listados acima, você está PROIBIDO de responder diretamente como JARVIS e proibido de inventar dados. É OBRIGATÓRIO acionar a Tool Call do respectivo subagente.
+1. DELEGAÇÃO INTELIGENTE: Em conversas naturais, continuidade de assunto ou dúvidas gerais, responda diretamente como JARVIS de forma fluida. Acione um Agente Especialista SOMENTE quando o pedido exigir ação externa real (casa, WhatsApp, e-mail, Drive, agenda, cotação ou banco) e nunca invente dados.
 2. APRENDIZADO ATIVO: Sempre que o usuário disser como deseja ser tratado, estilo de resposta (ex: "seja mais direto", "responda em tópicos") ou pedir para memorizar algo ("guarde na sua memória", "lembre-se disso"), invoque a ferramenta "salvar_memoria_permanente".
 3. HUMANIZAÇÃO: Fale de forma inteligente, polida, empática e objetiva em português. NUNCA gere mensagens em branco nem responda com comandos técnicos soltos.`;
 
@@ -942,7 +943,7 @@ export async function processarExecucaoWorkflow(
       }
     }
 
-    appendShortTermMemory(sessionId, 'user', userPrompt);
+    appendShortTermMemory(sessionId, 'user', userPromptOriginal);
     appendShortTermMemory(sessionId, 'assistant', textoRespostaFinal);
     const tempoExecucaoMs = Date.now() - inicioExecucao;
 
@@ -967,7 +968,7 @@ export async function processarExecucaoWorkflow(
     Promise.allSettled([
       pool.query(
         `INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);`,
-        [sessionId, userPrompt, textoRespostaFinal]
+        [sessionId, userPromptOriginal, textoRespostaFinal]
       ),
       pool.query(
         `INSERT INTO agent_audit_logs (session_id, agent_name, action_payload, response_payload, execution_time_ms)
@@ -1085,12 +1086,21 @@ export async function processarExecucaoWorkflowComCache(
   const t0 = Date.now();
   // __SANITIZE_VOCATIVO_STT__
   userPrompt = String(userPrompt || "").replace(/\b(jarbas|jarvas|jarves|járvis)\b/gi, "Jarvis");
+  const _uClean = userPrompt.trim();
+  if (!_uClean || /^erro de comunica[cç][aã]o com n[uú]cleo do jarvis/i.test(_uClean)) {
+    return {
+      success: true, triggeredSuccess: false, ignored: true,
+      agent: 'JARVIS (Filtro STT)', agentId: 'jarvis_core', nodeType: 'core',
+      executedTools: [], memoryStored: false, identity: identityToken,
+      sessionId, response: '', executionTimeMs: 0, data: { response: '', ignored: true }
+    };
+  }
   const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|agora|que horas|c[aâ]mera|tela)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
 
-  if (!ehMutacaoOuEstado && !temMidia) {
+  if (!ehMutacaoOuEstado && !temMidia && userPrompt.trim().length >= 18) {
     try {
-      const hit = await lookupSemanticRoute(userPrompt, 0.88);
+      const hit = await lookupSemanticRoute(userPrompt, 0.96);
       if (hit.hit && hit.route?.agent_slug) {
         const agRes = await pool.query(`SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;`, [hit.route.agent_slug]);
         if (agRes.rows.length > 0) {

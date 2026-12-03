@@ -320,12 +320,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     modeloAlvo = 'deepseek-chat';
   }
 
-  const modelosCandidatos =
-    provider === 'groq'
-      ? Array.from(new Set([modeloAlvo, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']))
-      : provider === 'deepseek'
-      ? Array.from(new Set([modeloAlvo, 'deepseek-chat']))
-      : [modeloAlvo];
+  const modelosCandidatos = [modeloAlvo];
 
   let ultimoErro: any = null;
   for (const modelo of modelosCandidatos) {
@@ -356,7 +351,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       console.warn('[LLM Tools Falhou]', modelo, err?.status || '', String(err?.message || err).slice(0, 220));
       if (options.tools && options.tools.length > 0) {
         try {
-          return await client.chat.completions.create({ model: modelo, messages: options.messages });
+          return await client.chat.completions.create({ model: modelo, messages: sanitizarToolMessages(options.messages) });
         } catch (innerErr: any) {
           ultimoErro = innerErr;
         }
@@ -364,7 +359,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     }
   }
 
-  if (provider !== 'groq') {
+  if (process.env.ALLOW_SILENT_GROQ_FALLBACK === 'true' && provider !== 'groq') {
     const groqBackupKey = obterChaveContingenciaEnv('groq');
     if (groqBackupKey) {
       try {

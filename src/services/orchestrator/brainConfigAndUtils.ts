@@ -255,7 +255,7 @@ export function resolveProviderCredentials(
   }
 
   // Identificação automática por prefixo apenas se a chave enviada realmente pertencer a outro provedor
-  if (apiKey) {
+  if (!provider && apiKey) {
     if (apiKey.startsWith('gsk_')) p = 'groq';
     else if (apiKey.startsWith('AIza')) p = 'gemini';
     else if (apiKey.startsWith('sk-or-')) p = 'openrouter';

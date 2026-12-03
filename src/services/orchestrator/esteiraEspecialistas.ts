@@ -443,7 +443,7 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
 4. Para acionar mais de uma lâmpada ou dispositivo no mesmo cómodo, envie ambos os IDs separados por vírgula em "entity_id" ou realize chamadas separadas.
 5. NUNCA exiba código JSON cru na resposta final ao utilizador. Responda sempre em português natural, claro e direto.`
         },
-        ...conversationThread.slice(-4),
+        ...conversationThread.slice(-8),
         {
           role: 'user',
           content: `Solicitação original integral do utilizador:\n"${userPrompt}"\n\nTarefa específica para você agora: ${
