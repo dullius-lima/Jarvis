@@ -100,6 +100,8 @@ export async function ensureOrchestratorSchema(): Promise<void> {
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS payload_template TEXT;
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS tools JSONB DEFAULT '[]'::jsonb;
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS next_agent_slug VARCHAR(120);
+      ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS next_agent_slugs JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS join_agent_slug VARCHAR(120);
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS cron_expression VARCHAR(80);
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS icon VARCHAR(30) DEFAULT '🤖';
       ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS temperature NUMERIC DEFAULT 0.2;

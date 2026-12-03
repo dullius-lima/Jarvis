@@ -1,3 +1,6 @@
+function normalizeSlugSuffix(name: string): string {
+  return String(name || '').trim().toLowerCase().replace(/_(agent|agente|tool|ferramenta|fn|v\d+)$/i, '');
+}
 import { executarRegistroGrafoConhecimento, executarRegistroConduta } from "./brainMetaTools.js";
 import { callWebMcpTool, ensureActiveWebMcpTools } from "../webMcpService.js";
 // src/services/orchestrator/despachanteFerramentas.ts
@@ -617,7 +620,7 @@ export async function processarChamadasDeFerramentas(params: {
 
     // Curto-circuito: se o especialista já devolveu texto pronto e o pedido não exige encadeamento (WhatsApp/e-mail/salvar)
     const ultimoPasso = saidasFerramentasParaSintese[saidasFerramentasParaSintese.length - 1];
-    const exigeSegundaEtapa = /\b(whatsapp|zap|email|e-mail|mande|manda|envie|envia|encaminhe|salve|grave)\b/i.test(userPrompt);
+    const exigeSegundaEtapa = toolCalls.length > 1 || /\b(e\s+depois|em\s+seguida|cruze|compare|atualize|registre|grafo|agende|whatsapp|zap|email|e-mail|mande|manda|envie|envia|encaminhe|salve|grave)\b/i.test(userPrompt);
     if (
       cicloOrquestrador === 1 &&
       !exigeSegundaEtapa &&

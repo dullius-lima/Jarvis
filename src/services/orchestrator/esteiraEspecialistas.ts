@@ -182,7 +182,7 @@ export async function executarEsteiraEspecialistas(
     }
     // Rota 3: Especialista Cognitivo LLM (Multi-turn Tool Calling com Contrato Universal)
     else {
-      const [specMemRes, agendaRes] = await Promise.all([
+      const [specMemRes, agendaRes, epSubRes, lpSubRes] = await Promise.all([
         pool
           .query(
             `SELECT context_data FROM specialist_context_memory 
@@ -222,7 +222,9 @@ export async function executarEsteiraEspecialistas(
         currentAgent.system_prompt || `Você é o especialista ${currentAgent.name}.`,
         contextoEtapasAnteriores,
         resumoContatosSubagente ? `\n[CONTACTOS SALVOS NA AGENDA]: ${resumoContatosSubagente}` : '',
-        resumoMemoriaTecnica ? `\n[SUAS ÚLTIMAS EXECUÇÕES NESTA SESSÃO]:\n${resumoMemoriaTecnica}` : ''
+        resumoMemoriaTecnica ? `\n[SUAS ÚLTIMAS EXECUÇÕES NESTA SESSÃO]:\n${resumoMemoriaTecnica}` : '',
+        epSubRes.rows.length ? `\n[MEMÓRIA DE MÉDIO PRAZO ATIVA]:\n` + epSubRes.rows.map((e: any) => `- [${e.categoria}] ${e.titulo}: ${e.conteudo}`).join('\n') : '',
+        lpSubRes.rows.length ? `\n[MEMÓRIA DE LONGO PRAZO]:\n` + lpSubRes.rows.map((d: any) => `- [${d.title || 'Fato'}] ${d.content}`).join('\n') : ''
       ]
         .filter(Boolean)
         .join('\n');
@@ -665,7 +667,7 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
     pool
       .query(
         `INSERT INTO specialist_context_memory (session_id, specialist_slug, context_data) VALUES ($1, $2, $3);`,
-        [sessionId, currentAgent.slug, JSON.stringify({ lastInput: currentPayload, lastOutput: stepOutput })]
+        [sessionId, currentAgent.slug, JSON.stringify({ lastInput: String(promptText || '').slice(0, 400), lastOutput: (typeof stepOutput === 'string' ? stepOutput : JSON.stringify(stepOutput)).slice(0, 1200) })]
       )
       .catch(() => {});
 

@@ -261,7 +261,7 @@ export async function processarExecucaoWorkflow(
               identity: activeSpeakerName,
               sessionId,
               response: `Mensagem transmitida na ${camFriendly}, Matheus.`,
-              executionTimeMs: Date.now() - startTime
+              executionTimeMs: Date.now() - inicioExecucao
             };
           } finally {
             try { fs.unlinkSync(tmpFile); } catch {}

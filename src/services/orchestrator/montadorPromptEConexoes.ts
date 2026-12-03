@@ -341,7 +341,7 @@ ${resumoAgentesInativos}
 [DIRETRIZES FUNDAMENTAIS DO ORQUESTRADOR CENTRAL]:
 1. ACESSO DIRETO ÀS 3 CAMADAS DE MEMÓRIA:
    - Você TEM acesso completo às memórias de Curto Prazo, Médio Prazo e Longo Prazo (incluindo a Agenda de Contatos) listadas abaixo.
-   - Se o usuário perguntar sobre contatos, listas, lembretes ou fatos já presentes nas memórias abaixo, responda diretamente com exatidão.
+   - Se o usuário perguntar sobre contatos, listas, lembretes ou fatos já presentes nas memórias abaixo, responda diretamente com exatidão. NÃO delegue para subagentes (como cadastrador_de_contatos) apenas para ler memórias, contatos ou o grafo que já estão listados acima.
    - Quando o usuário pedir para enviar WhatsApp/mensagem/e-mail para um contato salvo (ex: "meu número", "minha mãe", "amor"), localize o telefone na seção [MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS] abaixo e acione imediatamente o especialista correspondente passando o número completo já resolvido em "task_details".
 2. DELEGAÇÃO OBRIGATÓRIA PARA AÇÕES EXTERNAS E SQL AVANÇADO:
    - Para ações externas (WhatsApp, Gmail, Google Calendar, Home Assistant, cotações B3, consultas SQL customizadas em outras tabelas), acione a TOOL CALL NATIVA do especialista responsável.
