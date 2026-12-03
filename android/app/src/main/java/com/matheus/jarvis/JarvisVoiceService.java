@@ -191,7 +191,7 @@ public class JarvisVoiceService extends Service {
                     else if ("noisy".equals(sMode)) prefSensitivity = 0.9f;
                     else prefSensitivity = 1.4f;
                 }
-                prefGain = Math.max(0.75f, Math.min(1.05f, 0.72f + (prefSensitivity * 0.14f)));
+                prefGain = Math.max(1.20f, Math.min(2.05f, 1.05f + (prefSensitivity * 0.35f)));
             } catch (Exception ignored) {}
             try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
         }
@@ -240,7 +240,7 @@ public class JarvisVoiceService extends Service {
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
                     if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = null; Thread.sleep(400L); continue; }
                     try {
-                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(false);
+                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(true);
                         if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.getAudioSessionId()).setEnabled(true);
                         if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.getAudioSessionId()).setEnabled(true);
                     } catch (Exception ignored) {}
@@ -278,12 +278,12 @@ public class JarvisVoiceService extends Service {
                 if (rms >= threshold) consecutiveSpeechChunks++;
                 else consecutiveSpeechChunks = 0;
 
-                boolean sustainedSpeech = (consecutiveSpeechChunks >= 2);
+                boolean sustainedSpeech = (consecutiveSpeechChunks >= 3);
 
                 if (!forced && !localWakeHit && !sustainedSpeech) {
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
                     preRoll.addLast(pcmBytes);
-                    while (preRoll.size() > 10) preRoll.removeFirst(); // 1.0s pré-buffer completo
+                    while (preRoll.size() > 6) preRoll.removeFirst(); // 1.0s pré-buffer completo
                     continue;
                 }
 
@@ -365,7 +365,7 @@ public class JarvisVoiceService extends Service {
             c.setRequestProperty("x-device-id", devId);
             c.setRequestProperty("x-device-token", devTok);
             c.setConnectTimeout(5000);
-            c.setReadTimeout(50000);
+            c.setReadTimeout(65000);
             c.setDoOutput(true);
             c.getOutputStream().write(body.toString().getBytes("UTF-8"));
 

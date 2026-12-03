@@ -1,3 +1,4 @@
+import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
 import { streamTextSentencesToWs } from './services/voiceStreamService.js';
 import visionAccessRoutes from "./routes/visionAccessRoutes.js";
@@ -334,21 +335,41 @@ app.post('/api/v1/audio/voice-settings', requireJwtAuth, async (req: Request, re
   } catch (err: any) { return res.status(500).json({ success: false, error: err.message }); }
 });
 
+app.get('/api/v1/audio/voice-sample', (_req: Request, res: Response) => {
+  const samplePath = path.join(process.cwd(), 'assets', 'voices', 'jarvis_reference.wav');
+  if (!fs.existsSync(samplePath)) {
+    return res.status(404).json({ success: false, error: 'Nenhuma amostra gravada ainda.' });
+  }
+  res.setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return res.sendFile(samplePath);
+});
+
 app.post('/api/v1/audio/voice-sample', requireJwtAuth, async (req: Request, res: Response) => {
   try {
     const { audioBase64 } = req.body || {};
     if (!audioBase64) return res.status(400).json({ success: false, error: 'Áudio vazio.' });
-
     const voicesDir = path.join(process.cwd(), 'assets', 'voices');
     await fs.promises.mkdir(voicesDir, { recursive: true });
     const samplePath = path.join(voicesDir, 'jarvis_reference.wav');
-
-    const cleanB64 = audioBase64.replace(/^data:audio\/[a-zA-Z0-9+-]+;base64,/, '');
-    await fs.promises.writeFile(samplePath, Buffer.from(cleanB64, 'base64'));
-
+    const rawTmp = path.join(voicesDir, `raw_${Date.now()}.bin`);
+    const cleanB64 = String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9+;=-]+;base64,/, '').trim();
+    await fs.promises.writeFile(rawTmp, Buffer.from(cleanB64, 'base64'));
+    await new Promise<void>((resolve) => {
+      const ff = spawn('ffmpeg', ['-y', '-i', rawTmp, '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', samplePath]);
+      const t = setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} resolve(); }, 8000);
+      ff.on('close', (code) => {
+        clearTimeout(t);
+        if (code !== 0) { try { fs.copyFileSync(rawTmp, samplePath); } catch {} }
+        try { fs.unlinkSync(rawTmp); } catch {}
+        resolve();
+      });
+    });
     return res.status(200).json({
       success: true,
-      message: 'Amostra de voz gravada com sucesso em assets/voices/jarvis_reference.wav!'
+      hasClonedSample: true,
+      sampleUrl: `/api/v1/audio/voice-sample?t=${Date.now()}`,
+      message: 'Amostra de voz gravada e convertida para WAV com sucesso!'
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -398,8 +419,18 @@ app.post('/api/v1/audio/speak', async (req: Request, res: Response) => {
 
     const py = spawn(pythonCmd, [scriptPath, cleanText, String(mode), String(voice), String(rate), String(pitch)]);
     let out = '';
+    let settled = false;
+    const ttsGuard = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { py.kill('SIGKILL'); } catch {}
+      if (!res.headersSent) res.status(504).json({ success: false, error: 'Timeout na síntese de voz (12s).' });
+    }, 12000);
     py.stdout.on('data', (d) => (out += d.toString()));
     py.on('close', () => {
+      clearTimeout(ttsGuard);
+      if (settled || res.headersSent) return;
+      settled = true;
       try {
         return res.status(200).json(JSON.parse(out.trim()));
       } catch {
@@ -451,20 +482,31 @@ const DEFAULT_USER_PREFS = {
 };
 
 async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ text: string; engine: string }> {
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  let groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) {
+    try {
+      const rKey = await pool.query("SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;");
+      const sk = rKey.rows[0]?.value?.saved_keys || {};
+      if (typeof sk.groq === 'string' && sk.groq.startsWith('gsk_')) groqKey = sk.groq.trim();
+    } catch {}
+  }
   if (groqKey) {
     try {
       const cleanB64 = audioBase64.replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
       const buf = Buffer.from(cleanB64, 'base64');
       if (buf.length > 800) {
+        const isWav = buf.length >= 4 && buf.toString('utf8', 0, 4) === 'RIFF';
+        const isM4a = buf.length >= 8 && buf.toString('utf8', 4, 8) === 'ftyp';
+        const mime = isWav ? 'audio/wav' : (isM4a ? 'audio/mp4' : 'audio/webm');
+        const fname = isWav ? 'turn.wav' : (isM4a ? 'turn.m4a' : 'turn.webm');
         const form = new FormData();
-        form.append('file', new Blob([buf], { type: 'audio/wav' }), 'turn.wav');
+        form.append('file', new Blob([buf], { type: mime }), fname);
         form.append('model', 'whisper-large-v3-turbo');
         form.append('language', 'pt');
         form.append('temperature', '0');
-        form.append('prompt', 'Jarvis, Oi Jarvis, mandar WhatsApp, acender luz, ar-condicionado, status do sistema.');
+        form.append('prompt', 'Jarvis, Oi Jarvis, Matheus, Estéfana, Yarin, acender luz, apagar luz, ar-condicionado, quarto do casal, sala, WhatsApp.');
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 4500);
+        const t = setTimeout(() => ctrl.abort(), 5000);
         const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${groqKey}` },
@@ -480,7 +522,7 @@ async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ tex
       }
     } catch {}
   }
-  const whisperModel = process.env.WHISPER_MODEL_SIZE || 'small';
+  const whisperModel = process.env.WHISPER_MODEL_SIZE || 'base';
   const trJson = await transcribeWithLocalWhisper(audioBase64, whisperModel);
   return { text: String(trJson?.text || '').trim(), engine: trJson?.engine || 'faster-whisper-local' };
 }
@@ -491,18 +533,23 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
     if (!audioBase64) return res.status(400).json({ success: false, error: 'audioBase64 ausente' });
 
     const isAdminDev = Boolean((req as any).device?.is_primary || String((req as any).device?.owner_profile || '').toLowerCase().includes('admin'));
+    if (requireWakeWord !== false && isOllamaBusy()) {
+      return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '' });
+    }
     const rawWavBuf = Buffer.from(String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, ''), 'base64');
     if (rawWavBuf.length < 6000) return res.json({ success: true, woke: false, transcript: '', reply: '' });
     const tr = await transcribeFastWithGroqOrLocal(String(audioBase64));
-    const normCheck = tr.text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const quickWake = /\b(jarvis|javis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|jar\s*vis|ja\s*vis)\b/.test(normCheck);
-    const bio = await identifySpeaker(String(audioBase64), {
-      trustedAdminChannel: isAdminDev,
-      hasWakeWord: quickWake
-    }).catch(() => null);
-
     const transcript = tr.text;
-    console.log(`[VoiceTurn | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'off'})`);
+    const normCheck = transcript.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const quickWake = /\b(jarvis|javis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|jar\s*vis|ja\s*vis)\b/.test(normCheck);
+    let bio: any = null;
+    if (transcript && (requireWakeWord === false || quickWake)) {
+      bio = await runCpuBoundTask('bio', () => identifySpeaker(String(audioBase64), {
+        trustedAdminChannel: isAdminDev,
+        hasWakeWord: quickWake
+      })).catch(() => null);
+    }
+    console.log(`[VoiceTurn | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'skip'})`);
 
     const __ultFala = (globalThis as any).__ultimaFalaJarvis;
     const __txtOuvido = String((typeof textoFinal !== 'undefined' && textoFinal) || (typeof transcript !== 'undefined' && transcript) || (typeof texto !== 'undefined' && texto) || (typeof text !== 'undefined' && text) || '').trim();
@@ -552,6 +599,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       }
     );
     const reply = String(ingJson?.data?.response || ingJson?.response || 'Pronto.').trim();
+    if (reply) (globalThis as any).__ultimaFalaJarvis = { text: reply, at: Date.now() };
 
     let replyAudioB64 = '';
     if (reply) {

@@ -11,5 +11,6 @@
   "continuous_chat_seconds": 0,
   "mic_sensitivity": 1.4,
   "whisper_model": "tiny",
-  "voice_lock_only_registered": true
+  "voice_lock_only_registered": true,
+  "voice_continuous_learning": false
 }

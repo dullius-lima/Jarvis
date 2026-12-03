@@ -1,3 +1,4 @@
+import { runCpuBoundTask } from './cpuArbitrator.js';
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -18,7 +19,8 @@ let workerProc: ChildProcessWithoutNullStreams | null = null;
 let workerReady = false;
 let workerBootPromise: Promise<boolean> | null = null;
 let pendingResolve: ((line: string) => void) | null = null;
-let requestQueue: Promise<any> = Promise.resolve();
+let pendingWhisperCount = 0;
+let consecutiveTimeouts = 0;
 
 function getPythonBinary(): string {
   const venvPy = path.resolve(process.cwd(), 'whisper-env', 'bin', 'python3');
@@ -132,12 +134,14 @@ export function transcribeWithLocalWhisper(
       const rawJsonLine = await new Promise<string>((resolve) => {
         const timer = setTimeout(() => {
           pendingResolve = null;
-          resetWorker();
+          consecutiveTimeouts++;
+          if (consecutiveTimeouts >= 2) resetWorker();
           resolve('{"success":false,"error":"Timeout Whisper"}');
-        }, 12000);
+        }, 22000);
 
         pendingResolve = (line) => {
           clearTimeout(timer);
+          consecutiveTimeouts = 0;
           resolve(line);
         };
 
@@ -155,7 +159,11 @@ export function transcribeWithLocalWhisper(
     }
   };
 
-  const next = requestQueue.then(task, task);
-  requestQueue = next.catch(() => {});
-  return next;
+  if (pendingWhisperCount >= 2) {
+    return Promise.resolve({ success: true, text: '', error: 'Fila Whisper ocupada (áudio de fundo descartado)' });
+  }
+  pendingWhisperCount++;
+  return runCpuBoundTask('whisper', async () => {
+    try { return await task(); } finally { pendingWhisperCount = Math.max(0, pendingWhisperCount - 1); }
+  });
 }

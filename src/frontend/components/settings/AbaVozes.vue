@@ -349,10 +349,198 @@ onMounted(() => {
 onBeforeUnmount(() => {
   pararCaptacaoAudio();
 });
+
+// [JV_VOICE_STUDIO_START]
+const jvMode = ref('edge');
+const jvVoice = ref('pt-BR-AntonioNeural');
+const jvRateNum = ref(8);
+const jvPitchNum = ref(-4);
+const jvHasSample = ref(false);
+const jvSampleUrl = ref('/api/v1/audio/voice-sample?t=' + Date.now());
+const jvBusy = ref(false);
+const jvGravando = ref(false);
+const jvMsg = ref('');
+let jvMediaRec: MediaRecorder | null = null;
+let jvChunks: Blob[] = [];
+
+function jvAuthHeaders(): Record<string, string> {
+  const tok = localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jwt_token') || localStorage.getItem('token') || '';
+  return tok ? { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` } : { 'Content-Type': 'application/json' };
+}
+
+async function jvCarregarConfigVoz() {
+  try {
+    const r = await fetch('/api/v1/audio/voice-settings');
+    const j = await r.json();
+    const d = j?.data || {};
+    if (d.mode) jvMode.value = d.mode;
+    if (d.voice) jvVoice.value = d.voice;
+    if (d.rate) jvRateNum.value = parseInt(String(d.rate).replace('%', ''), 10) || 0;
+    if (d.pitch) jvPitchNum.value = parseInt(String(d.pitch).replace('Hz', ''), 10) || 0;
+    jvHasSample.value = Boolean(d.hasClonedSample);
+    jvSampleUrl.value = '/api/v1/audio/voice-sample?t=' + Date.now();
+  } catch {}
+}
+
+async function jvTestarVoz() {
+  jvBusy.value = true;
+  jvMsg.value = 'Sintetizando teste de voz...';
+  try {
+    const rate = `${jvRateNum.value >= 0 ? '+' : ''}${jvRateNum.value}%`;
+    const pitch = `${jvPitchNum.value >= 0 ? '+' : ''}${jvPitchNum.value}Hz`;
+    const r = await fetch('/api/v1/audio/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Olá Matheus. Sistemas de voz calibrados e prontos para uso.', mode: jvMode.value, voice: jvVoice.value, rate, pitch })
+    });
+    const j = await r.json();
+    if (j?.success && j?.audioBase64) {
+      const a = new Audio(`data:${j.mimeType || 'audio/mpeg'};base64,${j.audioBase64}`);
+      await a.play();
+      jvMsg.value = `🔊 Reproduzido (${j.engine || jvMode.value}).`;
+    } else {
+      jvMsg.value = `⚠️ ${j?.error || 'Falha ao gerar áudio.'}`;
+    }
+  } catch (e: any) {
+    jvMsg.value = `⚠️ ${e?.message || 'Erro no teste de voz.'}`;
+  } finally {
+    jvBusy.value = false;
+  }
+}
+
+async function jvSalvarVoz() {
+  jvBusy.value = true;
+  try {
+    const rate = `${jvRateNum.value >= 0 ? '+' : ''}${jvRateNum.value}%`;
+    const pitch = `${jvPitchNum.value >= 0 ? '+' : ''}${jvPitchNum.value}Hz`;
+    const r = await fetch('/api/v1/audio/voice-settings', {
+      method: 'POST',
+      headers: jvAuthHeaders(),
+      body: JSON.stringify({ mode: jvMode.value, voice: jvVoice.value, rate, pitch })
+    });
+    const j = await r.json();
+    jvMsg.value = j?.success ? '✅ Voz do JARVIS salva como padrão!' : `⚠️ ${j?.error || 'Erro ao salvar (faça login novamente).'}`;
+  } catch (e: any) {
+    jvMsg.value = `⚠️ ${e?.message || 'Erro ao salvar.'}`;
+  } finally {
+    jvBusy.value = false;
+  }
+}
+
+async function jvAlternarGravacao() {
+  if (jvGravando.value && jvMediaRec) {
+    jvMediaRec.stop();
+    jvGravando.value = false;
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    jvChunks = [];
+    jvMediaRec = new MediaRecorder(stream);
+    jvMediaRec.ondataavailable = (ev) => { if (ev.data.size > 0) jvChunks.push(ev.data); };
+    jvMediaRec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(jvChunks, { type: jvMediaRec?.mimeType || 'audio/webm' });
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        jvBusy.value = true;
+        try {
+          const r = await fetch('/api/v1/audio/voice-sample', {
+            method: 'POST',
+            headers: jvAuthHeaders(),
+            body: JSON.stringify({ audioBase64: String(reader.result || '') })
+          });
+          const j = await r.json();
+          if (j?.success) {
+            jvHasSample.value = true;
+            jvSampleUrl.value = '/api/v1/audio/voice-sample?t=' + Date.now();
+            jvMsg.value = '✅ Amostra gravada! Clique no player acima para ouvir.';
+          } else {
+            jvMsg.value = `⚠️ ${j?.error || 'Erro ao enviar amostra.'}`;
+          }
+        } finally {
+          jvBusy.value = false;
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+    jvMediaRec.start();
+    jvGravando.value = true;
+    jvMsg.value = '🔴 Gravando... fale uma frase natural por ~6 segundos e toque em Parar.';
+    setTimeout(() => { if (jvGravando.value && jvMediaRec) { jvMediaRec.stop(); jvGravando.value = false; } }, 7000);
+  } catch (e: any) {
+    jvMsg.value = `⚠️ Microfone indisponível: ${e?.message || e}`;
+  }
+}
+
+jvCarregarConfigVoz();
+// [JV_VOICE_STUDIO_END]
+
 </script>
 
 <template>
   <div class="voice-match-container">
+
+  <section class="jv-voice-studio" style="background:rgba(15,23,42,.88);border:1px solid rgba(56,189,248,.35);border-radius:14px;padding:16px;margin-bottom:18px;">
+    <h3 style="margin:0 0 8px;color:#38bdf8;font-size:1.05rem;">🎙️ Voz do JARVIS (Locutor, Tom, Velocidade &amp; Voz Gravada)</h3>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px;">
+      <div>
+        <label style="display:block;font-size:.82rem;color:#94a3b8;margin-bottom:4px;">Motor de Síntese</label>
+        <select v-model="jvMode" style="width:100%;padding:8px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid #334155;">
+          <option value="edge">Neural PT-BR (12 Locutores)</option>
+          <option value="kokoro">Kokoro-82M (100% Local Offline)</option>
+          <option value="clone">Usar Minha Voz Gravada (Perfil Clonado)</option>
+        </select>
+      </div>
+      <div>
+        <label style="display:block;font-size:.82rem;color:#94a3b8;margin-bottom:4px;">Locutor / Timbre</label>
+        <select v-model="jvVoice" style="width:100%;padding:8px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid #334155;">
+          <optgroup label="Neural PT-BR (Masculinas)">
+            <option value="pt-BR-AntonioNeural">Antônio (Clássico JARVIS)</option>
+            <option value="pt-BR-DonatoNeural">Donato (Grave / Autoritária)</option>
+            <option value="pt-BR-HumbertoNeural">Humberto (Executiva / Serena)</option>
+            <option value="pt-BR-FabioNeural">Fábio (Dinâmica)</option>
+            <option value="pt-BR-NicolauNeural">Nicolau (Firme)</option>
+            <option value="pt-BR-ValerioNeural">Valério (Madura)</option>
+            <option value="pt-BR-JulioNeural">Júlio (Conversacional)</option>
+          </optgroup>
+          <optgroup label="Neural PT-BR (Femininas)">
+            <option value="pt-BR-FranciscaNeural">Francisca (F.R.I.D.A.Y.)</option>
+            <option value="pt-BR-ThalitaNeural">Thalita</option>
+            <option value="pt-BR-ManuelaNeural">Manuela</option>
+            <option value="pt-BR-BrendaNeural">Brenda</option>
+            <option value="pt-BR-GiovannaNeural">Giovanna</option>
+          </optgroup>
+          <optgroup label="Kokoro-82M (Local na VM)">
+            <option value="pm_alex">Alex (Local Masculina)</option>
+            <option value="pm_santa">Santa (Local Grave)</option>
+            <option value="pf_dora">Dora (Local Feminina)</option>
+          </optgroup>
+        </select>
+      </div>
+      <div>
+        <label style="display:block;font-size:.82rem;color:#94a3b8;margin-bottom:4px;">Velocidade: {{ jvRateNum >= 0 ? '+' : '' }}{{ jvRateNum }}%</label>
+        <input type="range" min="-30" max="40" v-model.number="jvRateNum" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:.82rem;color:#94a3b8;margin-bottom:4px;">Tom (Pitch): {{ jvPitchNum >= 0 ? '+' : '' }}{{ jvPitchNum }}Hz</label>
+        <input type="range" min="-20" max="20" v-model.number="jvPitchNum" style="width:100%;" />
+      </div>
+    </div>
+
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <button type="button" @click="jvTestarVoz" :disabled="jvBusy" style="padding:8px 14px;border-radius:8px;background:#0ea5e9;color:#fff;border:none;cursor:pointer;">🔊 Testar Voz Agora</button>
+      <button type="button" @click="jvSalvarVoz" :disabled="jvBusy" style="padding:8px 14px;border-radius:8px;background:#22c55e;color:#052e16;font-weight:700;border:none;cursor:pointer;">💾 Salvar Voz do JARVIS</button>
+      <button type="button" @click="jvAlternarGravacao" :disabled="jvBusy" style="padding:8px 14px;border-radius:8px;background:#f59e0b;color:#1e1b4b;font-weight:700;border:none;cursor:pointer;">{{ jvGravando ? '⏹️ Parar e Salvar Amostra' : '🎤 Gravar Nova Amostra (6s)' }}</button>
+    </div>
+
+    <div v-if="jvHasSample" style="padding:10px;border-radius:10px;background:rgba(30,41,59,.75);border:1px solid #334155;">
+      <div style="font-size:.82rem;color:#cbd5e1;margin-bottom:6px;">🎧 Amostra de Voz Gravada (jarvis_reference.wav):</div>
+      <audio :src="jvSampleUrl" controls style="width:100%;height:36px;"></audio>
+    </div>
+    <p v-if="jvMsg" style="margin:8px 0 0;font-size:.84rem;color:#38bdf8;">{{ jvMsg }}</p>
+  </section>
+
     <div class="section-header">
       <div>
         <h2>🎙️ Biometria Vocal 44D &amp; Voice Match</h2>

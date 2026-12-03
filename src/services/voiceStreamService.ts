@@ -39,7 +39,7 @@ async function synthesizeSentenceViaLocalApi(sentence: string): Promise<string> 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: clean, mode: 'auto' }),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(12000)
     });
     if (!resp.ok) return '';
     const data: any = await resp.json();
@@ -104,11 +104,9 @@ export async function streamTextSentencesToWs(
   const limited = sentences.slice(0, 8);
   let firstAudioBase64 = '';
 
-  // Dispara síntese em paralelo, mas publica no /ws estritamente em ordem (0, 1, 2...)
-  const synthesisPromises = limited.map((s) => synthesizeSentenceViaLocalApi(s));
-
+  // Sintetiza sequencialmente para não saturar as 2 OCPUs da VM
   for (let i = 0; i < limited.length; i++) {
-    const audioBase64 = await synthesisPromises[i];
+    const audioBase64 = await synthesizeSentenceViaLocalApi(limited[i]);
     if (i === 0) firstAudioBase64 = audioBase64;
     broadcastVoiceChunk({
       type: 'voice_stream_chunk',

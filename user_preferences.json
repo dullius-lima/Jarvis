@@ -1,3 +1,4 @@
 {
-  "mic_sensitivity": 1.6
+  "mic_sensitivity": 1.6,
+  "voice_continuous_learning": false
 }

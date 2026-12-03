@@ -283,7 +283,7 @@ async function reinforceProfileContinuously(
   if (!isContinuousLearningEnabled()) return false;
   if (incoming.embedding.length < 200 || incoming.activeFrames < 35) return false;
   // Só adiciona um novo template se for claramente a mesma pessoa (0.58..0.86) cobrindo uma nova distância/acústica
-  if (bestSimilarity < 0.43 || bestSimilarity > 0.86) return false;
+  if (bestSimilarity < 0.55 || bestSimilarity > 0.88) return false;
 
   const now = Date.now();
   const lastAt = lastAdaptationByProfile.get(profile.id) || 0;

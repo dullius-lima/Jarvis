@@ -199,7 +199,7 @@ export async function executeWithEconomicFailover(options: {
     const client = new OpenAI({
       apiKey: candidate.apiKey,
       baseURL: candidate.baseURL,
-      timeout: 30000
+      timeout: candidate.provider === 'ollama' ? 65000 : 35000
     });
 
     const payload: any = {

@@ -215,7 +215,7 @@ export function useVoiceAndAudio(
 
     isPlayingStreamQueue = true;
     isJarvisSpeaking.value = true;
-    if (recognition && isRecognitionRunning) {
+    if (recognition && isListening.value) {
       try { recognition.stop(); } catch {}
     }
 
@@ -226,7 +226,7 @@ export function useVoiceAndAudio(
       } else if (next.isFinal) {
         isJarvisSpeaking.value = false;
         voiceStatusText.value = '🟢 Vigília ativa: Diga "Jarvis" ou toque no Globo';
-        if (isVigilanceEnabled.value && recognition && !isRecognitionRunning) {
+        if (shouldBeListening && !isListening.value) {
           setTimeout(() => { try { recognition.start(); } catch {} }, 250);
         }
       }
@@ -240,10 +240,10 @@ export function useVoiceAndAudio(
     if (next.audioBase64) {
       const audio = new Audio(`data:${next.mimeType || 'audio/mpeg'};base64,${next.audioBase64}`);
       audio.onended = doneChunk;
-      audio.onerror = () => (next.text ? fallbackSpeech(next.text, doneChunk) : doneChunk());
-      audio.play().catch(() => (next.text ? fallbackSpeech(next.text, doneChunk) : doneChunk()));
+      audio.onerror = () => (next.text ? (() => { doneChunk(); })() : doneChunk());
+      audio.play().catch(() => (next.text ? (() => { doneChunk(); })() : doneChunk()));
     } else if (next.text) {
-      fallbackSpeech(next.text, doneChunk);
+      (() => { doneChunk(); })();
     } else {
       doneChunk();
     }

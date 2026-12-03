@@ -1,3 +1,4 @@
+import { runCpuBoundTask } from '../cpuArbitrator.js';
 
 // __DEEPSEEK_400_GUARD__
 function sanitizarToolMessages(msgs: any[]): any[] {
@@ -377,7 +378,8 @@ export async function chamarLLMCompativelOpenAI(options: {
         }
       }
 
-      const rawResp = await client.chat.completions.create(({ ...payload, messages: sanitizarToolMessages(payload.messages) }));
+      const execCreate = () => client.chat.completions.create({ ...payload, messages: sanitizarToolMessages(payload.messages) });
+      const rawResp = provider === 'ollama' ? await runCpuBoundTask('ollama', execCreate) : await execCreate();
       const respLLM = _converterXmlToolCallsParaNativo(
         rawResp,
         Boolean(temTools || payload?.tools?.length)
