@@ -22,3 +22,5 @@ android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
+data/vision_snapshots/
+*.pt
