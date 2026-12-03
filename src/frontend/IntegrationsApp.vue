@@ -310,7 +310,7 @@ const brainSettings = ref({
 const defaultEndpoints: Record<string, { url: string; model: string }> = {
   groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
   openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  ollama: { url: 'http://localhost:11434/v1', model: 'llama3.1:8b' },
+  ollama: { url: 'http://localhost:11434/v1', model: 'qwen2.5:3b' },
   deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-chat' },
   openrouter: { url: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-3.5-sonnet' },
   custom: { url: '', model: '' }

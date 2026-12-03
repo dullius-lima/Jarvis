@@ -659,8 +659,8 @@ const modelosPadrao: Record<string, Array<{ label: string; value: string }>> = {
   ],
   ollama: [
     { label: '✍️ Inserir ID Manual do Ollama', value: 'CUSTOM_INPUT' },
-    { label: 'Llama 3.1 8B (Local)', value: 'llama3.1:8b' },
-    { label: 'Qwen 2.5 Coder (Local)', value: 'qwen2.5-coder' },
+    { label: 'Qwen 2.5 3B (Local VM)', value: 'qwen2.5:3b' },
+    { label: 'Qwen 2.5 3B (Conversacional)', value: 'qwen2.5:3b' },
     { label: 'Mistral 7B (Local)', value: 'mistral' }
   ]
 };
@@ -1382,6 +1382,24 @@ watch(() => agenteEmEdicao.value?.id || agenteEmEdicao.value?.slug, () => {
   if (typeof scheduleTestResult !== 'undefined') scheduleTestResult.value = '';
   if (typeof testOutput !== 'undefined') testOutput.value = '';
 });
+
+
+const modelosOllamaDinamicos = ref<Array<{ label: string; value: string }>>([
+  { label: '✍️ Inserir ID Manual do Ollama', value: 'CUSTOM_INPUT' },
+  { label: '🦙 qwen2.5:3b (Instalado na VM)', value: 'qwen2.5:3b' }
+]);
+
+async function sincronizarModelosOllamaSubagente() {
+  try {
+    const r = await fetch('/api/v1/brain-config/models');
+    const j = await r.json();
+    const lista = j?.data?.catalog?.ollama || j?.catalog?.ollama || j?.data?.models?.ollama || j?.models?.ollama;
+    if (Array.isArray(lista) && lista.length > 0) {
+      modelosOllamaDinamicos.value = lista;
+    }
+  } catch {}
+}
+sincronizarModelosOllamaSubagente();
 
 </script>
 

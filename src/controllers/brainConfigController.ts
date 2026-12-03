@@ -366,7 +366,7 @@ export async function syncModelsFromGistAndHealAgents(): Promise<{
   };
 }
 
-export async function getSupportedModels(_req: Request, res: Response) {
+async function getSupportedModelsBase(_req: Request, res: Response) {
   const result = await syncModelsFromGistAndHealAgents();
   return res.status(200).json({
     success: true,
@@ -603,7 +603,7 @@ export async function validateLLMConnection(req: Request, res: Response) {
       method: 'POST',
       headers,
       body: JSON.stringify({ model: targetModel, messages: [{ role: 'user', content: 'Responda apenas: OK' }], max_tokens: 10, temperature: 0.1 }),
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(60000)
     });
     const data: any = await response.json();
     if (!response.ok) {
@@ -657,4 +657,48 @@ export async function manageServerPortAndEnv(req: Request, res: Response) {
   } catch (error: any) {
     return res.status(200).json({ success: false, error: error.message });
   }
+}
+
+
+async function getLocalOllamaModels(): Promise<Array<{ label: string; value: string }>> {
+  const manualOption = { label: '✍️ Inserir ID Manual do Ollama', value: 'CUSTOM_INPUT' };
+  try {
+    const resp = await fetch('http://127.0.0.1:11434/api/tags', {
+      signal: AbortSignal.timeout(2000)
+    });
+    if (!resp.ok) return [manualOption, { label: 'Qwen 2.5 3B (Local VM)', value: 'qwen2.5:3b' }];
+    const data: any = await resp.json();
+    const installed = Array.isArray(data?.models) ? data.models : [];
+    if (installed.length === 0) {
+      return [manualOption, { label: 'Qwen 2.5 3B (Local VM)', value: 'qwen2.5:3b' }];
+    }
+    const mapped = installed.map((m: any) => {
+      const modelId = String(m.name || m.model || '').trim();
+      const sizeGb = m.size ? ` • ${(Number(m.size) / (1024 ** 3)).toFixed(1)} GB` : '';
+      return {
+        label: `🦙 ${modelId} (Instalado na VM${sizeGb})`,
+        value: modelId
+      };
+    }).filter((item: any) => item.value);
+    return [manualOption, ...mapped];
+  } catch {
+    return [manualOption, { label: 'Qwen 2.5 3B (Local VM)', value: 'qwen2.5:3b' }];
+  }
+}
+
+export async function getSupportedModels(req: Request, res: Response) {
+  const ollamaList = await getLocalOllamaModels();
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    if (body && typeof body === 'object') {
+      if (body.catalog && typeof body.catalog === 'object') {
+        body.catalog.ollama = ollamaList;
+      }
+      if (body.models && typeof body.models === 'object') {
+        body.models.ollama = ollamaList;
+      }
+    }
+    return origJson(body);
+  }) as any;
+  return getSupportedModelsBase(req, res);
 }

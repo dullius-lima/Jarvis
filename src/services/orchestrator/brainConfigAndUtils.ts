@@ -276,7 +276,7 @@ export function resolveProviderCredentials(
     openrouter: 'openrouter/free',
     deepseek: 'deepseek-chat',
     openai: 'gpt-4o-mini',
-    ollama: 'llama3.1:8b'
+    ollama: 'qwen2.5:3b'
   };
 
   let model =
