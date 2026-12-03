@@ -193,6 +193,12 @@ export async function executarEsteiraEspecialistas(
           .catch(() => ({ rows: [] as any[] })),
         pool
           .query(`SELECT nome, telefone, apelidos FROM contatos_agenda ORDER BY nome ASC LIMIT 50;`)
+          .catch(() => ({ rows: [] as any[] })),
+        pool
+          .query(`SELECT categoria, titulo, conteudo FROM jarvis_episodic_memory WHERE expires_at > NOW() ORDER BY created_at DESC LIMIT 6;`)
+          .catch(() => ({ rows: [] as any[] })),
+        pool
+          .query(`SELECT title, content FROM vector_documents WHERE category = 'permanente' ORDER BY id DESC LIMIT 6;`)
           .catch(() => ({ rows: [] as any[] }))
       ]);
 
@@ -223,8 +229,8 @@ export async function executarEsteiraEspecialistas(
         contextoEtapasAnteriores,
         resumoContatosSubagente ? `\n[CONTACTOS SALVOS NA AGENDA]: ${resumoContatosSubagente}` : '',
         resumoMemoriaTecnica ? `\n[SUAS ÚLTIMAS EXECUÇÕES NESTA SESSÃO]:\n${resumoMemoriaTecnica}` : '',
-        epSubRes.rows.length ? `\n[MEMÓRIA DE MÉDIO PRAZO ATIVA]:\n` + epSubRes.rows.map((e: any) => `- [${e.categoria}] ${e.titulo}: ${e.conteudo}`).join('\n') : '',
-        lpSubRes.rows.length ? `\n[MEMÓRIA DE LONGO PRAZO]:\n` + lpSubRes.rows.map((d: any) => `- [${d.title || 'Fato'}] ${d.content}`).join('\n') : ''
+        (epSubRes?.rows || []).length ? `\n[MEMÓRIA DE MÉDIO PRAZO ATIVA]:\n` + (epSubRes?.rows || []).map((e: any) => `- [${e.categoria}] ${e.titulo}: ${e.conteudo}`).join('\n') : '',
+        (lpSubRes?.rows || []).length ? `\n[MEMÓRIA DE LONGO PRAZO]:\n` + (lpSubRes?.rows || []).map((d: any) => `- [${d.title || 'Fato'}] ${d.content}`).join('\n') : ''
       ]
         .filter(Boolean)
         .join('\n');
