@@ -25,7 +25,7 @@ export async function montarContextoEConexoes(
     episodicaRes,
     candidatosRes,
     todosAgentesRes,
-    dadosCatalogoTools, propostasHackerRes, subgrafoRel, licoesRes] = await Promise.all([
+    dadosCatalogoTools, subgrafoRel, licoesRes, propostasHackerRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
       .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 8;`, [sessionId])
