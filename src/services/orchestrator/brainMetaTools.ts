@@ -2,7 +2,7 @@ import { recordConductLesson } from "../conductMemoryService.js";
 import { upsertKnowledgeTriplet } from "../knowledgeGraphService.js";
 // src/services/orchestrator/brainMetaTools.ts
 import { pool } from '../../config/database.js';
-import { ingestDocumentToRag, generateEmbedding } from '../ragService.js';
+import { ingestDocumentToRag, generateEmbedding, searchVectorDocuments } from '../ragService.js';
 import {
   ensureOrchestratorSchema,
   getCentralBrainConfig,
@@ -141,18 +141,32 @@ export async function executarGerenciamentoMemoria(params: {
     return PRAZO_PADRAO_MEDIO_PRAZO[cat] || 21;
   };
 
+  let nivelEfetivo = tipo_memoria;
+  const textoCheck = `${titulo} ${conteudo}`;
   if (acao === 'salvar') {
-    if (tipo_memoria === 'curto_prazo') {
-      await pool.query(
-        `INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'system', $2);`,
-        [session_id, `[MEMÓRIA CURTO PRAZO - ${titulo}]: ${conteudo}`]
-      ).catch(() => {});
-      return { success: true, tipo_memoria: 'curto_prazo', titulo, message: `Memória de curto prazo retida na sessão: "${titulo}".` };
+    const ehTemporarioObvio = /\b(lista\s+de\s+compras|supermercado|comprar\s+hoje|essa\s+semana|esta\s+semana|amanh[aã]|lembrete\s+r[aá]pido)\b/i.test(textoCheck);
+    const ehPermanenteObvio = categoria === 'contato' || /\b(regra\s+permanente|prefer[eê]ncia\s+fixa|sempre\s+me\s+chame|telefone\s+d[aoe]|meu\s+n[uú]mero|cpf|cnpj|alergia)\b/i.test(textoCheck);
+    if (nivelEfetivo === 'longo_prazo' && ehTemporarioObvio && !ehPermanenteObvio) nivelEfetivo = 'medio_prazo';
+    if (nivelEfetivo === 'curto_prazo' && ehPermanenteObvio) nivelEfetivo = 'longo_prazo';
+
+    if (nivelEfetivo === 'curto_prazo') {
+      return { success: true, tipo_memoria: 'curto_prazo', titulo, message: `Mantido apenas no contexto imediato desta conversa: "${titulo}".` };
     }
 
-    if (tipo_memoria === 'medio_prazo') {
+    if (nivelEfetivo === 'medio_prazo') {
       const catFinal = ['contexto_semanal', 'tarefa_ativa', 'projeto', 'habito'].includes(categoria) ? categoria : 'contexto_semanal';
       const dias = resolverDias(catFinal, dias_validade);
+      const dupMid = await pool.query(
+        `SELECT id FROM jarvis_episodic_memory WHERE expires_at > NOW() AND LOWER(TRIM(titulo)) = LOWER(TRIM($1)) ORDER BY id DESC LIMIT 1;`,
+        [titulo]
+      ).catch(() => ({ rows: [] as any[] }));
+      if (dupMid.rows.length > 0) {
+        const updDup = await pool.query(
+          `UPDATE jarvis_episodic_memory SET conteudo = $1, categoria = $2, mention_count = COALESCE(mention_count,1)+1, expires_at = NOW() + ($3 || ' days')::interval WHERE id = $4 RETURNING id, expires_at;`,
+          [conteudo, catFinal, dias, dupMid.rows[0].id]
+        );
+        return { success: true, id: updDup.rows[0]?.id, tipo_memoria: 'medio_prazo', categoria: catFinal, dias_validade: dias, expires_at: updDup.rows[0]?.expires_at, titulo, message: `Memória de médio prazo "${titulo}" já existia e foi atualizada por mais ${dias} dias.` };
+      }
       const insRes = await pool.query(
         `INSERT INTO jarvis_episodic_memory (categoria, titulo, conteudo, expires_at, metadata)
          VALUES ($1, $2, $3, NOW() + ($4 || ' days')::interval, $5::jsonb)
@@ -171,7 +185,7 @@ export async function executarGerenciamentoMemoria(params: {
       };
     }
 
-    if (tipo_memoria === 'longo_prazo') {
+    if (nivelEfetivo === 'longo_prazo') {
       if (categoria === 'contato' || /telefone|contato|whatsapp|celular/i.test(titulo)) {
         const digitos = conteudo.replace(/\D/g, '');
         if (digitos.length >= 8) {
@@ -229,7 +243,7 @@ export async function executarGerenciamentoMemoria(params: {
             [nomeNorm, fone, titulo]
           ).catch(() => {});
           await pool.query(`DELETE FROM vector_documents WHERE category = 'contatos' AND (title ILIKE $1 OR content ILIKE $2);`, ['%' + titulo + '%', '%' + nomeNorm + '%']).catch(() => {});
-          await pool.query(`INSERT INTO vector_documents (title, content, category) VALUES ($1, $2, 'contatos');`, ['Contato: ' + titulo, 'Nome: ' + titulo + ' | Telefone: ' + fone]);
+          await ingestDocumentToRag('Nome: ' + titulo + ' | Telefone: ' + fone, { title: 'Contato: ' + titulo, category: 'contatos', origem: 'agenda_sync' }).catch(() => {});
           return { success: true, tipo_memoria: 'longo_prazo', message: 'Contato "' + titulo + '" (' + fone + ') atualizado na memória de longo prazo.' };
         }
       }
@@ -276,17 +290,23 @@ export async function executarGerenciamentoMemoria(params: {
   }
 
   if (acao === 'consultar') {
+    const termos = String(titulo || conteudo || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((t) => t.length >= 3).slice(0, 5);
+    const pats = termos.length > 0 ? termos.map((t) => `%${t}%`) : [`%${titulo}%`];
+    const tr = (col: string) => `translate(LOWER(COALESCE(${col}, '')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc')`;
     if (tipo_memoria === 'curto_prazo') {
-      const res = await pool.query(`SELECT role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND content ILIKE $2 ORDER BY id DESC LIMIT 5;`, [session_id, `%${titulo}%`]).catch(() => ({ rows: [] as any[] }));
+      const res = await pool.query(`SELECT role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND role IN ('user','assistant') AND ${tr('content')} LIKE ANY($2) ORDER BY id DESC LIMIT 8;`, [session_id, pats]).catch(() => ({ rows: [] as any[] }));
       return { success: true, tipo_memoria: 'curto_prazo', total: res.rows.length, registros: res.rows };
     }
     if (tipo_memoria === 'medio_prazo') {
-      const res = await pool.query(`SELECT id, categoria, titulo, conteudo, expires_at, created_at FROM jarvis_episodic_memory WHERE expires_at > NOW() AND (titulo ILIKE $1 OR conteudo ILIKE $1) ORDER BY id DESC LIMIT 10;`, [`%${titulo}%`]).catch(() => ({ rows: [] as any[] }));
+      const res = await pool.query(`SELECT id, categoria, titulo, conteudo, expires_at, created_at FROM jarvis_episodic_memory WHERE expires_at > NOW() AND (${tr('titulo')} LIKE ANY($1) OR ${tr('conteudo')} LIKE ANY($1)) ORDER BY id DESC LIMIT 12;`, [pats]).catch(() => ({ rows: [] as any[] }));
       return { success: true, tipo_memoria: 'medio_prazo', total: res.rows.length, registros: res.rows };
     }
     if (tipo_memoria === 'longo_prazo') {
-      const res = await pool.query(`SELECT id, title, content, metadata, created_at FROM vector_documents WHERE content ILIKE $1 OR title ILIKE $1 ORDER BY id DESC LIMIT 5;`, [`%${titulo}%`]).catch(() => ({ rows: [] as any[] }));
-      return { success: true, tipo_memoria: 'longo_prazo', total: res.rows.length, registros: res.rows };
+      const [ragHits, cHits] = await Promise.all([
+        searchVectorDocuments(titulo || conteudo || '', 6).catch(() => []),
+        pool.query(`SELECT nome, telefone, apelidos FROM contatos_agenda WHERE ${tr('nome')} LIKE ANY($1) OR ${tr("array_to_string(apelidos, ' ')")} LIKE ANY($1) LIMIT 8;`, [pats]).catch(() => ({ rows: [] as any[] }))
+      ]);
+      return { success: true, tipo_memoria: 'longo_prazo', total: ragHits.length + cHits.rows.length, registros: ragHits, contatos: cHits.rows };
     }
   }
 

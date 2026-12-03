@@ -370,41 +370,12 @@ export async function processarExecucaoWorkflow(
       });
     }
 
-    // 3.1 Registra a Ferramenta Nativa de Aprendizado Permanente
-    if (!dadosContexto.tools.some((t: any) => t.function?.name === 'salvar_memoria_permanente')) {
-      dadosContexto.tools.push({
-        type: 'function',
-        function: {
-          name: 'salvar_memoria_permanente',
-          description: 'Acione quando o usuário solicitar mudanças na sua forma de falar, tom de voz, regras pessoais ou preferências.',
-          parameters: {
-            type: 'object',
-            properties: {
-              tipo: {
-                type: 'string',
-                enum: ['estilo_de_conversa', 'fato_do_usuario', 'regra_de_negocio'],
-                description: 'Classificação da memória.'
-              },
-              conteudo: {
-                type: 'string',
-                description: 'A instrução, preferência ou fato exato a ser memorizado.'
-              },
-              agente_alvo: {
-                type: 'string',
-                description: 'Deixe vazio ou use "jarvis_core" para regras gerais.'
-              }
-            },
-            required: ['tipo', 'conteudo']
-          }
-        }
-      });
-    }
-
+    // 3.1 Aprendizado unificado via gerenciar_memoria_cognitiva e update_persona_and_behavior
     const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}
 
 [DIRETRIZES DE DELEGAÇÃO E APRENDIZADO DO JARVIS]:
 1. DELEGAÇÃO INTELIGENTE: Em conversas naturais, continuidade de assunto ou dúvidas gerais, responda diretamente como JARVIS de forma fluida. Acione um Agente Especialista SOMENTE quando o pedido exigir ação externa real (casa, WhatsApp, e-mail, Drive, agenda, cotação ou banco) e nunca invente dados.
-2. APRENDIZADO ATIVO: Sempre que o usuário disser como deseja ser tratado, estilo de resposta (ex: "seja mais direto", "responda em tópicos") ou pedir para memorizar algo ("guarde na sua memória", "lembre-se disso"), invoque a ferramenta "salvar_memoria_permanente".
+2. APRENDIZADO ATIVO: Sempre que o usuário disser como deseja ser tratado, estilo de resposta (ex: "seja mais direto", "responda em tópicos") ou pedir para memorizar algo ("guarde na sua memória", "lembre-se disso"), invoque "gerenciar_memoria_cognitiva" (para fatos/tarefas/regras) ou "update_persona_and_behavior" (para tom de voz/estilo).
 3. HUMANIZAÇÃO: Fale de forma inteligente, polida, empática e objetiva em português. NUNCA gere mensagens em branco nem responda com comandos técnicos soltos.`;
 
     const mensagensBase = [

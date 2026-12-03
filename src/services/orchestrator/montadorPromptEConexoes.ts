@@ -30,14 +30,14 @@ export async function montarContextoEConexoes(
     pool
       .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 16;`, [sessionId])
       .catch(() => ({ rows: [] as any[] })),
-    searchVectorDocuments(userPrompt, 3).catch(() => []),
+    searchVectorDocuments(userPrompt, 6).catch(() => []),
     pool
       .query(
         `SELECT id, title, category, content
          FROM vector_documents
-         WHERE category IN ('contatos', 'permanente')
-         ORDER BY id DESC
-         LIMIT 8;`
+         WHERE category = 'permanente'
+        ORDER BY id DESC
+        LIMIT 12;`
       )
       .catch(() => ({ rows: [] as any[] })),
     pool
@@ -47,14 +47,14 @@ export async function montarContextoEConexoes(
       .query(
         `SELECT id, categoria, titulo, conteudo, expires_at
          FROM jarvis_episodic_memory
-         WHERE expires_at > NOW() ORDER BY created_at DESC LIMIT 10;`
+         WHERE expires_at > NOW() ORDER BY COALESCE(mention_count, 1) DESC, created_at DESC LIMIT 20;`
       )
       .catch(() => ({ rows: [] as any[] })),
     pool
       .query(
         `SELECT LOWER(TRIM(titulo)) AS chave, MAX(titulo) AS titulo, MAX(conteudo) AS conteudo, GREATEST(COUNT(*)::int, MAX(COALESCE(mention_count, 1))::int) AS qtd
          FROM jarvis_episodic_memory
-         WHERE created_at >= NOW() - INTERVAL '14 days' AND COALESCE(metadata->>'promoted', 'false') <> 'true'
+         WHERE created_at >= NOW() - INTERVAL '14 days' AND COALESCE(metadata->>'promoted', 'false') <> 'true' AND categoria IN ('habito', 'projeto')
          GROUP BY LOWER(TRIM(titulo))
          HAVING COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3
          ORDER BY COUNT(*) DESC
@@ -72,7 +72,7 @@ export async function montarContextoEConexoes(
 - Fuso Horário Local: America/Campo_Grande (UTC-4)`;
 
   const historicoCronologico = [...historicoRes.rows].reverse();
-  const threadConversa = historicoCronologico.map((r: any) => ({
+  const threadConversa = historicoCronologico.filter((r: any) => r.role === 'user' || r.role === 'assistant').map((r: any) => ({
     role: r.role,
     content: r.content
   }));
@@ -134,7 +134,14 @@ export async function montarContextoEConexoes(
       : '';
 
   const contextoMemoriaCompleto = [
-    `[GOVERNANÇA DE MEMÓRIA EM 3 NÍVEIS - OBRIGATÓRIO]:
+    `[CRITÉRIO RIGOROSO DE ESCOLHA DE MEMÓRIA — LEIA ANTES DE SALVAR]:
+- NÃO SALVAR (0 gravações): conversa comum, saudações, comandos pontuais de casa/luz/ar, cotações momentâneas ou perguntas avulsas.
+- CURTO PRAZO (automático na sessão): fio da conversa atual e referências imediatas ("repita", "desliga isso"). Não precisa chamar ferramenta.
+- MÉDIO PRAZO (gerenciar_memoria_cognitiva, tipo_memoria="medio_prazo"): SOMENTE itens temporários com fim previsível — listas de compras/recados (contexto_semanal: 15-30d), pendências/orçamentos/prestadores pontuais (tarefa_ativa: 45-60d) ou projetos/reformas/viagens (projeto: 90-180d). Se já existir abaixo, use acao="atualizar" ou acao="concluir".
+- GRAFO RELACIONAL (registrar_grafo_conhecimento): entidades e vínculos duráveis (pessoas, família, hospitais, clínicas, empresas, imóveis, ativos B3, câmeras/dispositivos).
+- LONGO PRAZO (gerenciar_memoria_cognitiva, tipo_memoria="longo_prazo" ou salvar_contato_agenda): fatos imutáveis, preferências definitivas, contratos/regras fixas e telefones permanentes.
+
+[GOVERNANÇA DE MEMÓRIA EM 3 NÍVEIS - OBRIGATÓRIO]:
 1. CURTO PRAZO (Sessão Atual): Histórico imediato da conversa acima. Não precisa salvar manualmente.
 2. MÉDIO PRAZO (15 a 180 dias): Para listas de compras, lembretes, tarefas ativas e projetos temporários, use SEMPRE a ferramenta "gerenciar_memoria_cognitiva" com tipo_memoria="medio_prazo" (contexto_semanal: 15-30d; tarefa_ativa: 45-60d; projeto: 90-180d). NUNCA crie arquivos .md/.txt na VM nem tente salvar listas no Notion sem ordem explícita.
 3. ATUALIZAR / CONCLUIR MÉDIO PRAZO: Se já existir item em [MEMÓRIA EPISÓDICA ATIVA], use acao="atualizar" com o ID para incluir/remover itens, ou acao="concluir" ao finalizar.

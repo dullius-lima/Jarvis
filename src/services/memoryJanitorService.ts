@@ -10,9 +10,12 @@ export async function runMemoryJanitor() {
   const s = { shortDel: 0, expDel: 0, promoted: 0, graphMerged: 0, photosDel: 0 };
   const r1 = await pool.query(`DELETE FROM jarvis_chat_memory WHERE session_id LIKE 'sess_%' AND session_id <> 'sess_main_admin' AND session_id IN (SELECT session_id FROM jarvis_chat_memory GROUP BY session_id HAVING MAX(created_at) < NOW() - INTERVAL '48 hours' AND COUNT(*) <= 4);`).catch(() => ({ rowCount: 0 }));
   s.shortDel = r1.rowCount || 0;
+  await pool.query(`DELETE FROM jarvis_chat_memory WHERE role = 'system';`).catch(() => {});
+  await pool.query(`DELETE FROM jarvis_chat_memory WHERE id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY id DESC) AS rn FROM jarvis_chat_memory) sub WHERE rn <= 60);`).catch(() => {});
+  await pool.query(`DELETE FROM specialist_context_memory WHERE created_at < NOW() - INTERVAL '48 hours';`).catch(() => {});
   const r2 = await pool.query(`DELETE FROM jarvis_episodic_memory WHERE expires_at IS NOT NULL AND expires_at <= NOW();`).catch(() => ({ rowCount: 0 }));
   s.expDel = r2.rowCount || 0;
-  const cand = await pool.query(`SELECT id, titulo, conteudo FROM jarvis_episodic_memory WHERE COALESCE(mention_count,1) >= 3 AND COALESCE(metadata->>'promoted','false') <> 'true' LIMIT 10;`).catch(() => ({ rows: [] as any[] }));
+  const cand = await pool.query(`SELECT id, titulo, conteudo FROM jarvis_episodic_memory WHERE COALESCE(mention_count,1) >= 3 AND categoria IN ('habito','projeto') AND COALESCE(metadata->>'promoted','false') <> 'true' LIMIT 10;`).catch(() => ({ rows: [] as any[] }));
   for (const c of cand.rows) {
     await ingestDocumentToRag(`[${c.titulo}] ${c.conteudo}`, { category: 'permanente', source: 'auto_janitor', episodic_id: c.id }).catch(() => {});
     await pool.query(`UPDATE jarvis_episodic_memory SET metadata = COALESCE(metadata,'{}'::jsonb) || '{"promoted":true}'::jsonb WHERE id = $1;`, [c.id]).catch(() => {});

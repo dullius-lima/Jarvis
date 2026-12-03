@@ -76,7 +76,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
           body: JSON.stringify({
             model: 'models/text-embedding-004',
             content: { parts: [{ text: cleanText }] },
-            outputDimensionality: 1536
+            outputDimensionality: 768
           }),
           signal: AbortSignal.timeout(8000)
         }
@@ -227,16 +227,18 @@ export async function searchVectorDocuments(
   }
 
   // 3. Complemento Léxico Híbrido (garante match exato de nomes, números e linhas com embedding IS NULL)
-  const tokens = normalizeTokens(queryText).slice(0, 5);
+  const STOP_PT = new Set(['que','para','com','dos','das','uma','uns','umas','como','qual','quais','meu','minha','meus','minhas','seu','sua','isso','esta','este','aqui','sobre','voce','jarvis','por','favor','tem','esta','estao','sao']);
+  const tokens = normalizeTokens(queryText).filter((t) => t.length >= 3 && !STOP_PT.has(t)).slice(0, 6);
   if (tokens.length > 0) {
-    const conditions = tokens.map((_, idx) => `(LOWER(COALESCE(title, '') || ' ' || content) LIKE '%' || $${idx + 1} || '%')`).join(' OR ');
+    const normSql = "translate(LOWER(COALESCE(title, '') || ' ' || content), 'áàãâäéèêëíìîïóòõôöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')";
+    const conditions = tokens.map((_, idx) => `(${normSql} LIKE '%' || $${idx + 1} || '%')`).join(' OR ');
     const lexRes = await pool
       .query(`SELECT id, title, category, content, metadata FROM vector_documents WHERE ${conditions} ORDER BY id DESC LIMIT $${tokens.length + 1};`, [...tokens, limit])
       .catch(() => ({ rows: [] as any[] }));
 
     for (const row of lexRes.rows) {
       const key = String(row.id);
-      const lowAll = `${row.title || ''} ${row.content || ''}`.toLowerCase();
+      const lowAll = `${row.title || ''} ${row.content || ''}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const hits = tokens.filter((t) => lowAll.includes(t)).length;
       const lexScore = Math.min(0.95, 0.45 + (hits / tokens.length) * 0.45);
       const prev = merged.get(key);

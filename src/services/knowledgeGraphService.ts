@@ -112,14 +112,14 @@ export async function queryRelevantSubgraph(userPrompt: string, limit = 15): Pro
        JOIN knowledge_nodes s ON s.entity_key = e.source_key
        JOIN knowledge_nodes t ON t.entity_key = e.target_key
        WHERE e.source_key ILIKE ANY($1) OR e.target_key ILIKE ANY($1)
-          OR s.label ILIKE ANY($1) OR t.label ILIKE ANY($1)
+          OR translate(LOWER(s.label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) OR translate(LOWER(t.label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1)
        ORDER BY e.weight DESC, e.updated_at DESC
        LIMIT $2;`,
       [patterns, limit]
     )
     .catch(() => ({ rows: [] as any[] }));
 
-  const nodesRes=await pool.query("SELECT label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR label ILIKE ANY($1) OR properties::text ILIKE ANY($1) ORDER BY mention_count DESC,updated_at DESC LIMIT $2;",[patterns,limit]).catch(()=>({rows:[] as any[]}));
+  const nodesRes=await pool.query("SELECT label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR translate(LOWER(label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) OR translate(LOWER(properties::text),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) ORDER BY mention_count DESC,updated_at DESC LIMIT $2;",[patterns,limit]).catch(()=>({rows:[] as any[]}));
   const rels=edgesRes.rows.map((r:any)=>"- ("+r.source_type+") "+r.source_label+" --["+r.relation+"]--> ("+r.target_type+") "+r.target_label);
   const nos=nodesRes.rows.map((n:any)=>"- ("+n.entity_type+") "+n.label+" "+JSON.stringify(n.properties||{}));
   return Array.from(new Set([...rels,...nos])).join("\n");
