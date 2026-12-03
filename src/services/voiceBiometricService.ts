@@ -84,7 +84,7 @@ export function isVoiceLockEnabled(): boolean {
 
 export function isContinuousLearningEnabled(): boolean {
   const prefs = readPreferences();
-  return false;
+  return typeof prefs.voice_continuous_learning === 'boolean' ? prefs.voice_continuous_learning : true;
 }
 
 function parseCombinedPayload(rawPayload: string): {

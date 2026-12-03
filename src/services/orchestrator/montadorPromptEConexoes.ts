@@ -25,8 +25,7 @@ export async function montarContextoEConexoes(
     episodicaRes,
     candidatosRes,
     todosAgentesRes,
-    dadosCatalogoTools
-  , propostasHackerRes] = await Promise.all([
+    dadosCatalogoTools, propostasHackerRes, subgrafoRel, licoesRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
       .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 8;`, [sessionId])
@@ -53,17 +52,17 @@ export async function montarContextoEConexoes(
       .catch(() => ({ rows: [] as any[] })),
     pool
       .query(
-        `SELECT LOWER(TRIM(titulo)) AS chave, MAX(titulo) AS titulo, MAX(conteudo) AS conteudo, COUNT(*)::int AS qtd
+        `SELECT LOWER(TRIM(titulo)) AS chave, MAX(titulo) AS titulo, MAX(conteudo) AS conteudo, GREATEST(COUNT(*)::int, MAX(COALESCE(mention_count, 1))::int) AS qtd
          FROM jarvis_episodic_memory
          WHERE created_at >= NOW() - INTERVAL '14 days'
          GROUP BY LOWER(TRIM(titulo))
-         HAVING COUNT(*) >= 3
+         HAVING COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3
          ORDER BY COUNT(*) DESC
          LIMIT 1;`
       )
       .catch(() => ({ rows: [] as any[] })),
     pool.query(`SELECT * FROM ai_agents ORDER BY is_active DESC, id ASC;`).catch(() => ({ rows: [] as any[] })),
-    getDynamicToolsCatalog()
+    getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE ORDER BY outcome_type DESC, hit_count DESC LIMIT 10;").catch(() => ({ rows: [] as any[] }))
   , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
@@ -144,6 +143,8 @@ export async function montarContextoEConexoes(
     `[MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS]:\n${textoAgenda}`,
     `[MEMÓRIA DE MÉDIO PRAZO - EPISÓDICA ATIVA]:\n${textoMedioPrazo}`,
     `[MEMÓRIA DE LONGO PRAZO - FATOS E DOCUMENTOS (RAG)]:\n${textoLongoPrazo}`,
+    (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
+    (licoesRes.rows.length ? `[LIÇÕES DE CONDUTA APRENDIDAS]:\n` + licoesRes.rows.map((l: any) => `- [${String(l.outcome_type).toUpperCase()} | ${l.domain}] ${l.conduct_rule}`).join('\n') : ''),
     avisoConsolidacao
   ]
     .filter(Boolean)
@@ -220,7 +221,7 @@ export async function montarContextoEConexoes(
 
   // Tools Administrativas e de Memória Cognitiva (Curto, Médio e Longo Prazo)
   tools.push(
-    toolGerenciarMemoria, toolRegistrarGrafoConhecimento,
+    toolGerenciarMemoria, toolRegistrarGrafoConhecimento, { type: 'function', function: { name: 'registrar_licao_conduta', description: 'Registra lição permanente de acerto ou erro quando o usuário corrigir ou validar uma conduta do JARVIS.', parameters: { type: 'object', properties: { outcome_type: { type: 'string', enum: ['acerto', 'erro'] }, domain: { type: 'string' }, trigger_context: { type: 'string' }, conduct_rule: { type: 'string' } }, required: ['outcome_type', 'conduct_rule'] } } },
     toolDelegarCriacaoSubagente,
     {
       type: 'function',

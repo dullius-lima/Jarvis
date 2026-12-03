@@ -1,3 +1,4 @@
+import { recordConductLesson } from "../conductMemoryService.js";
 import { upsertKnowledgeTriplet } from "../knowledgeGraphService.js";
 // src/services/orchestrator/brainMetaTools.ts
 import { pool } from '../../config/database.js';
@@ -194,11 +195,11 @@ export async function executarGerenciamentoMemoria(params: {
       const dias = resolverDias(categoria, dias_validade);
       const updRes = id
         ? await pool.query(
-            `UPDATE jarvis_episodic_memory SET conteudo = $1, titulo = COALESCE(NULLIF($2, ''), titulo), expires_at = NOW() + ($3 || ' days')::interval WHERE id = $4 RETURNING id, titulo, conteudo, expires_at;`,
+            `UPDATE jarvis_episodic_memory SET mention_count = COALESCE(mention_count,1)+1, conteudo = $1, titulo = COALESCE(NULLIF($2, ''), titulo), expires_at = NOW() + ($3 || ' days')::interval WHERE id = $4 RETURNING id, titulo, conteudo, expires_at;`,
             [conteudo, titulo, dias, id]
           )
         : await pool.query(
-            `UPDATE jarvis_episodic_memory SET conteudo = $1, expires_at = NOW() + ($2 || ' days')::interval
+            `UPDATE jarvis_episodic_memory SET mention_count = COALESCE(mention_count,1)+1, conteudo = $1, expires_at = NOW() + ($2 || ' days')::interval
              WHERE id = (SELECT id FROM jarvis_episodic_memory WHERE expires_at > NOW() AND titulo ILIKE $3 ORDER BY id DESC LIMIT 1)
              RETURNING id, titulo, conteudo, expires_at;`,
             [conteudo, dias, '%' + titulo + '%']
@@ -851,3 +852,6 @@ export const toolRegistrarGrafoConhecimento = {
 export async function executarRegistroGrafoConhecimento(params: any) {
   return await upsertKnowledgeTriplet(params);
 }
+
+export const toolRegistrarConduta={type:"function" as const,function:{name:"registrar_licao_conduta",description:"Registra erro proibido ou acerto validado de conduta do JARVIS.",parameters:{type:"object",properties:{outcome_type:{type:"string",enum:["acerto","erro"]},domain:{type:"string"},trigger_context:{type:"string"},conduct_rule:{type:"string"}},required:["outcome_type","conduct_rule"]}}};
+export async function executarRegistroConduta(p:any){return await recordConductLesson(p);}

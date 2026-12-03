@@ -179,7 +179,8 @@ export async function processarExecucaoWorkflow(
   if (originDev) {
     const authDev = await validateAuthorizedDevice(originDev, originToken).catch(() => null);
     if (!authDev) {
-      return {
+      (globalThis as any).__ultimaFalaJarvis = { text: String(textoRespostaFinal || ''), at: Date.now() };
+  return {
         success: true,
         triggeredSuccess: true,
         agent: 'JARVIS (Segurança de Dispositivos)',
@@ -1080,14 +1081,14 @@ export async function processarExecucaoWorkflowComCache(
         const agRes = await pool.query(`SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;`, [hit.route.agent_slug]);
         if (agRes.rows.length > 0) {
           const ag = agRes.rows[0];
-          const brainCfg = await getCentralBrainConfig();
+          const [brainCfg, hCache] = await Promise.all([getCentralBrainConfig(), pool.query("SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 6;", [sessionId]).catch(() => ({ rows: [] as any[] }))]); const threadCache = [...hCache.rows].reverse().map((r: any) => ({ role: r.role, content: r.content }));
           const { connectorsMap } = await getDynamicToolsCatalog();
           const cadeia = await executeSpecialistPipeline(
             ag,
             { task_details: userPrompt, query: userPrompt },
             sessionId,
             identityToken || "Matheus-Admin",
-            [],
+            threadCache,
             brainCfg.server_base_url,
             userPrompt,
             brainCfg,
@@ -1097,7 +1098,7 @@ export async function processarExecucaoWorkflowComCache(
           const outText = typeof ultimo?.output === "string" ? ultimo.output : JSON.stringify(ultimo?.output ?? cadeia);
           if (outText && outText.trim().length > 2) {
             appendShortTermMemory(sessionId, "user", userPrompt);
-            appendShortTermMemory(sessionId, "assistant", outText);
+            appendShortTermMemory(sessionId, "assistant", outText); pool.query("INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);", [sessionId, userPrompt, outText]).catch(() => {});
             return {
               success: true,
               triggeredSuccess: true,
@@ -1123,7 +1124,7 @@ export async function processarExecucaoWorkflowComCache(
   try {
     const tools: string[] = Array.isArray(resultado?.executedTools) ? resultado.executedTools : [];
     const houveMutacao = tools.some((t) =>
-      ["registrar_grafo_conhecimento", "gerenciar_memoria_cognitiva", "salvar_memoria_permanente", "create_or_update_ai_agent", "delete_tool_connector", "update_persona_and_behavior"].includes(t)
+      ["registrar_grafo_conhecimento", "registrar_licao_conduta", "gerenciar_memoria_cognitiva", "salvar_memoria_permanente", "create_or_update_ai_agent", "delete_tool_connector", "update_persona_and_behavior"].includes(t)
     );
     if (houveMutacao) {
       await invalidateSemanticRouteCache();

@@ -65,7 +65,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
   if (!cleanText) return new Array<number>(1536).fill(0);
 
   // 1. Tenta Gemini Embedding gratuito (text-embedding-004) se chave AIza estiver disponível
-  const geminiKey = process.env.GEMINI_API_KEY || (String(process.env.LLM_API_KEY || '').startsWith('AIza') ? process.env.LLM_API_KEY : '');
+  let geminiKey = process.env.GEMINI_API_KEY || (String(process.env.LLM_API_KEY || '').startsWith('AIza') ? process.env.LLM_API_KEY : ''); if (!geminiKey) { const cR = await pool.query("SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;").catch(() => ({ rows: [] as any[] })); const sk = cR.rows[0]?.value?.saved_keys || {}; if (typeof sk.gemini === 'string' && sk.gemini.startsWith('AIza')) geminiKey = sk.gemini; }
   if (geminiKey && geminiKey.startsWith('AIza')) {
     try {
       const gemRes = await fetch(
