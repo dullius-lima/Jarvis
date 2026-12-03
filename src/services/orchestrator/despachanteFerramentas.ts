@@ -128,7 +128,7 @@ export async function processarChamadasDeFerramentas(params: {
     // __FANOUT_REACT_PARALELO__
     const _temConectorSequencial = /\b(depois|em seguida|após|apos|então|entao|com base nisso|usando o resultado)\b/i.test(userPrompt);
     const _nomesChamados = filaToolCallsAtual.map((tc: any) => sanitizeToolName(tc.function?.name || ""));
-    const _contemAcaoSaida = _nomesChamados.some((nm) => /(whatsapp|gmail|email|docs|drive|sheets|calendar|agenda|salvar|contato)/i.test(nm));
+    const _contemAcaoSaida = _nomesChamados.some((nm) => /(whatsapp|gmail|email|docs|drive|sheets|salvar|contato)/i.test(nm));
     if (filaToolCallsAtual.length > 1 && !_temConectorSequencial && !_contemAcaoSaida) {
       const _pares = filaToolCallsAtual
         .filter((tc: any) => tc.type === "function")
