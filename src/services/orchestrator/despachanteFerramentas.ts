@@ -116,13 +116,20 @@ export async function processarChamadasDeFerramentas(params: {
   const MAX_ORCHESTRATOR_CYCLES = 6;
   let textoFinal = '';
   const assinaturasExecutadas = new Set<string>();
+  const limparRelatorioInterno = (txt: string) =>
+    String(txt || "")
+      .replace(/\n*RELAT[ÓO]RIO DE EXECU[ÇC][ÃA]O AO JARVIS:[\s\S]*$/i, "")
+      .replace(/\n*SOLICITA[ÇC][ÃA]O DE DISPARO AO JARVIS:[\s\S]*$/i, "")
+      .trim();
 
   while (filaToolCallsAtual.length > 0 && cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES) {
     cicloOrquestrador++;
 
     // __FANOUT_REACT_PARALELO__
-    const _ehSequencialExplicito = /\b(depois|em seguida|após|apos|então|entao|encaminh\w+|mand\w+|envi\w+|google\s*docs|docs|documento|relat[oó]rio|gerar)\b/i.test(userPrompt);
-    if (filaToolCallsAtual.length > 1 && !_ehSequencialExplicito) {
+    const _temConectorSequencial = /\b(depois|em seguida|após|apos|então|entao|com base nisso|usando o resultado)\b/i.test(userPrompt);
+    const _nomesChamados = filaToolCallsAtual.map((tc: any) => sanitizeToolName(tc.function?.name || ""));
+    const _contemAcaoSaida = _nomesChamados.some((nm) => /(whatsapp|gmail|email|docs|drive|sheets|calendar|agenda|salvar|contato)/i.test(nm));
+    if (filaToolCallsAtual.length > 1 && !_temConectorSequencial && !_contemAcaoSaida) {
       const _pares = filaToolCallsAtual
         .filter((tc: any) => tc.type === "function")
         .map((tc: any) => {
@@ -139,12 +146,17 @@ export async function processarChamadasDeFerramentas(params: {
         .filter(Boolean);
       if (_pares.length === filaToolCallsAtual.length && _pares.length > 1) {
         const _resParalelos = await Promise.allSettled(
-          _pares.map((p: any) => executeSpecialistPipeline(
-            { ...p.ag, system_prompt: `${p.ag.system_prompt || ""}\n${contextoTemporal}` },
-            p.agArgs, sessionId, activeSpeakerName, threadConversa, configuracaoCerebro.server_base_url, userPrompt, configuracaoCerebro, connectorsMap
-          ))
+          _pares.slice(0, 4).map((p: any) =>
+            Promise.race([
+              executeSpecialistPipeline(
+                { ...p.ag, system_prompt: `${p.ag.system_prompt || ""}\n${contextoTemporal}` },
+                p.agArgs, sessionId, activeSpeakerName, threadConversa, configuracaoCerebro.server_base_url, userPrompt, configuracaoCerebro, connectorsMap
+              ),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (45s) em ${p.ag.slug}`)), 45000))
+            ])
+          )
         );
-        _pares.forEach((p: any, idx: number) => {
+        _pares.slice(0, 4).forEach((p: any, idx: number) => {
           const r = _resParalelos[idx];
           const cad = r.status === "fulfilled" ? r.value : [];
           const ult = cad[cad.length - 1];
@@ -153,11 +165,15 @@ export async function processarChamadasDeFerramentas(params: {
           toolsUsadas.push(...cad.flatMap((e: any) => e.executedTools || []));
           saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: p.ag.slug, agentName: `${p.ag.name} [Paralelo]`, result: out });
         });
-        triggeredAgentName = `Fan-Out Paralelo (${_pares.length} especialistas)`;
+        triggeredAgentName = `Fan-Out Paralelo (${Math.min(_pares.length, 4)} especialistas)`;
         triggeredAgentId = "fanout_parallel";
         triggeredNodeType = "core";
+        const _faltaEntrega = /\b(whatsapp|zap|email|e-mail|mande|manda|envie|envia|encaminhe|google\s*docs|documento|salve|grave)\b/i.test(userPrompt);
+        if (!_faltaEntrega) {
+          filaToolCallsAtual = [];
+          continue;
+        }
         filaToolCallsAtual = [];
-        continue;
       }
     }
     for (const toolCall of filaToolCallsAtual) {
@@ -629,7 +645,7 @@ export async function processarChamadasDeFerramentas(params: {
       ultimoPasso.result.trim().length > 15 &&
       !/não consigo|nao consigo|não tenho acesso|nao tenho acesso|erro|indisponível/i.test(ultimoPasso.result)
     ) {
-      textoFinal = ultimoPasso.result.trim();
+      textoFinal = limparRelatorioInterno(ultimoPasso.result);
       break;
     }
 
@@ -738,11 +754,7 @@ export async function processarChamadasDeFerramentas(params: {
   }
 
   // __JOIN_SYNTHESIS_BARRIER__
-  const limparRelatorioInterno = (txt: string) =>
-    String(txt || "")
-      .replace(/\n*RELAT[ÓO]RIO DE EXECU[ÇC][ÃA]O AO JARVIS:[\s\S]*$/i, "")
-      .replace(/\n*SOLICITA[ÇC][ÃA]O DE DISPARO AO JARVIS:[\s\S]*$/i, "")
-      .trim();
+
 
   if (saidasFerramentasParaSintese.length > 1 && (!textoFinal || /RELAT[ÓO]RIO DE EXECU[ÇC][ÃA]O AO JARVIS/i.test(textoFinal))) {
     try {

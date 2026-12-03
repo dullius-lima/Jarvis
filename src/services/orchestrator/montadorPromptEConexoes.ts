@@ -54,7 +54,7 @@ export async function montarContextoEConexoes(
       .query(
         `SELECT LOWER(TRIM(titulo)) AS chave, MAX(titulo) AS titulo, MAX(conteudo) AS conteudo, GREATEST(COUNT(*)::int, MAX(COALESCE(mention_count, 1))::int) AS qtd
          FROM jarvis_episodic_memory
-         WHERE created_at >= NOW() - INTERVAL '14 days'
+         WHERE created_at >= NOW() - INTERVAL '14 days' AND COALESCE(metadata->>'promoted', 'false') <> 'true'
          GROUP BY LOWER(TRIM(titulo))
          HAVING COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3
          ORDER BY COUNT(*) DESC

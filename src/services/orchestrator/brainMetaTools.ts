@@ -2,6 +2,7 @@ import { recordConductLesson } from "../conductMemoryService.js";
 import { upsertKnowledgeTriplet } from "../knowledgeGraphService.js";
 // src/services/orchestrator/brainMetaTools.ts
 import { pool } from '../../config/database.js';
+import { ingestDocumentToRag, generateEmbedding } from '../ragService.js';
 import {
   ensureOrchestratorSchema,
   getCentralBrainConfig,
@@ -185,8 +186,12 @@ export async function executarGerenciamentoMemoria(params: {
           ).catch(() => {});
         }
       }
-      await pool.query(`INSERT INTO vector_documents (title, content, category) VALUES ($1, $2, 'permanente');`, [titulo, conteudo]);
-      return { success: true, tipo_memoria: 'longo_prazo', titulo, message: `Fato gravado permanentemente na memória de longo prazo: "${titulo}".` };
+      const ragSaved = await ingestDocumentToRag(conteudo, {
+        title: titulo,
+        category: 'permanente',
+        origem: 'gerenciar_memoria_cognitiva'
+      });
+      return { success: true, id: ragSaved?.id, tipo_memoria: 'longo_prazo', titulo, message: `Fato vetorizado e gravado permanentemente na memória de longo prazo: "${titulo}".` };
     }
   }
 
@@ -228,9 +233,15 @@ export async function executarGerenciamentoMemoria(params: {
           return { success: true, tipo_memoria: 'longo_prazo', message: 'Contato "' + titulo + '" (' + fone + ') atualizado na memória de longo prazo.' };
         }
       }
+      const novoVec = await generateEmbedding(conteudo);
+      const vecLit = `[${novoVec.join(',')}]`;
       const updRag = id
-        ? await pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title) WHERE id = $3 RETURNING id, title;`, [conteudo, titulo, id])
-        : await pool.query(`UPDATE vector_documents SET content = $1 WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $2 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, '%' + titulo + '%']);
+        ? await pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title), embedding = $3::vector WHERE id = $4 RETURNING id, title;`, [conteudo, titulo, vecLit, id]).catch(() =>
+            pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title) WHERE id = $3 RETURNING id, title;`, [conteudo, titulo, id])
+          )
+        : await pool.query(`UPDATE vector_documents SET content = $1, embedding = $2::vector WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $3 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, vecLit, '%' + titulo + '%']).catch(() =>
+            pool.query(`UPDATE vector_documents SET content = $1 WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $2 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, '%' + titulo + '%'])
+          );
       if (updRag.rows.length > 0) {
         return { success: true, registro: updRag.rows[0], message: 'Memória de longo prazo "' + updRag.rows[0].title + '" atualizada.' };
       }

@@ -38,7 +38,8 @@ import {
   updateAgentOrJarvisPersona,
   executeHackerSecuritySuite,
   toolDelegarCriacaoSubagente,
-  executarDelegacaoSubagente
+  executarDelegacaoSubagente,
+  executarGerenciamentoMemoria
 } from './orchestrator/brainMetaTools.js';
 
 import {
@@ -604,20 +605,27 @@ export async function processarExecucaoWorkflow(
         try { argsMem = JSON.parse(callMemoria.function?.arguments || '{}'); } catch { argsMem = {}; }
 
         const conteudo = (argsMem.conteudo || userPrompt).trim();
-        const alvo = argsMem.agente_alvo || 'jarvis_core';
+        const alvo = (argsMem.agente_alvo || 'jarvis_core').trim();
+        const tipoRegra = argsMem.tipo || 'fato_do_usuario';
 
-        await updateAgentOrJarvisPersona({
-          target_slug: alvo,
-          behavior_instruction: conteudo,
-          replace_entire_prompt: false
-        }).catch(() => {});
+        if (tipoRegra === 'estilo_de_conversa' || (alvo && alvo !== 'jarvis_core' && alvo !== 'jarvis')) {
+          await updateAgentOrJarvisPersona({
+            target_slug: alvo || 'jarvis_core',
+            behavior_instruction: conteudo,
+            replace_entire_prompt: false
+          }).catch(() => {});
+        } else {
+          await executarGerenciamentoMemoria({
+            acao: 'salvar',
+            tipo_memoria: 'longo_prazo',
+            titulo: conteudo.slice(0, 60),
+            conteudo,
+            categoria: 'geral',
+            session_id: sessionId
+          }).catch(() => {});
+        }
 
-        await ingestDocumentToRag(
-          `[MEMÓRIA APRENDIDA]: ${conteudo} (Tipo: ${argsMem.tipo || 'estilo_de_conversa'})`,
-          { sessionId, category: 'memoria_permanente', speaker: activeSpeakerName }
-        ).catch(() => {});
-
-        textoRespostaFinal = `Compreendido perfeitamente, ${activeSpeakerName}! Guardei essa instrução na minha memória permanente.`;
+        textoRespostaFinal = `Compreendido perfeitamente, ${activeSpeakerName}! Guardei essa informação na minha memória permanente.`;
         triggeredAgentName = 'JARVIS (Memória Evolutiva)';
         triggeredAgentId = 'jarvis_core';
         triggeredNodeType = 'core';
@@ -679,17 +687,23 @@ export async function processarExecucaoWorkflow(
           .trim();
 
         if (regraExtraida.length > 4) {
-          await updateAgentOrJarvisPersona({
-            target_slug: 'jarvis_core',
-            behavior_instruction: regraExtraida,
-            replace_entire_prompt: false
-          }).catch(() => {});
-
-          await ingestDocumentToRag(`[MEMÓRIA APRENDIDA]: ${regraExtraida}`, {
-            sessionId,
-            category: 'memoria_permanente',
-            speaker: activeSpeakerName
-          }).catch(() => {});
+          const ehRegraEstilo = /(?:me\s+chame|responda|fale|seja|tom\s+de\s+voz)/i.test(userPrompt);
+          if (ehRegraEstilo) {
+            await updateAgentOrJarvisPersona({
+              target_slug: 'jarvis_core',
+              behavior_instruction: regraExtraida,
+              replace_entire_prompt: false
+            }).catch(() => {});
+          } else {
+            await executarGerenciamentoMemoria({
+              acao: 'salvar',
+              tipo_memoria: 'longo_prazo',
+              titulo: regraExtraida.slice(0, 60),
+              conteudo: regraExtraida,
+              categoria: 'geral',
+              session_id: sessionId
+            }).catch(() => {});
+          }
 
           textoRespostaFinal = `Entendido, ${activeSpeakerName}! Guardei isso na minha memória permanente: "${regraExtraida}".`;
           triggeredAgentName = 'JARVIS (Memória Evolutiva)';
@@ -1095,7 +1109,11 @@ export async function processarExecucaoWorkflowComCache(
             connectorsMap
           );
           const ultimo = cadeia[cadeia.length - 1];
-          const outText = typeof ultimo?.output === "string" ? ultimo.output : JSON.stringify(ultimo?.output ?? cadeia);
+          const rawCacheOut = typeof ultimo?.output === "string" ? ultimo.output : JSON.stringify(ultimo?.output ?? cadeia);
+          const outText = rawCacheOut
+            .replace(/\n*RELAT[ÓO]RIO DE EXECU[ÇC][ÃA]O AO JARVIS:[\s\S]*$/i, "")
+            .replace(/\n*SOLICITA[ÇC][ÃA]O DE DISPARO AO JARVIS:[\s\S]*$/i, "")
+            .trim();
           if (outText && outText.trim().length > 2) {
             appendShortTermMemory(sessionId, "user", userPrompt);
             appendShortTermMemory(sessionId, "assistant", outText); pool.query("INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);", [sessionId, userPrompt, outText]).catch(() => {});
