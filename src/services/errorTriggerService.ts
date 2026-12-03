@@ -1,3 +1,5 @@
+import { runHackerAgent } from './agents/hackerAgent.js';
+const __hackerAutoHealCooldown = new Map<string, number>();
 import { pool } from '../config/database.js';
 import OpenAI from 'openai';
 import { KNOWN_ENDPOINTS } from '../controllers/brainConfigController.js';
@@ -233,6 +235,22 @@ export async function dispatchErrorTrigger(payload: ErrorTriggerPayload) {
         notificationSent
       ]
     );
+
+    try {
+      const __hkKey = String(sourceSlug || sourceNode || 'global');
+      const __lastRun = __hackerAutoHealCooldown.get(__hkKey) || 0;
+      if (Date.now() - __lastRun > 300000) {
+        __hackerAutoHealCooldown.set(__hkKey, Date.now());
+        setImmediate(() => {
+          runHackerAgent({
+            mode: 'self_healing_debug',
+            target_slug: sourceSlug || undefined,
+            custom_instruction: `Falha automática detectada em ${__hkKey}: ${String(errorMessage || '').slice(0, 300)}`
+          }).catch(() => {});
+        });
+      }
+    } catch {}
+
 
     return insertRes.rows[0];
   } catch (dbErr: any) {

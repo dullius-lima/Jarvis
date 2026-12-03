@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 WAKE_FIX_RE = re.compile(
-    r"\b(j[aá]\s*vi[su]|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|jairbis|jarlb[iy]s?|j[aá]\s+a\s+vez|j[aá]\s+vez|j[aá]\s+abris[oa]?|javascript)\b",
+    r"\b(j[aá]\s*vi[su]?|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|jaires|jairbis|jarlb[iy]s?|j[aá]bi|jaips|j[aá]\s*arv[eê]s|de\s*[aá]rvores|de\s*arvies|j[aá]\s*a?\s*vez|j[aá]\s*abris[oa]?|gerbis|e-avis|javascript)\b",
     re.IGNORECASE
 )
 
@@ -20,6 +20,33 @@ HALLUCINATION_RE = re.compile(
     r"^(o que [eé] o problema\??|o que [eé] isso\??|o que [eé] o seu nome\??|[eé],?\s*[eé]\.?|ah,?\s*ah\!?|n[aã]o [eé]\??|acha\!?|ainda n[aã]o\.?|obrigad[oa]|legendas.*|amara\.org.*|inscreva-se.*|tchau|sil[eê]ncio|you|thank you|bye|am[eé]m|[.\s\!?,-]+)$",
     re.IGNORECASE
 )
+
+PROTECTED_PT_WORDS = {
+    "juros", "jovens", "jovem", "jogar", "jogos", "jantar", "janela",
+    "janeiro", "julho", "junho", "justo", "junto", "jeito", "jornal", "jardim"
+}
+
+def normalize_jarvis_phonetic(text: str) -> str:
+    def repl(match):
+        w = match.group(0)
+        low = w.lower()
+        if low in PROTECTED_PT_WORDS:
+            return w
+        sk = re.sub(r"[áàâãä]", "a", low)
+        sk = re.sub(r"[éèêë]", "e", sk)
+        sk = re.sub(r"[íìîï]", "i", sk)
+        sk = re.sub(r"[óòôõö]", "o", sk)
+        sk = re.sub(r"[úùûü]", "u", sk)
+        sk = re.sub(r"^(?:ch|sh|x|g(?=[ei])|y|i(?=[aoe])|d?j)", "j", sk)
+        sk = re.sub(r"[vbfp]", "v", sk)
+        sk = re.sub(r"[szçc]", "s", sk)
+        cons = re.sub(r"[aeiouh]", "", sk)
+        if cons in {"jrvs", "jrv", "jvs", "jrs", "jrbs", "jps", "grvs", "drvs"} and 4 <= len(low) <= 9:
+            return "Jarvis"
+        return w
+
+    text = WAKE_FIX_RE.sub("Jarvis", text)
+    return re.sub(r"\b[A-Za-zÀ-ÿ]{4,9}\b", repl, text)
 
 def load_audio_16k_float32(file_path: str) -> np.ndarray:
     try:
@@ -34,7 +61,7 @@ def load_audio_16k_float32(file_path: str) -> np.ndarray:
 
     cmd = [
         "ffmpeg", "-nostdin", "-threads", "1", "-i", file_path,
-        "-af", "highpass=f=85,lowpass=f=7600",
+        "-af", "highpass=f=120,lowpass=f=6800,afftdn=nf=-25",
         "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", "16000", "-"
     ]
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
@@ -68,18 +95,17 @@ def main():
 
         try:
             audio = load_audio_16k_float32(file_path)
-            if audio.size > 16000 * 10:
-                audio = audio[:16000 * 10]
+            if audio.size > 16000 * 9:
+                audio = audio[:16000 * 9]
 
             peak = float(np.max(np.abs(audio))) if audio.size > 0 else 0.0
-            if peak < 0.015:
+            if peak < 0.012:
                 sys.stdout.write(json.dumps({"success": True, "text": "", "peak": round(peak, 4)}) + "\n")
                 sys.stdout.flush()
                 continue
 
-            # Normalização linear suave sem distorção (teto 0.70, ganho máximo 2.5x)
-            if peak < 0.70:
-                gain = min(2.5, 0.70 / peak)
+            if peak < 0.80:
+                gain = min(4.2, 0.80 / peak)
                 audio = np.clip(audio * gain, -0.95, 0.95)
 
             segments, _ = model.transcribe(
@@ -92,8 +118,8 @@ def main():
                 repetition_penalty=1.20,
                 no_repeat_ngram_size=3,
                 vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=420, speech_pad_ms=220, threshold=0.52),
-                no_speech_threshold=0.65,
+                vad_parameters=dict(min_silence_duration_ms=350, speech_pad_ms=260, threshold=0.38),
+                no_speech_threshold=0.60,
                 condition_on_previous_text=False
             )
             text = " ".join([seg.text.strip() for seg in segments]).strip()
@@ -104,7 +130,7 @@ def main():
             elif HALLUCINATION_RE.match(text):
                 text = ""
             else:
-                text = WAKE_FIX_RE.sub("Jarvis", text)
+                text = normalize_jarvis_phonetic(text)
 
             sys.stdout.write(json.dumps({
                 "success": True,

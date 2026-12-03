@@ -56,11 +56,13 @@ export async function handleWebhookIngress(req: Request, res: Response) {
   const startTime = Date.now();
   try {
     const body = req.body || {};
-    const identityToken: string =
-      body.identityToken || body.sensorData?.faceBadge || 'Matheus-Admin';
-    const sessionId: string =
-      body.sessionId || body.sensorData?.sessionId || `sess_${Date.now()}`;
     const sensorData = body.sensorData || {};
+    const devId = String(sensorData.deviceId || body.deviceId || (req as any).device?.device_id || "").trim();
+    const authUser = (req as any).user;
+    const authDev = (req as any).device;
+    const identityToken: string = authUser?.name || authDev?.owner_profile || body.identityToken || sensorData.faceBadge || "Convidado";
+    const rawSid = String(body.sessionId || sensorData.sessionId || "").trim();
+    const sessionId: string = (rawSid && !/^sess_\d{10,}$/.test(rawSid)) ? rawSid : (devId ? `canal_${devId}` : (authUser ? "sess_main_admin" : "sess_guest"));
 
     // Aceita prompt tanto em sensorData.prompt quanto em sensorData.textPrompt ou na raiz do body
     let textPrompt: string =

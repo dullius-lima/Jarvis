@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { announcePerimeterOnAlexa, getVisionAutomationConfig, saveVisionAutomationConfig, triggerEmptyHouseDeterrence } from '../services/vision/alexaVisionBridge.js';
 import fs from 'fs';
 import path from 'path';
@@ -266,6 +268,71 @@ router.post('/routines/mine', async (req: Request, res: Response) => {
     return res.status(200).json(result);
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao minerar rotinas' });
+  }
+});
+
+router.get("/snapshot/:id", async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    const q = await pool.query("SELECT snapshot_path FROM vision_learning_queue WHERE id=$1 LIMIT 1;", [id]);
+    const fp = String(q.rows[0]?.snapshot_path || "").trim();
+    if (!fp || !fs.existsSync(fp)) return res.status(404).end();
+    if (Date.now() - fs.statSync(fp).mtimeMs >= 86400000) { try { fs.unlinkSync(fp); } catch {} return res.status(404).end(); }
+    res.setHeader("Content-Type", "image/jpeg");
+    return res.sendFile(path.resolve(fp));
+  } catch { return res.status(404).end(); }
+});
+
+
+router.post("/pending/clear", async (_req: Request, res: Response) => {
+  try {
+    const q = await pool.query("SELECT snapshot_path, profile_id FROM vision_learning_queue WHERE status='pending_confirmation';");
+    for (const r of q.rows) { if (r.snapshot_path && fs.existsSync(r.snapshot_path)) try { fs.unlinkSync(r.snapshot_path); } catch {} }
+    await pool.query("DELETE FROM vision_learning_queue WHERE status='pending_confirmation';");
+    await pool.query("DELETE FROM entity_profiles WHERE name LIKE 'DESCONHECIDO_%' OR category='desconhecido';");
+    return res.json({ success: true });
+  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+router.delete("/pending/:id", async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    const q = await pool.query("DELETE FROM vision_learning_queue WHERE id=$1 RETURNING snapshot_path, profile_id;", [id]);
+    const r = q.rows[0];
+    if (r?.snapshot_path && fs.existsSync(r.snapshot_path)) try { fs.unlinkSync(r.snapshot_path); } catch {}
+    if (r?.profile_id) await pool.query("DELETE FROM entity_profiles WHERE id=$1 AND (name LIKE 'DESCONHECIDO_%' OR category='desconhecido');", [r.profile_id]);
+    return res.json({ success: true });
+  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+router.delete("/profiles/:id", async (req: Request, res: Response) => {
+  try { await pool.query("DELETE FROM entity_profiles WHERE id=$1;", [Number(req.params.id)]); return res.json({ success: true }); }
+  catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+router.delete("/events/clear", async (_req: Request, res: Response) => {
+  try { await pool.query("DELETE FROM access_events;"); return res.json({ success: true }); }
+  catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
+
+router.get('/known-signatures', async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query(`
+      SELECT id, name, category, visual_traits
+      FROM entity_profiles
+      WHERE is_permanent = true
+        AND visual_traits ? 'descriptor'
+      ORDER BY id DESC LIMIT 50;
+    `);
+    const profiles = r.rows
+      .map((row: any) => ({
+        id: row.id,
+        name: row.name,
+        category: row.category,
+        descriptor: Array.isArray(row.visual_traits?.descriptor) ? row.visual_traits.descriptor : []
+      }))
+      .filter((x: any) => x.descriptor.length > 0);
+    return res.json({ success: true, profiles });
+  } catch {
+    return res.json({ success: true, profiles: [] });
   }
 });
 

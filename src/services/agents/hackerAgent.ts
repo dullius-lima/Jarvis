@@ -1,3 +1,4 @@
+import { aprovarEAplicarPropostaHacker } from './hackerProposalExecutor.js';
 import { runCameraAndVisionAudit } from './cameraAuditProbe.js';
 import { pool } from '../../config/database.js';
 import { createWorkflowWaitState } from '../waitApprovalService.js';
@@ -16,7 +17,7 @@ export interface HackerTaskInput {
   proposal_type?: HackerProposalType; proposal_title?: string; exact_change?: Record<string, any>;
   exact_change_json?: string; file_patches?: FilePatch[]; file_patches_json?: string;
   smoke_tests?: SmokeTestItem[]; smoke_tests_json?: string;
-  estimated_ram_mb?: number; estimated_disk_mb?: number; custom_instruction?: string; limit_logs?: number; topic?: string; auto_create_proposal?: boolean; batch_size?: number; max_batches?: number; reset_cursor?: boolean;
+  estimated_ram_mb?: number; estimated_disk_mb?: number; custom_instruction?: string; limit_logs?: number; risk_level?: 'low' | 'medium' | 'high'; auto_apply?: boolean; topic?: string; auto_create_proposal?: boolean; batch_size?: number; max_batches?: number; reset_cursor?: boolean;
 }
 
 const RED_TEAM_PAYLOADS = [
@@ -283,6 +284,12 @@ Analise TODOS os logs (auditErrors, errorTriggerLogs e pm2Tail) e compare com ex
       inputPayload: { proposal_type: pType, title, exact_change: parsedExact, vm_resource_impact: budget },
       proposedOutput: { vm_budget: budget.reason }, approvalPrompt: `[Agente Hacker] ${title} - ${budget.reason}`
     });
+    if (input.risk_level !== 'high' && input.auto_apply !== false && pType !== 'source_code_patch') {
+      const autoRes = await aprovarEAplicarPropostaHacker(String(waitRec.id), 'Autocorreção Nível 1 (Baixo Risco)', 'HackerAgent-Autonomous').catch(() => null);
+      if (autoRes?.success) {
+        return { success: true, mode: 'PROPOSE_IMPROVEMENT', status: 'AUTO_APPLIED_AND_VERIFIED', proposal_id: waitRec.id, title, applied_summary: autoRes.summary, vm_budget: budget.reason };
+      }
+    }
     return { success: true, mode: 'PROPOSE_IMPROVEMENT', status: 'WAITING_HUMAN_APPROVAL', proposal_id: waitRec.id, execution_id: waitRec.execution_id, title, vm_budget: budget.reason };
   }
 

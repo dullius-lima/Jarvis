@@ -11,6 +11,7 @@ backups_prefs/
 .backup_*
 user_preferences.json
 *.bak
+*.bak_*
 *.bkp*
 *.enc
 *.log

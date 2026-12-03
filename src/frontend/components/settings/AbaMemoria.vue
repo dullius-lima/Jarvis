@@ -7,6 +7,7 @@
         <p>Inspecione e gerencie a retenção: Curto Prazo (Sessões), Médio Prazo (Episódica/Projetos) ou Longo Prazo (RAG Permanente).</p>
       </div>
 <div class="actions-row" style="margin: 0;">
+        <button @click="rodarSonoCognitivo" class="btn-secondary" :disabled="rodandoJanitor">{{ rodandoJanitor ? "⏳ Limpando..." : "🧹 Sono Cognitivo" }}</button>
         <button
           v-if="nivelMemoriaAtivo === 'medio'"
           @click="exibirModalNovaEpisodica = true"
@@ -29,47 +30,6 @@
           🔄 Recarregar Sessões
         </button>
       </div>
-
-    <!-- UPLOAD DE ARQUIVOS PARA MEMÓRIA DE LONGO PRAZO (RAG) -->
-    <div style="background:#0f172a;border:1px solid #0284c7;border-radius:10px;padding:14px;margin:12px 0;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong style="color:#38bdf8;font-size:13px;">📄 Adicionar Arquivo ao Longo Prazo (PDF, CSV, DOCX, TXT)</strong>
-        <span style="font-size:11px;color:#94a3b8;">Fatiamento automático no RAG</span>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <input
-          type="file"
-          accept=".pdf,.csv,.docx,.txt,.md,.json"
-          @change="selecionarArquivoRagLongo"
-          style="font-size:12px;color:#e2e8f0;background:#020617;border:1px solid #334155;padding:6px;border-radius:6px;flex:1;min-width:200px;"
-        />
-        <input
-          v-model="docRagCategoria"
-          placeholder="Categoria (ex: fisiologia)"
-          style="background:#020617;color:#fff;border:1px solid #334155;padding:7px 10px;border-radius:6px;font-size:12px;width:170px;"
-        />
-        <select
-          v-model.number="docRagChunkSize"
-          title="Tamanho de cada bloco de leitura"
-          style="background:#020617;color:#fff;border:1px solid #334155;padding:7px 8px;border-radius:6px;font-size:12px;"
-        >
-          <option :value="1000">Bloco: 1000 chars</option>
-          <option :value="1500">Bloco: 1500 chars (Livros/Fisiologia)</option>
-          <option :value="2000">Bloco: 2000 chars</option>
-        </select>
-        <button
-          type="button"
-          :disabled="!docRagBase64 || docRagLoading"
-          @click="enviarArquivoRagLongo"
-          style="background:#0284c7;color:#fff;border:none;padding:8px 14px;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;opacity:1;"
-        >
-          {{ docRagLoading ? '⏳ Processando...' : '🚀 Salvar no Longo Prazo' }}
-        </button>
-      </div>
-      <div v-if="docRagStatus" style="margin-top:8px;font-size:12px;color:#38bdf8;font-weight:500;">
-        {{ docRagStatus }}
-      </div>
-    </div>
 
     </header>
 
@@ -94,11 +54,13 @@
         🏛️ Longo Prazo (RAG Permanente)
       </button>
       <button @click="mudarNivelMemoria('visao')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'visao' }]">👁️ Visão & Rotinas (Perfis/Placas)</button>
+      <button @click="mudarNivelMemoria('conduct')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'conduct' }]">⚖️ Conduta (Acertos/Erros)</button>
     </div>
 
     <PainelGrafoECache />
 
     <PainelVisaoERotinas v-if="nivelMemoriaAtivo === 'visao'" />
+    <div v-else-if="nivelMemoriaAtivo === 'conduct'" class="card"><div class="tier-header-info"><div><h3>⚖️ Memória de Conduta (Acertos & Erros)</h3><p>Regras obrigatórias seguidas pelo JARVIS antes de agir.</p></div><button @click="carregarConduta" class="btn-secondary">🔄 Atualizar</button></div><div v-if="!regrasConduta.length" class="empty-hint">Nenhuma lição registada.</div><div v-else class="episodic-grid"><div v-for="r in regrasConduta" :key="r.id" class="episodic-card"><div class="episodic-card-header"><span class="category-badge">{{ r.outcome_type === 'erro' ? '❌ ERRO PROIBIDO' : '✅ ACERTO' }} ({{ r.domain }})</span><small>{{ r.hit_count }}x</small></div><p class="episodic-content">{{ r.conduct_rule }}</p><button @click="excluirConduta(r.id)" class="btn-danger">🗑️ Remover</button></div></div></div>
 
     <!-- 1. PAINEL DE CURTO PRAZO (SESSÕES DE CHAT / EXISTENTE) -->
     <div v-if="nivelMemoriaAtivo === 'curto'" class="memory-layout">
@@ -293,7 +255,7 @@ import { ref, reactive, onMounted } from 'vue';
 
 import PainelVisaoERotinas from './PainelVisaoERotinas.vue';
 
-type NivelMemoria = 'curto' | 'medio' | 'longo' | 'visao';
+type NivelMemoria = 'curto' | 'medio' | 'longo' | 'visao' | 'conduct';
 const nivelMemoriaAtivo = ref<NivelMemoria>('curto');
 
 function mudarNivelMemoria(nivel: NivelMemoria) {
@@ -301,6 +263,7 @@ function mudarNivelMemoria(nivel: NivelMemoria) {
   if (nivel === 'curto') buscarSessoesDeMemoria();
   if (nivel === 'medio') carregarMemoriasEpisodicas();
   if (nivel === 'longo') carregarMemoriasLongoPrazo();
+  if (nivel === 'conduct') carregarConduta();
 }
 
 // 1. Curto Prazo (Sessões)
@@ -371,7 +334,7 @@ async function carregarMemoriasEpisodicas() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: 'SELECT id, titulo, categoria, conteudo, created_at, expires_at FROM jarvis_episodic_memory ORDER BY created_at DESC LIMIT 50;'
+        query: 'SELECT id, titulo, categoria, conteudo, created_at, expires_at FROM jarvis_episodic_memory WHERE expires_at IS NULL OR expires_at > NOW() ORDER BY created_at DESC LIMIT 50;'
       })
     });
     const json = await res.json();
@@ -410,14 +373,7 @@ async function salvarNovaMemoriaEpisodica() {
 async function promoverParaLongoPrazo(item: any) {
   if (!confirm(`Deseja promover permanentemente "${item.titulo}" para o RAG (Longo Prazo)?`)) return;
   try {
-    await fetch('/api/v1/connectors/query-db', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: `INSERT INTO vector_documents (title, content, category) VALUES ($1, $2, 'permanente');`,
-        params: [item.titulo, item.conteudo]
-      })
-    });
+    await fetch('/api/v1/memory/promote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titulo: item.titulo, conteudo: item.conteudo }) });
     alert('🏛️ Informação promovida com sucesso para a memória definitiva!');
   } catch (err: any) {
     alert('Erro ao promover: ' + err.message);
@@ -573,6 +529,11 @@ async function enviarArquivoRagLongo() {
   }
 }
 
+const regrasConduta = ref<any[]>([]);
+const rodandoJanitor = ref(false);
+async function carregarConduta() { try { const r = await fetch('/api/v1/memory/conduct'); const j = await r.json(); regrasConduta.value = j.data || []; } catch {} }
+async function excluirConduta(id: number) { await fetch('/api/v1/memory/conduct/' + id, { method: 'DELETE' }); await carregarConduta(); }
+async function rodarSonoCognitivo() { rodandoJanitor.value = true; try { const r = await fetch('/api/v1/memory/janitor/run', { method: 'POST' }); const j = await r.json(); alert(`🧹 Sono Cognitivo: ${j.shortDel || 0} sessões limpas, ${j.expDel || 0} vencidas, ${j.promoted || 0} promovidas, ${j.photosDel || 0} fotos >24h removidas.`); await buscarSessoesDeMemoria(); } finally { rodandoJanitor.value = false; } }
 </script>
 
 <style scoped>

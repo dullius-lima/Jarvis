@@ -119,13 +119,8 @@ export async function queryRelevantSubgraph(userPrompt: string, limit = 15): Pro
     )
     .catch(() => ({ rows: [] as any[] }));
 
-  if (edgesRes.rows.length === 0) return '';
-
-  return edgesRes.rows
-    .map((r: any) => {
-      const sExtra = r.source_props && Object.keys(r.source_props).length ? ` ${JSON.stringify(r.source_props)}` : '';
-      const tExtra = r.target_props && Object.keys(r.target_props).length ? ` ${JSON.stringify(r.target_props)}` : '';
-      return `- (${r.source_type}) ${r.source_label}${sExtra} --[${r.relation}]--> (${r.target_type}) ${r.target_label}${tExtra}`;
-    })
-    .join('\n');
+  const nodesRes=await pool.query("SELECT label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR label ILIKE ANY($1) OR properties::text ILIKE ANY($1) ORDER BY mention_count DESC,updated_at DESC LIMIT $2;",[patterns,limit]).catch(()=>({rows:[] as any[]}));
+  const rels=edgesRes.rows.map((r:any)=>"- ("+r.source_type+") "+r.source_label+" --["+r.relation+"]--> ("+r.target_type+") "+r.target_label);
+  const nos=nodesRes.rows.map((n:any)=>"- ("+n.entity_type+") "+n.label+" "+JSON.stringify(n.properties||{}));
+  return Array.from(new Set([...rels,...nos])).join("\n");
 }

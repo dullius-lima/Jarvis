@@ -101,6 +101,18 @@ async function resolveVisionApiKey(): Promise<string> {
     }
   } catch {}
   try {
+    const sysRes = await pool.query(
+      `SELECT value FROM system_configs WHERE key IN ('brain_llm_config', 'brain_config', 'brain_llm') ORDER BY updated_at DESC LIMIT 1;`
+    );
+    if (sysRes.rows[0]?.value) {
+      const parsed = typeof sysRes.rows[0].value === 'string'
+        ? JSON.parse(sysRes.rows[0].value)
+        : sysRes.rows[0].value;
+      const k = parsed?.saved_keys?.groq || parsed?.api_key || parsed?.apiKey || parsed?.groqApiKey;
+      if (k && String(k).trim()) return String(k).trim();
+    }
+  } catch {}
+  try {
     const cfgRes = await pool.query(`SELECT api_key FROM jarvis_config WHERE api_key IS NOT NULL AND api_key <> '' LIMIT 1;`);
     if (cfgRes.rows[0]?.api_key) return String(cfgRes.rows[0].api_key).trim();
   } catch {}
@@ -111,25 +123,45 @@ async function resolveVisionApiKey(): Promise<string> {
   return '';
 }
 
+function blendDescriptors(oldDesc: any, newDesc: any): number[] {
+  if (!Array.isArray(newDesc) || newDesc.length === 0) {
+    return Array.isArray(oldDesc) ? oldDesc : [];
+  }
+  if (!Array.isArray(oldDesc) || oldDesc.length !== newDesc.length) {
+    return newDesc;
+  }
+  const blended = oldDesc.map((v: number, i: number) => Number(v) * 0.7 + Number(newDesc[i]) * 0.3);
+  const norm = Math.sqrt(blended.reduce((acc, x) => acc + x * x, 0)) || 1;
+  return blended.map((x) => Number((x / norm).toFixed(5)));
+}
+
 async function callVisionModelForDossier(
-  dataUrl: string | null,
-  hints: { plate?: string | null; vehicle_type?: string | null; vehicle_color?: string | null; vehicle_model?: string | null; camera_id: string }
+  fullDataUrl: string | null,
+  cropDataUrl: string | null,
+  hints: {
+    plate?: string | null;
+    vehicle_type?: string | null;
+    vehicle_color?: string | null;
+    vehicle_model?: string | null;
+    person_detected?: boolean;
+    camera_id: string;
+  }
 ): Promise<MultimodalDossier> {
   const fallbackDossier: MultimodalDossier = {
     person: {
-      detected: false,
-      estimated_profile: 'visitante',
-      gender_age_estimate: 'Sem pessoa nítida',
+      detected: Boolean(hints.person_detected),
+      estimated_profile: hints.person_detected ? 'visitante' : 'desconhecido',
+      gender_age_estimate: hints.person_detected ? 'Pessoa detectada no perímetro' : 'Sem pessoa nítida',
       physical_traits: '',
       clothing_description: 'Não detalhada',
       uniform_or_badge: '',
       accessories: [],
-      confidence: 0.4
+      confidence: 0.5
     },
     vehicle: {
       detected: Boolean(hints.plate || hints.vehicle_model || hints.vehicle_type),
       plate_read: normalizePlate(hints.plate),
-      vehicle_type: hints.vehicle_type || 'carro',
+      vehicle_type: hints.vehicle_type || 'nenhum',
       brand_model_estimate: hints.vehicle_model || 'Não identificado',
       color: hints.vehicle_color || 'Não identificada',
       distinctive_marks: ''
@@ -138,42 +170,58 @@ async function callVisionModelForDossier(
   };
 
   const groqKey = await resolveVisionApiKey();
-  if (!dataUrl || !groqKey) {
+  const primaryImg = fullDataUrl || cropDataUrl;
+  if (!primaryImg || !groqKey) {
     return fallbackDossier;
   }
 
-  const systemPrompt = `Você é o Perito Visual do JARVIS (segurança residencial).
-Observe a imagem da câmera e descreva com precisão cirúrgica TODAS as características visíveis (cores, roupas, traços físicos, acessórios, tipo/marca/cor de veículo e placa).
-NUNCA responda "Não identificado" se houver pessoa ou veículo visível na foto: descreva o que você realmente enxerga (ex: "Homem de pele parda, cabelo curto preto, camiseta vermelha, bermuda jeans azul e chinelo" ou "Hatch prata estacionado na garagem").
+  const systemPrompt = `Você é o Perito Visual Sênior do JARVIS (segurança residencial).
+Você receberá a imagem da câmera (e, quando disponível, uma segunda imagem com RECORTE AMPLIADO do alvo detectado).
+Use o RECORTE AMPLIADO para examinar detalhes finos (rosto, cabelo, cor/tipo de roupa, capacete, modelo/cor da moto ou carro, placa) e a CENA COMPLETA para entender a ação (ex.: pessoa saindo pela porta do carro, pessoa chegando de moto no portão, entregador na calçada).
 
-Classificação de perfil:
-- "entregador": capacete, bag térmica, colete refletivo, pacote/caixa nas mãos, moto com baú ou furgão comercial.
-- "funcionario": escada, ferramentas, uniforme técnico/limpeza/jardinagem/obra.
-- "visitante": roupa casual comum sem carga nem uniforme técnico.
-- "desconhecido": apenas veículo sem pessoa visível ou imagem muito distante.
+REGRAS ESTRITAS:
+1. Se o detector local sinalizou pessoa ou se houver qualquer pessoa visível (mesmo saindo do carro, de costas ou atrás das grades), marque "person.detected": true e descreva tudo o que vê!
+2. NUNCA responda "Não identificado" se houver pessoa ou veículo visível.
+3. Classifique "estimated_profile" como:
+   - "entregador": capacete com bag/mochila térmica, colete refletivo, caixa/pacote nas mãos, moto com baú ou furgão comercial.
+   - "funcionario": escada, ferramentas, uniforme técnico/limpeza/jardinagem/obra.
+   - "visitante": roupa casual comum, moradores/familiares chegando de carro/moto ou a pé.
+   - "desconhecido": apenas veículo sem nenhuma pessoa visível.
 
 Responda APENAS em JSON válido (sem markdown):
 {
   "person": {
     "detected": true,
     "estimated_profile": "entregador" | "funcionario" | "visitante" | "desconhecido",
-    "gender_age_estimate": "ex: Homem adulto (~35 anos) ou Sem pessoa visível",
-    "physical_traits": "ex: Pele clara, cabelo curto escuro, barba curta, porte médio",
-    "clothing_description": "ex: Camiseta preta estampada, calça jeans escura, tênis branco",
-    "uniform_or_badge": "ex: Nenhum ou Uniforme azul",
-    "accessories": ["boné", "mochila"],
-    "confidence": 0.90
+    "gender_age_estimate": "ex: Mulher adulta (~30 anos) ou Homem de capacete",
+    "physical_traits": "ex: Cabelo castanho preso, pele clara, porte médio",
+    "clothing_description": "ex: Blusa branca, calça jeans azul, tênis",
+    "uniform_or_badge": "ex: Nenhum ou Capacete preto fechado",
+    "accessories": ["bolsa", "capacete"],
+    "confidence": 0.92
   },
   "vehicle": {
     "detected": true,
     "plate_read": "ABC1D23 ou null",
     "vehicle_type": "carro" | "moto" | "van" | "caminhonete" | "nenhum",
-    "brand_model_estimate": "ex: Volkswagen Gol / Honda CG 160",
-    "color": "ex: Prata",
-    "distinctive_marks": "ex: Película escura, sem baú"
+    "brand_model_estimate": "ex: Honda CG 160 / Hatch cinza escuro",
+    "color": "ex: Cinza escuro",
+    "distinctive_marks": "ex: Saindo da garagem / Parada em frente ao portão"
   },
-  "summary_pt": "Descrição detalhada em 2 frases com cores, roupas e ação."
+  "summary_pt": "Descrição objetiva em 2 frases detalhando quem é, o que veste, qual veículo e qual ação estava fazendo."
 }`;
+
+  const userContent: any[] = [
+    {
+      type: 'text',
+      text: `Câmara: ${hints.camera_id}. Alerta local: pessoa_detectada=${Boolean(hints.person_detected)}, tipo_veiculo=${hints.vehicle_type || 'nenhum'}, placa=${hints.plate || 'não lida'}. Analise a cena completa e o recorte ampliado.`
+    },
+    { type: 'image_url', image_url: { url: primaryImg } }
+  ];
+
+  if (cropDataUrl && fullDataUrl && cropDataUrl !== fullDataUrl) {
+    userContent.push({ type: 'image_url', image_url: { url: cropDataUrl } });
+  }
 
   try {
     const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -183,21 +231,12 @@ Responda APENAS em JSON válido (sem markdown):
         Authorization: `Bearer ${groqKey}`
       },
       body: JSON.stringify({
-        model: process.env.VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct',
-        temperature: 0.15,
-        max_tokens: 750,
+        model: process.env.VISION_MODEL || 'disabled-vision',
+        temperature: 0.12,
+        max_tokens: 800,
         messages: [
           { role: 'system', content: systemPrompt },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `Câmara: ${hints.camera_id}. Deteção local: tipo_veiculo=${hints.vehicle_type || 'nenhum'}, placa=${hints.plate || 'não lida'}. Descreva em detalhes quem ou o que aparece dentro da área monitorada.`
-              },
-              { type: 'image_url', image_url: { url: dataUrl } }
-            ]
-          }
+          { role: 'user', content: userContent }
         ]
       }),
       signal: AbortSignal.timeout(18000)
@@ -210,20 +249,21 @@ Responda APENAS em JSON válido (sem markdown):
 
     const parsed = JSON.parse(match[0]);
     const finalPlate = normalizePlate(parsed?.vehicle?.plate_read) || normalizePlate(hints.plate);
+    const personDetected = Boolean(parsed?.person?.detected || hints.person_detected);
 
     return {
       person: {
-        detected: Boolean(parsed?.person?.detected),
-        estimated_profile: parsed?.person?.estimated_profile || (parsed?.person?.detected ? 'visitante' : 'desconhecido'),
-        gender_age_estimate: String(parsed?.person?.gender_age_estimate || 'Sem pessoa visível'),
+        detected: personDetected,
+        estimated_profile: parsed?.person?.estimated_profile || (personDetected ? 'visitante' : 'desconhecido'),
+        gender_age_estimate: String(parsed?.person?.gender_age_estimate || (personDetected ? 'Pessoa no perímetro' : 'Sem pessoa visível')),
         physical_traits: String(parsed?.person?.physical_traits || ''),
         clothing_description: String(parsed?.person?.clothing_description || 'Não detalhada'),
         uniform_or_badge: String(parsed?.person?.uniform_or_badge || ''),
         accessories: Array.isArray(parsed?.person?.accessories) ? parsed.person.accessories : [],
-        confidence: Number(parsed?.person?.confidence || 0.8)
+        confidence: Number(parsed?.person?.confidence || 0.85)
       },
       vehicle: {
-        detected: Boolean(parsed?.vehicle?.detected || finalPlate),
+        detected: Boolean(parsed?.vehicle?.detected || finalPlate || hints.vehicle_type),
         plate_read: finalPlate,
         vehicle_type: String(parsed?.vehicle?.vehicle_type || hints.vehicle_type || 'nenhum'),
         brand_model_estimate: String(parsed?.vehicle?.brand_model_estimate || hints.vehicle_model || 'Não identificado'),
@@ -258,33 +298,70 @@ async function notifyOwnerWhatsApp(messageText: string, imageBase64?: string) {
 }
 
 export async function processPerimeterFrame(
-  input: VisionDetectionInput & { image_base64?: string; notify_whatsapp?: boolean }
+  input: VisionDetectionInput & {
+    image_base64?: string;
+    crop_base64?: string;
+    person_detected?: boolean;
+    notify_whatsapp?: boolean;
+    visual_descriptor?: number[];
+    matched_profile_id?: number | null;
+    matched_profile_name?: string | null;
+    matched_profile_category?: ProfileCategory | null;
+  }
 ) {
   await ensureVisionLearningQueue();
+
+  // Caminho A (0 Tokens): Perfil familiar/residente já reconhecido localmente pelo PerimeterGuard
+  if (input.matched_profile_id && input.matched_profile_name) {
+    const cat: ProfileCategory = input.matched_profile_category || 'familiar';
+    await pool.query(
+      `INSERT INTO access_events (camera_id, profile_id, detected_category, confidence, notes)
+       VALUES ($1, $2, $3, $4, $5);`,
+      [
+        input.camera_id,
+        input.matched_profile_id,
+        cat,
+        Number(input.confidence || 0.9),
+        `Reconhecido automaticamente (0 tokens): ${input.matched_profile_name}`
+      ]
+    ).catch(() => {});
+
+    // Refina suavemente o vetor visual do perfil reconhecido
+    if (Array.isArray(input.visual_descriptor) && input.visual_descriptor.length > 0) {
+      const pRow = await pool.query(`SELECT visual_traits FROM entity_profiles WHERE id = $1 LIMIT 1;`, [input.matched_profile_id]).catch(() => ({ rows: [] as any[] }));
+      const traits = pRow.rows[0]?.visual_traits || {};
+      traits.descriptor = blendDescriptors(traits.descriptor, input.visual_descriptor);
+      await pool.query(`UPDATE entity_profiles SET visual_traits = $1, updated_at = NOW() WHERE id = $2;`, [JSON.stringify(traits), input.matched_profile_id]).catch(() => {});
+    }
+
+    return {
+      success: true,
+      decision: 'SILENT_LOG_ONLY',
+      llm_triggered: false,
+      tokens_used: 0,
+      matched_profile: input.matched_profile_name
+    };
+  }
 
   const triage = await ingestVisionDetection(input);
   if (triage.decision === 'SILENT_LOG_ONLY') {
     return triage;
   }
 
-  // Disparo instantâneo (0 tokens): se desconhecido e casa vazia, acende luz da varanda e toca som na Alexa da cozinha agora
-  triggerEmptyHouseDeterrence({
-    cameraId: input.camera_id,
-    vehicleType: input.vehicle_type || null,
-    plate: input.plate || null
-  }).catch(() => {});
-
-  const dataUrl = loadImageAsDataUrl(
+  const fullDataUrl = loadImageAsDataUrl(
     input.image_base64,
     input.person_crop_path || input.vehicle_crop_path || input.snapshot_path
   );
-  const savedSnapPath = saveSnapshotFromDataUrl(dataUrl) || input.snapshot_path || '';
+  const cropDataUrl = loadImageAsDataUrl(input.crop_base64);
 
-  const dossier = await callVisionModelForDossier(dataUrl, {
+  const savedSnapPath = saveSnapshotFromDataUrl(cropDataUrl || fullDataUrl) || input.snapshot_path || '';
+
+  const dossier = await callVisionModelForDossier(fullDataUrl, cropDataUrl, {
     plate: input.plate,
     vehicle_type: input.vehicle_type,
     vehicle_color: input.vehicle_color,
     vehicle_model: input.vehicle_model,
+    person_detected: input.person_detected,
     camera_id: input.camera_id
   });
 
@@ -320,14 +397,13 @@ export async function processPerimeterFrame(
       : '') +
     `• *Análise:* ${dossier.summary_pt}`;
 
-  // Deduplicação: se já existe item pendente na mesma câmara nos últimos 5 minutos, atualiza em vez de duplicar
   const dupRes = await pool.query(
     `SELECT * FROM vision_learning_queue
      WHERE status = 'pending_confirmation'
        AND camera_id = $1
        AND inferred_category = $2
        AND COALESCE(plate_read, '') = COALESCE($3, '')
-       AND created_at >= NOW() - INTERVAL '5 minutes'
+       AND created_at >= NOW() - INTERVAL '2 minutes'
      ORDER BY id DESC LIMIT 1;`,
     [input.camera_id, category, resolvedPlate || '']
   );
@@ -369,7 +445,8 @@ export async function processPerimeterFrame(
       physical_traits: dossier.person.physical_traits,
       clothing: dossier.person.clothing_description,
       uniform: dossier.person.uniform_or_badge,
-      accessories: dossier.person.accessories
+      accessories: dossier.person.accessories,
+      descriptor: Array.isArray(input.visual_descriptor) ? input.visual_descriptor : []
     },
     face_embedding: input.face_embedding,
     snapshot_path: savedSnapPath,
@@ -400,7 +477,7 @@ export async function processPerimeterFrame(
   );
 
   if (input.notify_whatsapp !== false) {
-    await notifyOwnerWhatsApp(alertText, input.image_base64);
+    await notifyOwnerWhatsApp(alertText, cropDataUrl || input.image_base64);
   }
 
   return {
@@ -438,12 +515,34 @@ export async function confirmQueuedVisionEntity(input: {
   const item = qRes.rows[0];
   const dossier: MultimodalDossier = item.dossier || ({} as any);
 
+  // Recupera o descriptor visual capturado originalmente no profile temporário (se existir)
+  let capturedDescriptor: number[] = [];
+  if (item.profile_id) {
+    const oldProf = await pool.query(`SELECT visual_traits FROM entity_profiles WHERE id = $1 LIMIT 1;`, [item.profile_id]).catch(() => ({ rows: [] as any[] }));
+    if (Array.isArray(oldProf.rows[0]?.visual_traits?.descriptor)) {
+      capturedDescriptor = oldProf.rows[0].visual_traits.descriptor;
+    }
+  }
+
+  // Se já existir perfil permanente com esse mesmo nome, mescla os descritores visuais!
+  const existingNamed = await pool.query(
+    `SELECT id, visual_traits FROM entity_profiles WHERE LOWER(name) = LOWER($1) AND is_permanent = true LIMIT 1;`,
+    [input.name.trim()]
+  ).catch(() => ({ rows: [] as any[] }));
+
+  const finalDescriptor = existingNamed.rows[0]?.visual_traits?.descriptor
+    ? blendDescriptors(existingNamed.rows[0].visual_traits.descriptor, capturedDescriptor)
+    : capturedDescriptor;
+
   const updated = await upsertLearnedProfileAndVehicle({
     name: input.name,
     category: input.category,
     role_detail: input.role_detail || dossier?.person?.clothing_description || '',
     company_or_relation: input.company_or_relation || '',
-    visual_traits: dossier?.person || {},
+    visual_traits: {
+      ...(dossier?.person || {}),
+      descriptor: finalDescriptor
+    },
     snapshot_path: item.snapshot_path || '',
     is_permanent: input.is_permanent,
     plate: item.plate_read || undefined,

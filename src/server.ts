@@ -1,3 +1,4 @@
+import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
 import { streamTextSentencesToWs } from './services/voiceStreamService.js';
 import visionAccessRoutes from "./routes/visionAccessRoutes.js";
 import networkDiscoveryRoutes from './routes/networkDiscoveryRoutes.js';
@@ -251,6 +252,10 @@ app.get('/api/v1/memory/sessions/:sessionId', requireJwtAuth, getSessionDetails)
 app.put('/api/v1/memory/messages/:id', requireJwtAuth, updateMemoryMessage);
 app.delete('/api/v1/memory/messages/:id', requireJwtAuth, deleteMemoryMessage);
 app.delete('/api/v1/memory/sessions/:sessionId', requireJwtAuth, clearSessionMemory);
+app.post('/api/v1/memory/promote', requireJwtAuth, async (req: Request, res: Response) => { const { ingestDocumentToRag } = await import('./services/ragService.js'); await ingestDocumentToRag(`[${req.body?.titulo || 'Permanente'}] ${req.body?.conteudo || ''}`, { category: 'permanente', source: 'painel_memoria' }); return res.json({ success: true }); });
+app.delete('/api/v1/memory/conduct/:id', requireJwtAuth, async (req: Request, res: Response) => { await pool.query('DELETE FROM jarvis_conduct_lessons WHERE id = $1;', [Number(req.params.id)]); return res.json({ success: true }); });
+app.post('/api/v1/memory/janitor/run', requireJwtAuth, async (_req: Request, res: Response) => res.json(await runMemoryJanitor()));
+app.get('/api/v1/memory/conduct', requireJwtAuth, async (_req: Request, res: Response) => { const r = await pool.query('SELECT * FROM jarvis_conduct_lessons ORDER BY outcome_type, hit_count DESC LIMIT 50;').catch(() => ({ rows: [] as any[] })); return res.json({ success: true, data: r.rows }); });
 
 app.get('/api/v1/dynamic-db/collections', requireJwtAuth, async (_req: Request, res: Response) => {
   try {
@@ -499,6 +504,18 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
     const transcript = tr.text;
     console.log(`[VoiceTurn | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'off'})`);
 
+    const __ultFala = (globalThis as any).__ultimaFalaJarvis;
+    const __txtOuvido = String((typeof textoFinal !== 'undefined' && textoFinal) || (typeof transcript !== 'undefined' && transcript) || (typeof texto !== 'undefined' && texto) || (typeof text !== 'undefined' && text) || '').trim();
+    const __ignorarEcoJarvis = __ultFala && (Date.now() - __ultFala.at < 15000) && __txtOuvido.length > 8 && (
+      __ultFala.text.toLowerCase().includes(__txtOuvido.toLowerCase().slice(0, 28)) ||
+      __txtOuvido.toLowerCase().includes(__ultFala.text.toLowerCase().slice(0, 28))
+    );
+    if (__ignorarEcoJarvis) {
+      console.log('🔇 [VoiceTurn] Eco da própria fala do JARVIS descartado.');
+      return res.status(200).json({ success: true, ignored: true, reason: 'acoustic_echo' });
+    }
+
+
     if (!transcript) return res.json({ success: true, woke: false, transcript: '', reply: '' });
 
     const norm = transcript.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -507,12 +524,8 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       return res.json({ success: true, woke: false, transcript, reply: '' });
     }
 
-    if (bio && bio.lockEnabled && bio.hasRegisteredProfiles && !bio.identified) {
-      console.warn(`🛡️ [VoiceTurn] Voz desconhecida/TV bloqueada pela Biometria 44D (score: ${bio.confidence}).`);
-      return res.json({ success: true, woke: false, blockedByBiometrics: true, transcript, reply: '' });
-    }
-
-    const cleanPrompt = transcript
+    // Modo aberto: responde a todos, apenas identifica o locutor cadastrado);
+        const cleanPrompt = transcript
       .replace(/^(oi|olá|ola|ei|hey|ok|fala|e\s*a[ií])?[,\s.-]*(jarvis|j[aá]vis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|j\.a\.r\.v\.i\.s\.?)\s*[,\s.:!?-]*/i, '')
       .trim();
     if (!cleanPrompt) {
@@ -631,7 +644,7 @@ app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
   res.json({ success: ok });
 });
 
-app.post('/api/v1/webhook/ingress', webhookRateLimiter, validateWebhookIngress, handleWebhookIngress);
+app.post('/api/v1/webhook/ingress', webhookRateLimiter, requireDeviceOrJwtAuth, validateWebhookIngress, handleWebhookIngress);
 app.post('/api/v1/audio/transcribe', requireDeviceOrJwtAuth, handleLocalAudioTranscribe);
 app.all('/api/v1/webhook/agents/:slug', handleAgentProductionWebhook);
 app.all('/api/v1/webhook-test/agents/:slug', handleAgentTestWebhook);
@@ -737,6 +750,7 @@ server.listen(PORT, IS_SANDBOX_MODE ? '127.0.0.1' : '0.0.0.0', async () => {
       startScheduleTriggerEngine();
       startAgentWatchdog();
       startMemoryAndBackupScheduler();
+      startMemoryJanitorScheduler();
     }
   } catch (err: any) {
     console.error('❌ Falha na inicialização do banco/esquema:', err.message);

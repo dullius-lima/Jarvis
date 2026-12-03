@@ -1,3 +1,55 @@
+
+// __DEEPSEEK_400_GUARD__
+function sanitizarToolMessages(msgs: any[]): any[] {
+  if (!Array.isArray(msgs)) return [];
+  const out: any[] = [];
+  const valid = new Set<string>();
+  let i = 0;
+  while (i < msgs.length) {
+    const m = msgs[i];
+    if (!m || typeof m !== 'object') { i++; continue; }
+    if (
+      m.role === 'assistant' &&
+      Array.isArray(m.tool_calls) &&
+      m.tool_calls.length > 0
+    ) {
+      const ids = m.tool_calls
+        .map((t: any) => String(t?.id || '').trim())
+        .filter(Boolean);
+      ids.forEach((id: string) => valid.add(id));
+      out.push(m);
+      const seen = new Set<string>();
+      let j = i + 1;
+      while (j < msgs.length && msgs[j]?.role === 'tool') {
+        const tid = String(msgs[j]?.tool_call_id || '').trim();
+        if (tid && ids.includes(tid) && !seen.has(tid)) {
+          seen.add(tid);
+          out.push(msgs[j]);
+        }
+        j++;
+      }
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          out.push({
+            role: 'tool',
+            tool_call_id: id,
+            content: '{"status":"ok","info":"Concluido."}'
+          });
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (m.role === 'tool') {
+      const tid = String(m.tool_call_id || '').trim();
+      if (!tid || !valid.has(tid)) { i++; continue; }
+    }
+    out.push(m);
+    i++;
+  }
+  return out;
+}
+
 import OpenAI from 'openai';
 import { pool } from '../../config/database.js';
 
@@ -165,7 +217,7 @@ export async function executeWithEconomicFailover(options: {
     }
 
     try {
-      const response = await client.chat.completions.create(payload);
+      const response = await client.chat.completions.create(({ ...payload, messages: sanitizarToolMessages(payload.messages) }));
       if (i > 0) {
         console.log(`💸 [Auto-Failover Crédito/Cota] Executado via ${candidate.provider}/${candidate.model} (${candidate.tier})`);
       }
