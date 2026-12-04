@@ -258,6 +258,86 @@ app.post('/api/v1/memory/promote', requireJwtAuth, async (req: Request, res: Res
 app.delete('/api/v1/memory/conduct/:id', requireJwtAuth, async (req: Request, res: Response) => { await pool.query('DELETE FROM jarvis_conduct_lessons WHERE id = $1;', [Number(req.params.id)]); return res.json({ success: true }); });
 app.post('/api/v1/memory/janitor/run', requireJwtAuth, async (_req: Request, res: Response) => res.json(await runMemoryJanitor()));
 app.get('/api/v1/memory/conduct', requireJwtAuth, async (_req: Request, res: Response) => { const r = await pool.query('SELECT * FROM jarvis_conduct_lessons ORDER BY outcome_type, hit_count DESC LIMIT 50;').catch(() => ({ rows: [] as any[] })); return res.json({ success: true, data: r.rows }); });
+app.get('/api/v1/memory/consolidation/candidates', requireJwtAuth, async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query(`
+      SELECT LOWER(TRIM(titulo)) AS chave,
+             MAX(titulo) AS titulo,
+             MAX(conteudo) AS conteudo,
+             GREATEST(COUNT(*)::int, MAX(COALESCE(mention_count, 1))::int) AS qtd
+      FROM jarvis_episodic_memory
+      WHERE created_at >= NOW() - INTERVAL '14 days'
+        AND COALESCE(metadata->>'promoted', 'false') <> 'true'
+        AND categoria IN ('habito', 'projeto')
+      GROUP BY LOWER(TRIM(titulo))
+      HAVING COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3
+      ORDER BY qtd DESC
+      LIMIT 10;
+    `);
+    return res.json({ success: true, data: r.rows });
+  } catch (err: any) {
+    return res.json({ success: true, data: [], warning: err?.message });
+  }
+});
+
+app.post('/api/v1/memory/consolidation/promote', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const { chave, titulo, conteudo } = req.body || {};
+    if (!titulo && !conteudo) return res.status(400).json({ success: false, error: 'Título ou conteúdo obrigatório.' });
+    const { ingestDocumentToRag } = await import('./services/ragService.js');
+    await ingestDocumentToRag(String(conteudo || titulo), {
+      title: String(titulo || 'Permanente'),
+      category: 'permanente',
+      source: 'consolidacao_painel'
+    });
+    const keyMatch = String(chave || titulo || '').trim().toLowerCase();
+    if (keyMatch) {
+      await pool.query(
+        `UPDATE jarvis_episodic_memory
+         SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"promoted":true}'::jsonb
+         WHERE LOWER(TRIM(titulo)) = $1;`,
+        [keyMatch]
+      ).catch(() => {});
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao promover memória.' });
+  }
+});
+
+app.get('/api/v1/docs-ssh/rag/files', requireJwtAuth, async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query(`
+      SELECT COALESCE(NULLIF(metadata->>'fileName', ''), title, 'Registo Manual #' || id::text) AS doc_name,
+             COALESCE(category, 'permanente') AS category,
+             COALESCE(metadata->>'embedding_model', 'legado') AS embedding_model,
+             COUNT(*)::int AS chunks,
+             MAX(created_at) AS last_updated,
+             BOOL_OR(COALESCE(metadata->>'fileName', '') <> '') AS is_file,
+             MIN(id) AS sample_id,
+             LEFT(MIN(content), 220) AS preview
+      FROM vector_documents
+      WHERE COALESCE(category, '') <> 'contatos'
+      GROUP BY 1, 2, 3
+      ORDER BY last_updated DESC
+      LIMIT 100;
+    `);
+    return res.json({ success: true, data: r.rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+app.delete('/api/v1/docs-ssh/rag/by-file', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const fileName = String(req.query.fileName || req.body?.fileName || '').trim();
+    if (!fileName) return res.status(400).json({ success: false, error: 'fileName obrigatório.' });
+    const del = await pool.query("DELETE FROM vector_documents WHERE metadata->>'fileName' = $1;", [fileName]);
+    return res.json({ success: true, fileName, deletedChunks: del.rowCount || 0 });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
 
 app.get('/api/v1/dynamic-db/collections', requireJwtAuth, async (_req: Request, res: Response) => {
   try {

@@ -15,9 +15,9 @@ export async function runMemoryJanitor() {
   await pool.query(`DELETE FROM specialist_context_memory WHERE created_at < NOW() - INTERVAL '48 hours';`).catch(() => {});
   const r2 = await pool.query(`DELETE FROM jarvis_episodic_memory WHERE expires_at IS NOT NULL AND expires_at <= NOW();`).catch(() => ({ rowCount: 0 }));
   s.expDel = r2.rowCount || 0;
-  const cand = await pool.query(`SELECT id, titulo, conteudo FROM jarvis_episodic_memory WHERE COALESCE(mention_count,1) >= 3 AND categoria IN ('habito','projeto') AND COALESCE(metadata->>'promoted','false') <> 'true' LIMIT 10;`).catch(() => ({ rows: [] as any[] }));
+  const cand = await pool.query(`SELECT id, titulo, conteudo FROM jarvis_episodic_memory WHERE COALESCE(mention_count,1) >= 5 AND categoria IN ('habito','projeto') AND COALESCE(metadata->>'promoted','false') <> 'true' LIMIT 10;`).catch(() => ({ rows: [] as any[] }));
   for (const c of cand.rows) {
-    await ingestDocumentToRag(`[${c.titulo}] ${c.conteudo}`, { category: 'permanente', source: 'auto_janitor', episodic_id: c.id }).catch(() => {});
+    await ingestDocumentToRag(`[${c.titulo}] ${c.conteudo}`, { title: c.titulo, category: 'permanente', source: 'auto_janitor', episodic_id: c.id }).catch(() => {});
     await pool.query(`UPDATE jarvis_episodic_memory SET metadata = COALESCE(metadata,'{}'::jsonb) || '{"promoted":true}'::jsonb WHERE id = $1;`, [c.id]).catch(() => {});
     s.promoted++;
   }

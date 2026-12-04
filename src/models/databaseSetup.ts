@@ -338,20 +338,32 @@ export async function initializeDatabaseSchema() {
     await client.query(`
       ALTER TABLE vector_documents ADD COLUMN IF NOT EXISTS title VARCHAR(255);
       ALTER TABLE vector_documents ADD COLUMN IF NOT EXISTS category VARCHAR(100) DEFAULT 'permanente';
+    CREATE TABLE IF NOT EXISTS jarvis_conduct_lessons (
+      id SERIAL PRIMARY KEY,
+      outcome_type VARCHAR(20) NOT NULL DEFAULT 'erro',
+      domain VARCHAR(80) DEFAULT 'geral',
+      trigger_context TEXT DEFAULT '',
+      conduct_rule TEXT NOT NULL,
+      hit_count INTEGER DEFAULT 1,
+      is_active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_conduct_active ON jarvis_conduct_lessons(is_active, outcome_type);
     `);
 
-    // Espelhamento automático: transfere contatos existentes para vector_documents para exibição na Aba de Memória
-    await client.query(`
-      INSERT INTO vector_documents (title, category, content)
-      SELECT 
-        'Contato: ' || INITCAP(nome) AS title,
-        'contatos' AS category,
-        'Nome: ' || INITCAP(nome) || ' | Telefone: ' || telefone || ' | Apelidos: ' || COALESCE(array_to_string(apelidos, ', '), '') AS content
-      FROM contatos_agenda
-      WHERE NOT EXISTS (
-        SELECT 1 FROM vector_documents WHERE content LIKE '%' || contatos_agenda.telefone || '%'
-      );
-    `);
+    // Índice vetorial HNSW para busca semântica rápida (O(log N))
+    if (hasVectorExtension) {
+      try {
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS idx_vector_docs_hnsw
+          ON vector_documents USING hnsw (embedding vector_cosine_ops);
+        `);
+      } catch {}
+    }
+
+    // Espelhamento legado de contatos em vector_documents desativado (evita linhas sem embedding; contatos já vêm de contatos_agenda)
+
 
     // 9. Versionamento de Prompts, Coleções Dinâmicas e Estado Wait
     await client.query(`
