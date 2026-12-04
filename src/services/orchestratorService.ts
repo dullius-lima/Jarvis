@@ -1118,7 +1118,17 @@ export async function processarExecucaoWorkflowComCache(
     } catch {}
   }
 
-  const resultado: any = await _execucaoOriginalWorkflow(identityToken, userPrompt, sessionId, sensoryInput);
+  const resultado: any = await Promise.race([
+    _execucaoOriginalWorkflow(identityToken, userPrompt, sessionId, sensoryInput),
+    new Promise((resolve) => setTimeout(() => resolve({
+      success: false, triggeredSuccess: false,
+      agent: 'JARVIS (Timeout 50s)', agentId: 'jarvis_core', nodeType: 'core',
+      executedTools: [], memoryStored: false, identity: identityToken, sessionId,
+      response: 'O processamento excedeu 50 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
+      executionTimeMs: Date.now() - t0,
+      data: { response: 'O processamento excedeu 50 segundos na VM. Tente novamente.' }
+    }), 50000))
+  ]);
 
   try {
     const tools: string[] = Array.isArray(resultado?.executedTools) ? resultado.executedTools : [];

@@ -349,7 +349,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     apiKey: apiKey || 'ollama',
     baseURL: resolvedBaseURL,
     defaultHeaders,
-    timeout: 90000
+    timeout: provider === 'ollama' ? 35000 : 45000
   });
 
   let modeloAlvo = creds.model;

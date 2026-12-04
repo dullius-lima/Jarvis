@@ -6,6 +6,8 @@ import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
 let isSandboxBusy = false;
+let lastSandboxRun: { at: string; passed: boolean; stage?: string; duration_ms?: number } | null = null;
+export function getSandboxStatus() { return { busy: isSandboxBusy, lastRun: lastSandboxRun }; }
 
 export interface FilePatch {
   path: string;
@@ -105,8 +107,10 @@ export async function runWorktreeBackendSandbox(params: {
     fs.mkdirSync(sbxDir, { recursive: true });
     fs.cpSync(path.join(rootDir, 'src'), path.join(sbxDir, 'src'), { recursive: true });
     fs.copyFileSync(path.join(rootDir, 'package.json'), path.join(sbxDir, 'package.json'));
-    if (fs.existsSync(path.join(rootDir, 'tsconfig.json'))) {
-      fs.copyFileSync(path.join(rootDir, 'tsconfig.json'), path.join(sbxDir, 'tsconfig.json'));
+    for (const cfgFile of ['tsconfig.json', 'vite.config.ts', 'vite.config.js', 'index.html', 'settings.html']) {
+      if (fs.existsSync(path.join(rootDir, cfgFile))) {
+        fs.copyFileSync(path.join(rootDir, cfgFile), path.join(sbxDir, cfgFile));
+      }
     }
     fs.symlinkSync(path.join(rootDir, 'node_modules'), path.join(sbxDir, 'node_modules'), 'dir');
 
@@ -123,7 +127,19 @@ export async function runWorktreeBackendSandbox(params: {
       }
     }
 
-    await execFileAsync('npm', ['run', 'build'], { cwd: sbxDir, timeout: 45000 });
+    const touchesFrontend = params.patches.some((p) => String(p.path || '').startsWith('src/frontend/'));
+    const touchesBackend = params.patches.some((p) => !String(p.path || '').startsWith('src/frontend/'));
+    try {
+      if (touchesBackend || !touchesFrontend) {
+        await execFileAsync('npm', ['run', 'build'], { cwd: sbxDir, timeout: 55000 });
+      }
+      if (touchesFrontend) {
+        await execFileAsync('npm', ['run', 'build:frontend'], { cwd: sbxDir, timeout: 65000 });
+      }
+    } catch (bErr: any) {
+      const detail = String(bErr?.stderr || bErr?.stdout || bErr?.message || bErr).slice(-900);
+      throw new Error(`Erro de compilação no Sandbox: ${detail}`);
+    }
 
     childProc = spawn('node', ['dist/server.js'], {
       cwd: sbxDir,
@@ -168,6 +184,7 @@ export async function runWorktreeBackendSandbox(params: {
       if (resp.status !== expected) throw new Error(`Smoke test falhou em ${m} ${t.path}: HTTP ${resp.status} (esperado ${expected})`);
     }
 
+    lastSandboxRun = { at: new Date().toISOString(), passed: true, duration_ms: Date.now() - start };
     return {
       success: true,
       passed: true,
@@ -177,6 +194,7 @@ export async function runWorktreeBackendSandbox(params: {
       smoke_tests: testResults
     };
   } catch (err: any) {
+    lastSandboxRun = { at: new Date().toISOString(), passed: false, duration_ms: Date.now() - start };
     return {
       success: false,
       passed: false,

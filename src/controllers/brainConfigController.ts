@@ -568,7 +568,7 @@ export async function validateLLMConnection(req: Request, res: Response) {
     const response = await fetch(`${baseURL}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: targetModel, messages: [{ role: 'user', content: 'Responda apenas: OK' }], max_tokens: 10, temperature: 0.1 }),
+      body: JSON.stringify({ model: targetModel, messages: [{ role: 'user', content: 'Responda apenas: OK' }], max_tokens: 4, temperature: 0.1 }),
       signal: AbortSignal.timeout(60000)
     });
     const data: any = await response.json();

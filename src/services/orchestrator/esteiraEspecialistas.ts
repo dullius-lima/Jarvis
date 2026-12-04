@@ -453,7 +453,7 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
         }
       ];
 
-      const MAX_TOOL_TURNS = 10;
+      const MAX_TOOL_TURNS = provAgente === 'ollama' ? 3 : 8;
       let turnoAtual = 0;
       let respostaTextualEspecialista = '';
 

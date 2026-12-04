@@ -1,3 +1,5 @@
+import { recordConductLesson } from '../conductMemoryService.js';
+import { ingestDocumentToRag } from '../ragService.js';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -127,7 +129,12 @@ export async function aprovarEAplicarPropostaHacker(identifier: string, notes = 
           fs.writeFileSync(full, cur.replace(String(p.search), String(p.replace)), 'utf8');
         }
       }
-      await execFileAsync('npm', ['run', 'build'], { cwd: rootDir, timeout: 45000 });
+      const hasFe = patches.some((p) => String(p.path || '').startsWith('src/frontend/'));
+      const hasBe = patches.some((p) => !String(p.path || '').startsWith('src/frontend/'));
+      if (hasBe || !hasFe) await execFileAsync('npm', ['run', 'build'], { cwd: rootDir, timeout: 55000 });
+      if (hasFe) await execFileAsync('npm', ['run', 'build:frontend'], { cwd: rootDir, timeout: 65000 });
+      await execFileAsync('git', ['add', ...patches.map((p) => p.path)], { cwd: rootDir, timeout: 8000 }).catch(() => {});
+      await execFileAsync('git', ['commit', '-m', `fix(hacker-approved): proposta #${rec.id}`], { cwd: rootDir, timeout: 8000 }).catch(() => {});
     } catch (err: any) {
       restoreAll();
       return { success: false, message: `Falha ao aplicar patch em produção (rollback executado): ${err.message}` };
@@ -157,6 +164,16 @@ export async function aprovarEAplicarPropostaHacker(identifier: string, notes = 
   }
 
   await markWaitStateDecision(rec.execution_id, 'APPROVED', decidedBy, notes);
+  await recordConductLesson({
+    outcome_type: 'acerto',
+    domain: 'hacker_repair',
+    trigger_context: String(rec.agent_name || rec.agent_slug || 'patch').slice(0, 120),
+    conduct_rule: `Correção validada e aprovada (#${rec.id}): ${summary}`
+  }).catch(() => {});
+  await ingestDocumentToRag(`[HACKER PLAYBOOK APROVADO #${rec.id}] ${rec.agent_name}: ${summary}`, {
+    title: `Playbook Hacker #${rec.id}`, category: 'hacker_playbook', source: 'hacker_approved'
+  }).catch(() => {});
+  await pool.query(`UPDATE hacker_error_ledger SET status = 'RESOLVED', last_seen_at = NOW() WHERE status = 'OPEN' AND (source_agent ILIKE $1 OR $2 ILIKE '%' || source_agent || '%');`, [`%${rec.agent_slug || ''}%`, String(rec.agent_name || '')]).catch(() => {});
   return { success: true, applied: true, proposal_id: rec.id, summary };
 }
 
@@ -165,5 +182,11 @@ export async function rejeitarPropostaHacker(identifier: string, motivo = '', de
   if (!rec) return { success: false, message: `Proposta "${identifier}" não encontrada.` };
   if (rec.status !== 'WAITING') return { success: false, message: `Proposta já encerrada (${rec.status}).` };
   await markWaitStateDecision(rec.execution_id, 'REJECTED', decidedBy, motivo);
-  return { success: true, rejected: true, proposal_id: rec.id, message: `Proposta #${rec.id} rejeitada.` };
+  await recordConductLesson({
+    outcome_type: 'erro',
+    domain: 'hacker_repair',
+    trigger_context: String(rec.agent_name || 'proposta').slice(0, 120),
+    conduct_rule: `Não repetir proposta rejeitada (${rec.agent_name}): ${motivo || 'Rejeitada pelo administrador.'}`
+  }).catch(() => {});
+  return { success: true, rejected: true, proposal_id: rec.id, message: `Proposta #${rec.id} rejeitada e lição registrada.` };
 }

@@ -1,3 +1,4 @@
+import { getRelevantConductLessons } from '../conductMemoryService.js';
 import { aprovarEAplicarPropostaHacker } from './hackerProposalExecutor.js';
 import { runCameraAndVisionAudit } from './cameraAuditProbe.js';
 import { pool } from '../../config/database.js';
@@ -11,7 +12,7 @@ import { runIsolatedScriptSandbox, runWorktreeBackendSandbox, FilePatch, SmokeTe
 import type { HackerProposalType } from './hackerProposalExecutor.js';
 
 export interface HackerTaskInput {
-  mode: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler' | 'cost_optimizer';
+  mode: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler' | 'cost_optimizer' | 'auto_repair_sandbox';
   target_slug?: string; target_path?: string; target_url?: string; code_to_test?: string;
   proposed_system_prompt?: string; proposed_endpoint_url?: string; create_proposal?: boolean;
   proposal_type?: HackerProposalType; proposal_title?: string; exact_change?: Record<string, any>;
@@ -92,6 +93,141 @@ function detectBreach(txt: string) {
 export async function runHackerAgent(input: HackerTaskInput, callLLMHelper?: (sys: string, usr: string) => Promise<string>) {
   const mode = input.mode || 'self_healing_debug';
   try { emitBrainLinkEvent?.({ axon_id: 'axon_hacker_agent', source_dendrite: 'jarvis_core', target_dendrite: 'hacker_sec_agent', direction: 'FORWARD', neurotransmitter_type: 'ACETILCOLINA', intensity: 0.95, metadata: { mode } } as any); } catch {}
+
+
+  if (mode === 'auto_repair_sandbox') {
+    if (!callLLMHelper) {
+      return { success: false, mode: 'AUTO_REPAIR_SANDBOX', error: 'Helper LLM indisponível para síntese de patch sênior.' };
+    }
+    const [snap, lessonsTxt, tree] = await Promise.all([
+      collectBroadSystemLogs(Number(input.limit_logs) || 20),
+      getRelevantConductLessons(12).catch(() => ''),
+      Promise.resolve(listProjectTreeSafe('src', 140))
+    ]);
+
+    // 1. Escolhe os arquivos exatos a inspecionar com base no erro e na arvore real de src/
+    const pickRaw = await callLLMHelper(
+      `Você é Engenheiro Sênior Full-Stack (TypeScript/Vue/PostgreSQL) do JARVIS.
+Retorne APENAS um JSON válido: {"files":["src/..."],"hypothesis":"causa provável em 1 frase"} escolhendo no máximo 2 arquivos REAIS da árvore fornecida que explicam o problema.`,
+      `Objetivo: ${input.custom_instruction || 'Diagnosticar e corrigir o erro mais crítico nos logs recentes.'}
+Alvo sugerido: ${input.target_path || input.target_slug || 'auto'}
+Lições aprendidas (respeite): ${lessonsTxt || 'Nenhuma'}
+Árvore src/: ${tree.join(', ')}
+Error Trigger: ${JSON.stringify(snap.errorTriggerLogs.slice(0, 4))}
+Audit Errors: ${JSON.stringify(snap.auditErrors.slice(0, 4))}
+PM2 Tail: ${JSON.stringify(snap.pm2Tail)}`
+    ).catch(() => '{}');
+
+    let targetFiles: string[] = [];
+    if (input.target_path && tree.includes(input.target_path)) targetFiles.push(input.target_path);
+    try {
+      const m = pickRaw.match(/\{[\s\S]*\}/);
+      if (m) {
+        const parsedPick = JSON.parse(m[0]);
+        if (Array.isArray(parsedPick.files)) {
+          for (const fp of parsedPick.files) {
+            if (typeof fp === 'string' && tree.includes(fp) && !targetFiles.includes(fp)) targetFiles.push(fp);
+          }
+        }
+      }
+    } catch {}
+    targetFiles = targetFiles.slice(0, 2);
+    const inspectedContents = targetFiles.map((fp) => readProjectFileSafe(fp, 14000));
+
+    // 2. Ciclo de síntese + validação real na Segunda Janela (porta 3334) com até 2 tentativas auto-corretivas
+    let lastError = '';
+    let lastSbx: any = null;
+    let validPatches: FilePatch[] = [];
+    let patchTitle = input.proposal_title || 'Correção Cirúrgica Validada no Sandbox';
+    let rootCause = '';
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const synthRaw = await callLLMHelper(
+        `Você é o Agente Hacker Sênior do JARVIS. Gere um patch cirúrgico MÍNIMO e SEGURO em TypeScript/Vue.
+Responda EXCLUSIVAMENTE com JSON válido no formato:
+{"title":"título curto","root_cause":"causa raiz objetiva","file_patches":[{"path":"src/...","action":"replace","search":"trecho LITERAL exato do arquivo","replace":"trecho corrigido"}],"smoke_tests":[{"method":"GET","path":"/health","expectedStatus":200}]}
+REGRAS RÍGIDAS:
+- Use APENAS caminhos que estão nos arquivos lidos abaixo.
+- Em "replace", "search" deve ser copiado LITERALMENTE do arquivo (com indentação exata).
+- Nunca invente funções ou imports inexistentes. Se não houver bug real em código, devolva {"file_patches":[],"root_cause":"..."}.`,
+        `Tentativa ${attempt}/2.
+Pedido: ${input.custom_instruction || 'Corrigir falha recente nos logs'}
+${lastError ? `ERRO DA TENTATIVA ANTERIOR NO SANDBOX (CORRIJA ISTO):\n${lastError}\n` : ''}
+Lições aprendidas:\n${lessonsTxt || 'Nenhuma'}
+Logs de erro:\n${JSON.stringify({ err: snap.errorTriggerLogs.slice(0, 3), audit: snap.auditErrors.slice(0, 3) })}
+Arquivos lidos:\n${JSON.stringify(inspectedContents)}`
+      ).catch(() => '{}');
+
+      let parsedSynth: any = {};
+      try {
+        const m = synthRaw.match(/\{[\s\S]*\}/);
+        if (m) parsedSynth = JSON.parse(m[0]);
+      } catch {}
+
+      patchTitle = String(parsedSynth.title || patchTitle).slice(0, 120);
+      rootCause = String(parsedSynth.root_cause || rootCause || 'Diagnóstico concluído.');
+      const candPatches: FilePatch[] = Array.isArray(parsedSynth.file_patches) ? parsedSynth.file_patches : [];
+      const candSmokes: SmokeTestItem[] = Array.isArray(parsedSynth.smoke_tests) ? parsedSynth.smoke_tests : [];
+
+      if (candPatches.length === 0) {
+        return {
+          success: false,
+          mode: 'AUTO_REPAIR_SANDBOX',
+          inspected_files: targetFiles,
+          root_cause: rootCause,
+          message: 'Nenhum patch de código necessário ou seguro identificado nos arquivos inspecionados.'
+        };
+      }
+
+      lastSbx = await runWorktreeBackendSandbox({ patches: candPatches, smokeTests: candSmokes, sandboxPort: 3334 });
+      if (lastSbx.passed) {
+        validPatches = candPatches;
+        break;
+      }
+      lastError = String(lastSbx.error || 'Falha no sandbox 3334');
+    }
+
+    if (validPatches.length === 0) {
+      return {
+        success: false,
+        mode: 'AUTO_REPAIR_SANDBOX',
+        inspected_files: targetFiles,
+        root_cause: rootCause,
+        sandbox_report: lastSbx,
+        message: `As 2 tentativas de auto-reparo falharam no Sandbox (:3334): ${lastError}`
+      };
+    }
+
+    const budget = await evaluateVmResourceBudget(20, 5);
+    const waitRec = await createWorkflowWaitState({
+      agentSlug: input.target_slug || 'hacker_sec_agent',
+      agentName: patchTitle,
+      environment: 'production',
+      triggerSource: 'hacker_auto_repair',
+      inputPayload: {
+        proposal_type: 'source_code_patch',
+        title: patchTitle,
+        root_cause: rootCause,
+        exact_change: { file_patches: validPatches },
+        vm_resource_impact: budget
+      },
+      proposedOutput: { sandbox_validation: lastSbx, root_cause: rootCause, inspected_files: targetFiles },
+      approvalPrompt: `🧪 [Sandbox :3334 APROVADO] ${patchTitle} — Causa: ${rootCause}. Compilação e smoke tests 100% OK em ${lastSbx.duration_ms}ms. Autorizar aplicação?`
+    });
+
+    return {
+      success: true,
+      mode: 'AUTO_REPAIR_SANDBOX',
+      status: 'WAITING_HUMAN_APPROVAL',
+      proposal_id: waitRec.id,
+      execution_id: waitRec.execution_id,
+      title: patchTitle,
+      root_cause: rootCause,
+      inspected_files: targetFiles,
+      sandbox_report: lastSbx,
+      message: `Patch validado na segunda janela (:3334) e enfileirado como Proposta #${waitRec.id}.`
+    };
+  }
 
   if (mode === 'innovation_scout') {
     return await runInnovationScout({ topic: input.topic, auto_create_proposal: input.auto_create_proposal, custom_instruction: input.custom_instruction }, callLLMHelper);

@@ -221,6 +221,7 @@ export async function processarChamadasDeFerramentas(params: {
       if (toolCall.type !== 'function') continue;
 
       const fnName = sanitizeToolName(toolCall.function?.name);
+      console.log('⚡ [Despachante] Acionando:', fnName);
       const rawArgs = toolCall.function?.arguments || '{}';
       let argsParsed: Record<string, any> = {}
       ;
@@ -429,8 +430,8 @@ export async function processarChamadasDeFerramentas(params: {
           setTimeout(() => resolve({
             success: false,
             timeout: true,
-            message: 'A auditoria do Agente Hacker excedeu 13s. Peça um modo específico (ex: self_healing_debug ou vm_telemetry_audit).'
-          }), 13000)
+            message: 'A auditoria do Agente Hacker excedeu 42s no chat (use o botão Sandbox no HUD lateral para reparos longos). Peça um modo específico (ex: self_healing_debug ou vm_telemetry_audit).'
+          }), 42000)
         )
       ]);
       saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: fnName, agentName: triggeredAgentName, result: res });

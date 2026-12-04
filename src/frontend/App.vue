@@ -40,49 +40,36 @@
     <!-- 2. ECOSSISTEMA PRINCIPAL 3D -->
     <template v-else>
       <!-- TOPO MINIMALISTA COM ÍCONES CURVOS -->
-      <header class="minimal-top-bar">
+            <header class="minimal-top-bar">
         <div class="brand-cluster">
           <div class="brand-row">
-            <span class="core-status-led" :class="{ awake: isJarvisAwake, speaking: isJarvisSpeaking }"></span>
-            <span class="brand-title">JARVIS CORE</span>
+            <span class="core-status-led" :class="{ awake: isJarvisAwake, speaking: isJarvisSpeaking, processing: isProcessing }"></span>
+            <span class="brand-title">J.A.R.V.I.S.</span>
           </div>
           <div class="metrics-pill">
-            {{ dynamicAgents.length }} Agentes • {{ activeSharedNodesCount }} Nós • {{ memoryDots.length }} Memórias
+            <span>{{ dynamicAgents.length }} AG</span>
+            <i></i>
+            <span>{{ activeSharedNodesCount }} NÓS</span>
+            <i></i>
+            <span>{{ memoryDots.length }} MEM</span>
           </div>
         </div>
 
         <div class="top-actions">
-          <button
-            v-if="activeAgentForTools || selectedSubNode || selectedMemoryDot || cameraZoom !== 1"
-            type="button"
-            class="curved-icon-btn highlight"
-            @click="resetViewAndSelection"
-            title="Centralizar Visão 3D"
-          >
-            🎯
+          <button type="button" class="curved-icon-btn" :class="{ highlight: showAllTools }" @click="showAllTools = !showAllTools" :title="showAllTools ? 'Modo Limpo' : 'Expandir Conexões'">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></svg>
           </button>
-          <button
-            type="button"
-            class="curved-icon-btn"
-            @click="showPasswordModal = true"
-            title="Alterar Senha"
-          >
-            🔑
+          <button v-if="activeAgentForTools || selectedSubNode || selectedMemoryDot || cameraZoom !== 1" type="button" class="curved-icon-btn highlight" @click="resetViewAndSelection" title="Centralizar Visão 3D">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><line x1="12" y1="2" x2="12" y2="5" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="2" y1="12" x2="5" y2="12" /><line x1="19" y1="12" x2="22" y2="12" /></svg>
           </button>
-          <a
-            href="/settings.html"
-            class="curved-icon-btn"
-            title="Configurações & Agentes"
-          >
-            ⚙️
+          <button type="button" class="curved-icon-btn" @click="showPasswordModal = true" title="Segurança">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
+          </button>
+          <a href="/settings.html" class="curved-icon-btn" title="Configurações">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
           </a>
-          <button
-            type="button"
-            class="curved-icon-btn danger"
-            @click="handleLogout(stopAllEngines)"
-            title="Sair"
-          >
-            🚪
+          <button type="button" class="curved-icon-btn danger" @click="handleLogout(stopAllEngines)" title="Sair">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
           </button>
         </div>
       </header>
@@ -153,6 +140,8 @@
       </div>
 
       <!-- BARRA DE COMANDO MODULAR -->
+      <MissionControlSidebar ref="missionControlRef" @focus-agent="focusAgentFromSidebar" />
+
       <CommandDock
         ref="commandDockRef"
         v-model="promptText"
@@ -186,6 +175,7 @@ import { useNeuralCanvas } from './composables/useNeuralCanvas';
 
 // Componentes da Interface
 import CommandDock from './components/CommandDock.vue';
+import MissionControlSidebar from './components/MissionControlSidebar.vue';
 import ResponseBubble from './components/ResponseBubble.vue';
 import MediaPreview from './components/MediaPreview.vue';
 import AgentTelemetryBadge from './components/AgentTelemetryBadge.vue';
@@ -201,7 +191,17 @@ const promptText = ref<string>('');
 const isProcessing = ref<boolean>(false);
 const lastResponse = ref<{ agent: string; text: string; executionTimeMs?: number } | null>(null);
 const neuralCanvas = ref<HTMLCanvasElement | null>(null);
+const showAllTools = ref<boolean>(false);
 const commandDockRef = ref<any>(null);
+const missionControlRef = ref<any>(null);
+function focusAgentFromSidebar(slugOrName: string) {
+  const low = String(slugOrName || '').toLowerCase();
+  const found = dynamicAgents.value.find((a: any) => String(a.slug || '').toLowerCase() === low || String(a.name || '').toLowerCase() === low);
+  if (found) {
+    highlightedAgentSlug.value = found.slug;
+    activeAgentForTools.value = found;
+  }
+}
 
 // Elementos Ativos de Inspeção
 const activeAgentForTools = ref<any | null>(null);
@@ -272,6 +272,7 @@ const {
   highlightedAgentSlug,
   highlightedStatusColor,
   highlightedToolSlugs,
+  showAllTools,
   isJarvisAwake,
   isJarvisSpeaking,
   isProcessing,
@@ -290,6 +291,7 @@ function resetViewAndSelection() {
 
 // 4. Envio de Comandos Unificado (Texto e Voz Desacoplados para Nunca Travar a UI)
 let isVoiceRequestInFlight = false;
+let activeRequestController: AbortController | null = null;
 
 // 4. Envio de Comandos Unificado (Com trava de concorrência para Voz e Texto)
 async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
@@ -305,7 +307,15 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
     if (isVoiceRequestInFlight || isProcessing.value || isJarvisSpeaking.value) return;
     isVoiceRequestInFlight = true;
   } else {
-    if (isProcessing.value) return;
+    if (isProcessing.value) {
+      if (!overrideText && activeRequestController) {
+        try { activeRequestController.abort(); } catch {}
+        activeRequestController = null;
+        isProcessing.value = false;
+        voiceStatusText.value = 'Requisição cancelada. Pronto.';
+      }
+      return;
+    }
     isProcessing.value = true;
     if (!overrideText) promptText.value = '';
     if (commandDockRef.value?.resetHeight) commandDockRef.value.resetHeight();
@@ -319,9 +329,13 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
   }
   const screenFrame = isScreenActive.value ? captureCurrentVideoFrame() : null;
 
+  const reqCtrl = new AbortController();
+  if (!isBackgroundVoiceCheck) activeRequestController = reqCtrl;
+  const reqTimeout = setTimeout(() => reqCtrl.abort(), 52000);
   try {
     const res = await fetch('/api/v1/webhook/ingress', {
       method: 'POST',
+      signal: reqCtrl.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         identityToken: 'Matheus-Admin',
@@ -350,6 +364,7 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
     }
 
     registerAgentExecution(json);
+    missionControlRef.value?.refresh?.();
 
     const replyText =
       payload?.response ||
@@ -375,13 +390,18 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
   } catch (err: any) {
     if (!isBackgroundVoiceCheck) {
       console.error('Falha no envio do comando:', err);
-      const msg = 'Erro de comunicação com o núcleo do JARVIS.';
+      const isAbort = err?.name === 'AbortError';
+      const msg = isAbort
+        ? 'Requisição cancelada ou tempo limite (52s) atingido. Pode enviar novamente.'
+        : 'Erro de comunicação com o núcleo do JARVIS.';
       lastResponse.value = { agent: 'JARVIS', text: msg, executionTimeMs: 0 };
-      speakJarvisResponse(msg, false);
+      if (!isAbort) speakJarvisResponse(msg, false);
     } else {
       voiceStatusText.value = '🟢 Vigília Ativa: Diga "Jarvis"...';
     }
   } finally {
+    clearTimeout(reqTimeout);
+    if (!isBackgroundVoiceCheck && activeRequestController === reqCtrl) activeRequestController = null;
     if (isBackgroundVoiceCheck) {
       isVoiceRequestInFlight = false;
     } else {
@@ -543,72 +563,34 @@ async function pairWithDeviceCode() {
 </script>
 
 <style scoped>
-.jarvis-universe {
-  position: fixed; inset: 0; width: 100vw; height: 100dvh;
-  background: #010307; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;
-  overflow: hidden; user-select: none;
-}
-
-.minimal-top-bar { padding-top: 26px;
-  padding-top: 26px;
-  position: fixed; top: 0; left: 0; right: 0; z-index: 45;
-  padding: max(env(safe-area-inset-top, 16px), 32px) 14px 8px;
-  display: flex; justify-content: space-between; align-items: center;
-  pointer-events: none;
-}
-
-.brand-cluster { pointer-events: auto; display: flex; flex-direction: column; gap: 3px; }
-.brand-row { display: flex; align-items: center; gap: 7px; }
-
-.core-status-led {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: #38bdf8; box-shadow: 0 0 8px #38bdf8;
-}
-.core-status-led.awake { background: #f97316; box-shadow: 0 0 10px #f97316; }
-.core-status-led.speaking { background: #22d3ee; box-shadow: 0 0 12px #22d3ee; }
-
-.brand-title { font-size: 11px; font-weight: 700; letter-spacing: 1.6px; color: #e2e8f0; }
-
-.metrics-pill {
-  font-size: 9.5px; color: #64748b; background: rgba(15, 23, 42, 0.65);
-  border: 1px solid rgba(56, 189, 248, 0.18); padding: 2px 8px; border-radius: 999px;
-  backdrop-filter: blur(8px);
-}
-
-.top-actions { pointer-events: auto; display: flex; align-items: center; gap: 6px; }
-
-.curved-icon-btn {
-  width: 32px; height: 32px; border-radius: 11px;
-  background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.22);
-  color: #cbd5e1; font-size: 13px; display: flex; align-items: center; justify-content: center;
-  text-decoration: none; cursor: pointer; backdrop-filter: blur(10px); transition: all 0.2s ease;
-}
-.curved-icon-btn:hover { border-color: #38bdf8; color: #ffffff; background: rgba(14, 165, 233, 0.2); }
-.curved-icon-btn.highlight { border-color: #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.35); }
-.curved-icon-btn.danger:hover { border-color: #f87171; }
-
-.auth-overlay {
-  position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
-  padding: 16px; background: radial-gradient(circle at center, #09192c 0%, #020409 100%);
-}
-.auth-card {
-  width: 100%; max-width: 340px; background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 18px; padding: 22px 18px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8); text-align: center; backdrop-filter: blur(12px);
-}
-.auth-core-ring {
-  width: 48px; height: 48px; margin: 0 auto 10px; border-radius: 50%;
-  border: 1.5px dashed #38bdf8; display: flex; align-items: center; justify-content: center;
-}
-.auth-core-inner { width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle, #38bdf8 0%, #0284c7 100%); box-shadow: 0 0 14px #38bdf8; }
-.auth-title { margin: 0; font-size: 15px; letter-spacing: 1.5px; color: #f8fafc; }
-.auth-subtitle { margin: 4px 0 14px; font-size: 10.5px; color: #94a3b8; }
-.auth-form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
-.auth-field label { display: block; font-size: 10.5px; color: #cbd5e1; margin-bottom: 4px; }
-.auth-field input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid #334155; background: #090d16; color: #ffffff; font-size: 12.5px; }
-.auth-error { font-size: 11px; color: #f87171; background: rgba(127, 29, 29, 0.35); padding: 6px 8px; border-radius: 8px; }
-.auth-submit-btn { padding: 9px; border-radius: 10px; border: none; background: linear-gradient(135deg, #0284c7, #2563eb); color: #ffffff; font-weight: 600; font-size: 12.5px; cursor: pointer; }
-
+.jarvis-universe { position: fixed; inset: 0; width: 100vw; height: 100dvh; background: #020408; color: #f8fafc; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased; }
+.minimal-top-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 45; padding: max(env(safe-area-inset-top, 16px), 28px) 16px 10px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
+.brand-cluster { pointer-events: auto; display: flex; flex-direction: column; gap: 5px; }
+.brand-row { display: flex; align-items: center; gap: 8px; }
+.core-status-led { width: 7px; height: 7px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.85); transition: all 0.25s ease; }
+.core-status-led.awake { background: #7dd3fc; box-shadow: 0 0 12px #7dd3fc; }
+.core-status-led.speaking { background: #2dd4bf; box-shadow: 0 0 12px #2dd4bf; }
+.core-status-led.processing { background: #f59e0b; box-shadow: 0 0 12px #f59e0b; }
+.brand-title { font-size: 11px; font-weight: 700; letter-spacing: 0.28em; color: #e2e8f0; text-shadow: 0 0 14px rgba(56, 189, 248, 0.25); }
+.metrics-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 9.5px; font-variant-numeric: tabular-nums; letter-spacing: 0.06em; color: #94a3b8; background: rgba(7, 12, 24, 0.68); border: 1px solid rgba(148, 163, 184, 0.15); padding: 3px 9px; border-radius: 999px; backdrop-filter: blur(14px); }
+.metrics-pill i { display: inline-block; width: 2.5px; height: 2.5px; border-radius: 50%; background: rgba(148, 163, 184, 0.45); }
+.top-actions { pointer-events: auto; display: flex; align-items: center; gap: 7px; }
+.curved-icon-btn { width: 34px; height: 34px; border-radius: 12px; background: rgba(7, 12, 24, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); border-top-color: rgba(226, 232, 240, 0.22); color: #94a3b8; display: flex; align-items: center; justify-content: center; text-decoration: none; cursor: pointer; backdrop-filter: blur(16px); transition: all 0.2s ease; }
+.curved-icon-btn:hover { border-color: rgba(56, 189, 248, 0.48); color: #f8fafc; background: rgba(15, 23, 42, 0.9); transform: translateY(-1px); }
+.curved-icon-btn.highlight { color: #e0f2fe; border-color: rgba(56, 189, 248, 0.6); background: rgba(14, 165, 233, 0.18); box-shadow: 0 0 14px rgba(56, 189, 248, 0.25); }
+.curved-icon-btn.danger:hover { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+.auth-overlay { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; background: radial-gradient(circle at 50% 38%, #0a192e 0%, #020408 100%); }
+.auth-card { width: 100%; max-width: 344px; background: rgba(7, 12, 24, 0.88); border: 1px solid rgba(148, 163, 184, 0.18); border-top-color: rgba(226, 232, 240, 0.24); border-radius: 22px; padding: 26px 22px; box-shadow: 0 28px 64px rgba(0, 0, 0, 0.85); text-align: center; backdrop-filter: blur(20px); }
+.auth-core-ring { width: 52px; height: 52px; margin: 0 auto 12px; border-radius: 50%; border: 1px solid rgba(56, 189, 248, 0.45); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 24px rgba(56, 189, 248, 0.2); }
+.auth-core-inner { width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle, #e0f2fe 0%, #38bdf8 45%, #0284c7 100%); box-shadow: 0 0 16px rgba(56, 189, 248, 0.8); }
+.auth-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.26em; color: #f1f5f9; }
+.auth-subtitle { margin: 6px 0 18px; font-size: 11px; color: #64748b; }
+.auth-form { display: flex; flex-direction: column; gap: 11px; text-align: left; }
+.auth-field label { display: block; font-size: 10.5px; color: #94a3b8; margin-bottom: 4px; letter-spacing: 0.03em; }
+.auth-field input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.2); background: rgba(2, 6, 15, 0.85); color: #f8fafc; font-size: 13px; outline: none; }
+.auth-field input:focus { border-color: rgba(56, 189, 248, 0.65); }
+.auth-error { font-size: 11px; color: #fca5a5; background: rgba(127, 29, 29, 0.32); padding: 7px 10px; border-radius: 10px; }
+.auth-submit-btn { margin-top: 4px; padding: 11px; border-radius: 12px; border: none; background: linear-gradient(135deg, #38bdf8, #0284c7); color: #031525; font-weight: 700; font-size: 12.5px; letter-spacing: 0.04em; cursor: pointer; }
 .canvas-stage { position: relative; width: 100%; height: 100%; touch-action: none; }
 canvas { display: block; width: 100%; height: 100%; }
 </style>

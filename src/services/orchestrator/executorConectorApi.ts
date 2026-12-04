@@ -36,6 +36,64 @@ export async function executarConectorApiUniversal(
   userPrompt: string,
   serverBaseUrl: string
 ) {
+  // __TAVILY_NATIVE_REST__
+  {
+    const _a0 = arguments[0];
+    const _a1 = arguments[1];
+    const _c = typeof _a0 === 'object' && _a0 !== null ? _a0 : { slug: _a0, payload: _a1 };
+    const _sl = String(_c.slug || _c.toolKey || _c.connectorKey || _c.provider_key || '').toLowerCase();
+    const _cf = (_c.config && typeof _c.config === 'object') ? _c.config : {};
+    const _u = String(_c.endpointUrl || _c.endpoint_url || _c.url || _cf.endpoint_url || _cf.url || '').toLowerCase();
+
+    if (_sl.includes('tavily') || _u.includes('tavily.com')) {
+      let tavilyKey = limparMascaraChave(_c.api_key || _c.auth_token || _cf.api_key || _cf.auth_token || process.env.TAVILY_API_KEY || '');
+      if (!tavilyKey) {
+        const kr = await pool.query(
+          "SELECT config FROM external_connectors WHERE LOWER(provider_key) IN ('tavily', 'mcp_busca_web_tavily') ORDER BY updated_at DESC LIMIT 2;"
+        ).catch(() => ({ rows: [] as any[] }));
+        for (const row of kr.rows) {
+          const cfgRow = typeof row.config === 'string' ? JSON.parse(row.config || '{}') : (row.config || {});
+          tavilyKey = limparMascaraChave(cfgRow.api_key || cfgRow.auth_token || '');
+          if (tavilyKey) break;
+        }
+      }
+      if (!tavilyKey) {
+        return { connector: _sl || 'tavily', ok: false, error: 'Chave TAVILY_API_KEY ausente em external_connectors e no .env.' };
+      }
+      const pl = (_c.payload || _a1 || {}) as Record<string, any>;
+      const q = String(pl.query || pl.symbol || pl.task_details || userPrompt || '').trim();
+      try {
+        const resp = await fetch('https://api.tavily.com/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            api_key: tavilyKey,
+            query: q,
+            search_depth: 'basic',
+            include_answer: true,
+            max_results: 5
+          }),
+          signal: AbortSignal.timeout(15000)
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          return { connector: _sl || 'tavily', ok: false, status: resp.status, error: data?.detail || data?.error || `HTTP ${resp.status} Tavily` };
+        }
+        return {
+          connector: _sl || 'tavily',
+          ok: true,
+          status: resp.status,
+          answer: data?.answer || '',
+          results: Array.isArray(data?.results)
+            ? data.results.map((r: any) => ({ title: r.title, url: r.url, content: String(r.content || '').slice(0, 400) }))
+            : []
+        };
+      } catch (err: any) {
+        return { connector: _sl || 'tavily', ok: false, error: `Falha Tavily: ${err?.message || err}` };
+      }
+    }
+  }
+
 // [MCP_EXEC_BRIDGE_START]
   {
     const _arg0 = arguments[0];

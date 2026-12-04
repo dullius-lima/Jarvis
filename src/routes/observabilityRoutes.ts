@@ -1,3 +1,8 @@
+import { runHackerAgent } from '../services/agents/hackerAgent.js';
+import { aprovarEAplicarPropostaHacker, rejeitarPropostaHacker } from '../services/agents/hackerProposalExecutor.js';
+import { getSandboxStatus } from '../services/agents/sandboxRunnerService.js';
+import { getCentralBrainConfig } from '../services/orchestrator/brainConfigAndUtils.js';
+import { callOpenAICompatibleLLM } from '../services/orchestrator/motorInferencaLLM.js';
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/database.js';
 import { checkDeltaState, ensureDeltaSchema } from '../services/deltaWatcherService.js';
@@ -113,4 +118,126 @@ router.get('/finops', async (_req: Request, res: Response) => {
   }
 });
 
+
+// 6. Painel Mission Control (Pipeline, Acertos/Erros e Ações do Agente Hacker)
+router.get('/mission-control', async (_req: Request, res: Response) => {
+  try {
+    const [auditRes, errRes, ledgerRes, lessonsRes, propRes] = await Promise.all([
+      pool.query(
+        `SELECT id, session_id, agent_name, action_payload, response_payload, execution_time_ms, created_at
+         FROM agent_audit_logs ORDER BY id DESC LIMIT 25;`
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT id, source_node, source_slug, severity, error_message, supervisor_diagnosis, created_at
+         FROM error_trigger_logs ORDER BY id DESC LIMIT 20;`
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT id, error_signature, source_agent, category, summary, occurrences, status, last_seen_at
+         FROM hacker_error_ledger ORDER BY CASE WHEN status='OPEN' THEN 0 ELSE 1 END, last_seen_at DESC LIMIT 20;`
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT id, outcome_type, domain, trigger_context, conduct_rule, hit_count, updated_at
+         FROM jarvis_conduct_lessons WHERE is_active = TRUE ORDER BY updated_at DESC LIMIT 20;`
+      ).catch(() => ({ rows: [] as any[] })),
+      pool.query(
+        `SELECT id, execution_id, agent_slug, agent_name, approval_prompt, input_payload, proposed_output, status, decided_by, created_at
+         FROM workflow_wait_states WHERE trigger_source LIKE 'hacker_%'
+         ORDER BY CASE WHEN status='WAITING' THEN 0 ELSE 1 END, created_at DESC LIMIT 15;`
+      ).catch(() => ({ rows: [] as any[] }))
+    ]);
+
+    const pipelineRuns = auditRes.rows.map((r: any) => {
+      const act = typeof r.action_payload === 'string' ? (() => { try { return JSON.parse(r.action_payload); } catch { return {}; } })() : (r.action_payload || {});
+      const resp = typeof r.response_payload === 'string' ? (() => { try { return JSON.parse(r.response_payload); } catch { return {}; } })() : (r.response_payload || {});
+      const respText = String(resp.response || resp.output || '').trim();
+      const traceArr = Array.isArray(resp.executionTrace) ? resp.executionTrace : [];
+      const failedStep = traceArr.find((st: any) => st?.status === 'error');
+      const hasFatalError =
+        resp.success === false ||
+        resp.triggeredSuccess === false ||
+        Boolean(resp.error) ||
+        !respText ||
+        /^(?:⚠️\s*)?(?:Falha no processamento|Erro de comunicação|O sistema não retornou|O processamento excedeu)/i.test(respText) ||
+        /\[CONTRATO_FALHA_REAL\]|HTTP\s*(?:400|401|403|404|500|502|503|504)\b|ECONNREFUSED|ReferenceError|TypeError|SyntaxError/i.test(respText);
+      const baseRoute = String(resp.rotaCompleta || resp.rota_completa || `JARVIS -> ${r.agent_name || 'Core'}`);
+      return {
+        id: r.id,
+        agentName: r.agent_name || 'JARVIS',
+        prompt: String(act.prompt || act.input?.prompt || act.input?.query || '').slice(0, 220),
+        response: respText.slice(0, 260),
+        rotaCompleta: failedStep ? `${baseRoute} (⚠️ falha em ${failedStep.name || failedStep.slug})` : baseRoute,
+        executionTrace: traceArr,
+        executionTimeMs: Number(r.execution_time_ms || 0),
+        status: hasFatalError || Boolean(failedStep) ? 'error' : 'ok',
+        createdAt: r.created_at
+      };
+    });
+
+    const okCount = pipelineRuns.filter((p) => p.status === 'ok').length;
+    const errCount = pipelineRuns.filter((p) => p.status === 'error').length;
+
+    return res.json({
+      success: true,
+      summary: {
+        okRuns: okCount,
+        errorRuns: errCount,
+        openLedger: ledgerRes.rows.filter((x: any) => x.status === 'OPEN').length,
+        waitingProposals: propRes.rows.filter((x: any) => x.status === 'WAITING').length,
+        sandbox: getSandboxStatus()
+      },
+      pipelineRuns,
+      errorLogs: errRes.rows,
+      errorLedger: ledgerRes.rows,
+      conductLessons: lessonsRes.rows,
+      hackerProposals: propRes.rows
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 7. Disparar Agente Hacker Sênior no Sandbox sobre um erro específico
+router.post('/hacker/repair', async (req: Request, res: Response) => {
+  try {
+    const { mode = 'auto_repair_sandbox', target_slug, target_path, custom_instruction } = req.body || {};
+    const cfg = await getCentralBrainConfig();
+    const helper = async (sys: string, usr: string) => {
+      const out: any = await callOpenAICompatibleLLM({
+        provider: cfg.provider, model: cfg.model, apiKey: cfg.api_key, baseUrl: cfg.base_url,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }],
+        temperature: 0.1
+      });
+      return String(out?.choices?.[0]?.message?.content || '').trim();
+    };
+    const result = await runHackerAgent(
+      { mode, target_slug, target_path, custom_instruction, limit_logs: 25 },
+      helper
+    );
+    return res.status(200).json({ success: true, data: result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 8. Aprovar ou Rejeitar Proposta do Agente Hacker direto da Barra Lateral
+router.post('/hacker/proposals/:id/decision', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const action = String(req.body?.action || '').toLowerCase();
+    const notes = String(req.body?.notes || '').trim();
+    if (action === 'approve') {
+      const out = await aprovarEAplicarPropostaHacker(id, notes, 'Matheus-MissionControl');
+      return res.status(out.success ? 200 : 400).json(out);
+    }
+    if (action === 'reject') {
+      const out = await rejeitarPropostaHacker(id, notes, 'Matheus-MissionControl');
+      return res.status(out.success ? 200 : 400).json(out);
+    }
+    return res.status(400).json({ success: false, error: 'Use action="approve" ou "reject".' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 export default router;
+

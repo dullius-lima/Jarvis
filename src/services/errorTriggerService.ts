@@ -241,12 +241,25 @@ export async function dispatchErrorTrigger(payload: ErrorTriggerPayload) {
       const __lastRun = __hackerAutoHealCooldown.get(__hkKey) || 0;
       if (Date.now() - __lastRun > 300000) {
         __hackerAutoHealCooldown.set(__hkKey, Date.now());
-        setImmediate(() => {
-          runHackerAgent({
-            mode: 'self_healing_debug',
-            target_slug: sourceSlug || undefined,
-            custom_instruction: `Falha automática detectada em ${__hkKey}: ${String(errorMessage || '').slice(0, 300)}`
-          }).catch(() => {});
+        setImmediate(async () => {
+          try {
+            const { getCentralBrainConfig } = await import('./orchestrator/brainConfigAndUtils.js');
+            const { callOpenAICompatibleLLM } = await import('./orchestrator/motorInferencaLLM.js');
+            const cfg = await getCentralBrainConfig();
+            const helper = async (sys: string, usr: string) => {
+              const out: any = await callOpenAICompatibleLLM({
+                provider: cfg.provider, model: cfg.model, apiKey: cfg.api_key, baseUrl: cfg.base_url,
+                messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }],
+                temperature: 0.1
+              });
+              return String(out?.choices?.[0]?.message?.content || '').trim();
+            };
+            await runHackerAgent({
+              mode: 'auto_repair_sandbox',
+              target_slug: sourceSlug || undefined,
+              custom_instruction: `Falha automática em ${__hkKey}: ${String(errorMessage || '').slice(0, 320)}`
+            }, helper);
+          } catch {}
         });
       }
     } catch {}

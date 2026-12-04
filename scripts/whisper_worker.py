@@ -51,7 +51,7 @@ def normalize_jarvis_phonetic(text: str) -> str:
 def clean_wav_numpy(audio: np.ndarray) -> np.ndarray:
     audio = audio - float(np.mean(audio))
     # Pre-enfase leve destaca consoantes ("J", "R", "V", "S") e reduz ronco grave de TV/ar
-    audio = np.concatenate([audio[:1], audio[1:] - 0.92 * audio[:-1]]).astype(np.float32)
+    audio = audio.astype(np.float32)
     return audio
 
 def load_audio_16k_float32(file_path: str) -> np.ndarray:

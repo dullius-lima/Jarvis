@@ -175,6 +175,7 @@ app.use('/api/v1/agents', agentRoutes);
 app.use('/api/v1/rag', requireJwtAuth, ragRoutes);
 app.use('/api/v1/messaging', requireJwtAuth, messagingRoutes);
 app.use('/api/v1/triggers', requireJwtAuth, triggerRoutes);
+app.use('/api/v1/observability', requireJwtAuth, observabilityRoutes);
 
 // 2. Configurações Dinâmicas do Cérebro Central (JARVIS / SNC) + Sincronização GitHub Gist
 app.get('/api/v1/brain-config', requireJwtAuth, getBrainConfig);
@@ -606,7 +607,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       try {
         const localBase = `http://127.0.0.1:${PORT}`;
         const ctrlTts = new AbortController();
-        const timerTts = setTimeout(() => ctrlTts.abort(), 10000);
+        const timerTts = setTimeout(() => ctrlTts.abort(), 18000);
         const spResp = await fetch(`${localBase}/api/v1/audio/speak`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
