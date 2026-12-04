@@ -134,7 +134,7 @@
 
         <ResponseBubble :response="lastResponse" @close="lastResponse = null">
           <template #telemetry>
-            <AgentTelemetryBadge :telemetry="lastTelemetry" />
+            <AgentTelemetryBadge :telemetry="lastTelemetry" @replay="replayLastTrace" />
           </template>
         </ResponseBubble>
       </div>
@@ -247,7 +247,8 @@ const {
 const {
   lastTelemetry, highlightedAgentSlug, highlightedStatusColor,
   highlightedToolSlugs,
-  fetchSessionMemoryOrbs, registerAgentExecution, drawMemoryOrbsOnCanvas
+  fetchSessionMemoryOrbs, registerAgentExecution, drawMemoryOrbsOnCanvas,
+  replayLastTrace
 } = useMemoryOrbs();
 
 const {

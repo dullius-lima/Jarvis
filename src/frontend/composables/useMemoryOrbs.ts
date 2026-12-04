@@ -14,7 +14,15 @@ export interface MemoryOrb3D {
   isNew: boolean;
 }
 
+export interface PipelineBranchItem {
+  branchId: string; index: number; subRequest: string; agentSlug: string;
+  agentName: string; agentType: string; mode: 'parallel' | 'sequential';
+  status: 'ok' | 'error' | 'timeout'; durationMs: number; executedTools: string[]; steps: any[];
+}
 export interface AgentTriggerTelemetry {
+  executionTrace?: any[];
+  rotaCompleta?: string;
+  pipelineBranches?: PipelineBranchItem[];
   agentName: string;
   agentSlug: string;
   nodeType: string;
@@ -33,6 +41,25 @@ export function useMemoryOrbs() {
 
   // [NOVO] Conjunto reativo com os identificadores normalizados das ferramentas em execução
   const highlightedToolSlugs = ref<Set<string>>(new Set());
+  let clearHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleTraceCleanup(ms = 9500) {
+    if (clearHighlightTimer) clearTimeout(clearHighlightTimer);
+    clearHighlightTimer = setTimeout(() => {
+      highlightedAgentSlug.value = null;
+      highlightedToolSlugs.value.clear();
+      liveTrace3D.value = [];
+    }, ms);
+  }
+  function replayLastTrace() {
+    const tel = lastTelemetry.value;
+    if (!tel || !Array.isArray(tel.executionTrace) || tel.executionTrace.length === 0) return;
+    liveTrace3D.value = [...tel.executionTrace];
+    const tools = tel.executionTrace.filter((s: any) => s.kind === 'tool').map((s: any) => String(s.slug || '').toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
+    highlightedToolSlugs.value = new Set(tools);
+    highlightedAgentSlug.value = tel.agentSlug !== 'jarvis_core' ? tel.agentSlug : null;
+    highlightedStatusColor.value = tel.success ? '#22c55e' : '#ef4444';
+    scheduleTraceCleanup(9500);
+  }
 
   // Inicializa ou sincroniza a quantidade de bolinhas azuis com o histórico da sessão
   function syncMemoryOrbsCount(count: number) {
@@ -141,7 +168,8 @@ export function useMemoryOrbs() {
       timestamp: new Date().toLocaleTimeString()
     ,
       executionTrace: fallbackTrace,
-      rotaCompleta: payload.rotaCompleta || apiResponse?.rotaCompleta || ''
+      rotaCompleta: payload.rotaCompleta || apiResponse?.rotaCompleta || '',
+      pipelineBranches: Array.isArray(payload.pipelineBranches) ? payload.pipelineBranches : (Array.isArray(apiResponse?.pipelineBranches) ? apiResponse.pipelineBranches : [])
     };
 
     if (payload.memoryStored !== false) {
@@ -213,6 +241,7 @@ export function useMemoryOrbs() {
     fetchSessionMemoryOrbs,
     spawnBlueMemoryOrb,
     registerAgentExecution,
-    drawMemoryOrbsOnCanvas
+    drawMemoryOrbsOnCanvas,
+    replayLastTrace
   };
 }
