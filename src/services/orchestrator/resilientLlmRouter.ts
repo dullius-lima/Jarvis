@@ -134,8 +134,8 @@ export async function loadVaultKeys(): Promise<Record<string, string>> {
 function isQuotaCreditOrModelError(err: any): boolean {
   const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
   const msg = String(err?.message || err?.error?.message || '').toLowerCase();
-  if ([402, 403, 404, 429, 503].includes(status)) return true;
-  return /credit|quota|billing|balance|insufficient|rate.?limit|exceeded|limit|not.?found|not exist|decommission|blocked|capacity|overloaded/.test(msg);
+  if ([402, 403, 404, 408, 429, 503, 504].includes(status)) return true;
+  return /credit|quota|billing|balance|insufficient|rate.?limit|exceeded|limit|not.?found|not exist|decommission|blocked|capacity|overloaded|timed?\s*out|timeout|etimedout|aborted/.test(msg);
 }
 
 export async function executeWithEconomicFailover(options: {
