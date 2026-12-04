@@ -17,7 +17,7 @@ export interface MemoryOrb3D {
 export interface PipelineBranchItem {
   branchId: string; index: number; subRequest: string; agentSlug: string;
   agentName: string; agentType: string; mode: 'parallel' | 'sequential';
-  status: 'ok' | 'error' | 'timeout'; durationMs: number; executedTools: string[]; steps: any[];
+  status: 'running' | 'ok' | 'error' | 'timeout'; previewText?: string; durationMs: number; executedTools: string[]; steps: any[];
 }
 export interface AgentTriggerTelemetry {
   executionTrace?: any[];
@@ -50,6 +50,51 @@ export function useMemoryOrbs() {
       liveTrace3D.value = [];
     }, ms);
   }
+  let _pipeWs: WebSocket | null = null;
+  function connectPipelineSocket(onPartialReply?: (txt: string, agentTitle: string) => void) {
+    if (typeof window === 'undefined' || (_pipeWs && _pipeWs.readyState <= 1)) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    _pipeWs = ws;
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg?.type !== 'pipeline_update') return;
+        if (msg.phase === 'start' && Array.isArray(msg.branches)) {
+          lastTelemetry.value = {
+            agentName: `Orquestração Multi-Agente (${msg.branches.length} em andamento)`,
+            agentSlug: 'fanout_parallel',
+            nodeType: 'core',
+            success: true,
+            executionTimeMs: 0,
+            memoryStored: false,
+            memoryCount: memoryOrbs.value.length,
+            timestamp: new Date().toLocaleTimeString(),
+            pipelineBranches: msg.branches,
+            executionTrace: msg.branches.map((b: any, i: number) => ({
+              step: i + 1, branchId: b.branchId, kind: 'agent', slug: b.agentSlug, name: b.agentName, parentSlug: 'jarvis_core', status: 'ok'
+            }))
+          };
+          liveTrace3D.value = lastTelemetry.value.executionTrace || [];
+          highlightedStatusColor.value = '#38bdf8';
+        } else if (msg.phase === 'branch_done' && msg.branch && lastTelemetry.value?.pipelineBranches) {
+          const list = [...lastTelemetry.value.pipelineBranches];
+          const idx = list.findIndex((b: any) => b.branchId === msg.branch.branchId || b.agentSlug === msg.branch.agentSlug);
+          if (idx >= 0) list[idx] = { ...list[idx], ...msg.branch };
+          else list.push(msg.branch);
+          lastTelemetry.value = { ...lastTelemetry.value, pipelineBranches: list };
+          const allTools = list.flatMap((b: any) => b.executedTools || []).map((t: string) => String(t).toLowerCase().replace(/[^a-z0-9]/g, ''));
+          highlightedToolSlugs.value = new Set(allTools);
+          const readyLines = list.filter((b: any) => b.status === 'ok' && b.previewText).map((b: any) => `• ${b.agentName}: ${b.previewText}`);
+          if (readyLines.length > 0 && onPartialReply) {
+            onPartialReply(readyLines.join('\n'), `⚡ Tempo real (${readyLines.length}/${list.length} concluídos)`);
+          }
+        }
+      } catch {}
+    };
+    ws.onclose = () => { _pipeWs = null; setTimeout(() => connectPipelineSocket(onPartialReply), 4000); };
+  }
+
   function replayLastTrace() {
     const tel = lastTelemetry.value;
     if (!tel || !Array.isArray(tel.executionTrace) || tel.executionTrace.length === 0) return;
@@ -242,6 +287,7 @@ export function useMemoryOrbs() {
     spawnBlueMemoryOrb,
     registerAgentExecution,
     drawMemoryOrbsOnCanvas,
-    replayLastTrace
+    replayLastTrace,
+    connectPipelineSocket
   };
 }

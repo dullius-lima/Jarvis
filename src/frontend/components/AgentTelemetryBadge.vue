@@ -21,7 +21,7 @@
           <span class="branch-request">“{{ branch.subRequest }}”</span>
           <span class="branch-mode">{{ branch.mode === 'parallel' ? '⚡ Paralelo' : '➔ Sequencial' }}</span>
           <span class="branch-status" :class="`st-${branch.status}`">
-            {{ branch.status === 'ok' ? '✅' : branch.status === 'timeout' ? '⏱️' : '❌' }} {{ formatMs(branch.durationMs) }}
+            {{ branch.status === 'running' ? '⏳ Executando...' : branch.status === 'ok' ? '✅ ' + formatMs(branch.durationMs) : branch.status === 'timeout' ? '⏱️ Timeout' : '❌ Erro' }}
           </span>
         </div>
         <div class="branch-flow">
@@ -33,6 +33,7 @@
             <span class="node-chip node-tool">🔧 {{ tool }}</span>
           </template>
         </div>
+        <div v-if="branch.previewText" style="font-size:.71rem;color:#cbd5e1;opacity:.9;padding-top:2px;">{{ branch.previewText }}</div>
       </div>
     </div>
 

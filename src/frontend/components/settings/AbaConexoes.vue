@@ -22,7 +22,9 @@
         <p class="agent-desc">{{ conn.description || 'Sem descrição.' }}</p>
 
         <div class="form-group">
-          <label>API Key / Token de Acesso</label>
+          <label style="display:block;font-size:11px;color:#38bdf8;margin:6px 0 3px;font-weight:600;">Descrição (Quando o Subagente deve usar esta Tool)</label>
+      <textarea v-model="conn.description" rows="2" placeholder="Descreva exatamente quando e para que o subagente deve acionar esta tool..." style="width:100%;background:#090d16;border:1px solid #334155;border-radius:6px;color:#e2e8f0;padding:6px 8px;font-size:11.5px;margin-bottom:8px;resize:vertical;"></textarea>
+      <label>API Key / Token de Acesso</label>
           <input type="password" v-model="conn.api_key" class="input-field" placeholder="Token ou Chave..." />
         </div>
 

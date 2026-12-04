@@ -256,8 +256,7 @@ export async function executarEsteiraEspecialistas(
             function: {
               name: cleanId,
               description:
-                conn?.description ||
-                `Executa a ferramenta ou integração ${conn?.name || cleanId}.`,
+                (conn?.description || conn?.config?.description || '').trim() || `Executa a ferramenta ${conn?.name || cleanId}.`,
               parameters: {
                 type: 'object',
                 properties: {
@@ -438,7 +437,9 @@ export async function executarEsteiraEspecialistas(
           content: `${contextoEnriquecidoSubagente}
 
 REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
-1. Você possui acesso direto às ferramentas: [${enabledTools.join(', ')}].
+1. [FERRAMENTAS AUTORIZADAS — USE EXCLUSIVAMENTE ESTAS]:
+${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c = buscarConectorResiliente(tId, map); const desc = (c?.description || c?.config?.description || 'Sem descrição').trim(); return `   - ${cid}: ${desc}`; }).join('\n') || '   - Nenhuma ferramenta externa.'}
+   Escolha SEMPRE a ferramenta cuja descrição corresponde exatamente à ação pedida (ex: leitura/sensor vs. acionamento/envio).
 2. Se você for o Especialista SQL / MCP PostgreSQL, passe sempre consultas SQL válidas no parâmetro "sql" (ex: SELECT nome, telefone, apelidos FROM contatos_agenda;).
 3. Utilize os dados em [DADOS JÁ COLETADOS PELOS AGENTES ANTERIORES NESTA CADEIA] ou [CONTACTOS SALVOS NA AGENDA] sempre que disponíveis.
 4. Para acionar mais de uma lâmpada ou dispositivo no mesmo cómodo, envie ambos os IDs separados por vírgula em "entity_id" ou realize chamadas separadas.
@@ -547,7 +548,14 @@ REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
                 message: `Tarefa encaminhada para o subagente ${subAlvo.name} na sequência imediata.`
               };
             } else {
-              resultadoTool = await executarFerramentaVinculada(
+              // STRICT_TOOL_ALLOWLIST
+                const _allowedNorm = new Set(enabledTools.map((t: string) => sanitizeToolName(t)));
+                if (_allowedNorm.size > 0 && !_allowedNorm.has(fnName)) {
+                  resultadoTool = {
+                    status: 'error',
+                    error: `Ferramenta "${fnName}" não está habilitada neste especialista. Use SOMENTE uma das permitidas: [${Array.from(_allowedNorm).join(', ')}].`
+                  };
+                } else resultadoTool = await executarFerramentaVinculada(
                 fnName,
                 fnArgs,
                 typeof promptText === 'string' ? promptText : userPrompt,

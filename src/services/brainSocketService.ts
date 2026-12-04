@@ -117,6 +117,16 @@ export function emitNeuroPulse(event: BrainLinkEvent) {
   }
 }
 
+export function emitPipelineEvent(event: Record<string, any>) {
+  if (clients.size === 0) return;
+  const payload = JSON.stringify({ type: 'pipeline_update', ...event, timestamp: new Date().toISOString() });
+  for (const client of clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      try { client.send(payload); } catch {}
+    }
+  }
+}
+
 export const emitBrainPulse = emitNeuroPulse;
 export const emitBrainLinkEvent = emitNeuroPulse;
 export const emitBrainEvent = emitNeuroPulse;

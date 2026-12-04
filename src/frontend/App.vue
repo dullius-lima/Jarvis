@@ -248,7 +248,8 @@ const {
   lastTelemetry, highlightedAgentSlug, highlightedStatusColor,
   highlightedToolSlugs,
   fetchSessionMemoryOrbs, registerAgentExecution, drawMemoryOrbsOnCanvas,
-  replayLastTrace
+  replayLastTrace,
+  connectPipelineSocket
 } = useMemoryOrbs();
 
 const {
@@ -425,6 +426,9 @@ async function bootAuthenticatedUniverse() {
   sessionId.value = localStorage.getItem('jarvis_active_session_id') || sessionId.value;
   await fetchSessionMemoryOrbs(sessionId.value);
   startNeuralCanvasLoop();
+  connectPipelineSocket((partialTxt, partialAgent) => {
+    if (isProcessing.value) lastResponse.value = { agent: partialAgent, text: partialTxt, executionTimeMs: 0 };
+  });
 
   if (refreshIntervalId) clearInterval(refreshIntervalId);
   refreshIntervalId = setInterval(() => {
