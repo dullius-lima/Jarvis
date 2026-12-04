@@ -93,34 +93,18 @@ export async function upsertKnowledgeTriplet(input: UpsertTripletInput) {
 }
 
 export async function queryRelevantSubgraph(userPrompt: string, limit = 15): Promise<string> {
-  const tokens = Array.from(
-    new Set(
-      normalizeEntityKey(userPrompt)
-        .split('_')
-        .filter((t) => t.length >= 3)
-    )
-  ).slice(0, 12);
-
-  if (tokens.length === 0) return '';
-
-  const patterns = tokens.map((t) => `%${t}%`);
-  const edgesRes = await pool
-    .query(
-      `SELECT e.relation, s.label AS source_label, s.entity_type AS source_type, s.properties AS source_props,
-              t.label AS target_label, t.entity_type AS target_type, t.properties AS target_props
-       FROM knowledge_edges e
-       JOIN knowledge_nodes s ON s.entity_key = e.source_key
-       JOIN knowledge_nodes t ON t.entity_key = e.target_key
-       WHERE e.source_key ILIKE ANY($1) OR e.target_key ILIKE ANY($1)
-          OR translate(LOWER(s.label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) OR translate(LOWER(t.label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1)
-       ORDER BY e.weight DESC, e.updated_at DESC
-       LIMIT $2;`,
-      [patterns, limit]
-    )
-    .catch(() => ({ rows: [] as any[] }));
-
-  const nodesRes=await pool.query("SELECT label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR translate(LOWER(label),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) OR translate(LOWER(properties::text),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE ANY($1) ORDER BY mention_count DESC,updated_at DESC LIMIT $2;",[patterns,limit]).catch(()=>({rows:[] as any[]}));
-  const rels=edgesRes.rows.map((r:any)=>"- ("+r.source_type+") "+r.source_label+" --["+r.relation+"]--> ("+r.target_type+") "+r.target_label);
-  const nos=nodesRes.rows.map((n:any)=>"- ("+n.entity_type+") "+n.label+" "+JSON.stringify(n.properties||{}));
-  return Array.from(new Set([...rels,...nos])).join("\n");
+  const st = new Set(['que','para','com','dos','das','uma','como','qual','quais','onde','quem','sobre','jarvis','favor']);
+  const raw = normalizeEntityKey(userPrompt).split('_');
+  const tok = Array.from(new Set(raw.filter((t) => t.length >= 3 && !st.has(t)))).slice(0, 12);
+  if (raw.some((t) => ['eu','meu','minha'].includes(t)) && !tok.includes('matheus')) tok.unshift('matheus');
+  if (!tok.length) return '';
+  const pats = tok.map((t) => `%${t}%`);
+  const tr = (c: string) => `translate(LOWER(${c}),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc')`;
+  const sel = 'SELECT e.source_key,e.target_key,e.relation,s.label sl,s.entity_type st,s.properties sp,t.label tl,t.entity_type tt,t.properties tp FROM knowledge_edges e JOIN knowledge_nodes s ON s.entity_key=e.source_key JOIN knowledge_nodes t ON t.entity_key=e.target_key';
+  const e1 = await pool.query(`${sel} WHERE e.source_key ILIKE ANY($1) OR e.target_key ILIKE ANY($1) OR e.relation ILIKE ANY($1) OR ${tr('s.label')} LIKE ANY($1) OR ${tr('t.label')} LIKE ANY($1) ORDER BY e.weight DESC LIMIT $2;`, [pats, limit]).catch(() => ({ rows: [] as any[] }));
+  const n1 = await pool.query(`SELECT entity_key,label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR ${tr('label')} LIKE ANY($1) OR ${tr('properties::text')} LIKE ANY($1) ORDER BY mention_count DESC LIMIT $2;`, [pats, limit]).catch(() => ({ rows: [] as any[] }));
+  const sd = new Set<string>([...e1.rows.flatMap((r: any) => [r.source_key, r.target_key]), ...n1.rows.map((n: any) => n.entity_key)]);
+  const e2 = sd.size ? (await pool.query(`${sel} WHERE e.source_key=ANY($1) OR e.target_key=ANY($1) ORDER BY e.weight DESC LIMIT $2;`, [[...sd].slice(0, 20), limit]).catch(() => ({ rows: [] as any[] }))).rows : [];
+  const fp = (o: any) => (o && Object.keys(o).length ? ' ' + JSON.stringify(o) : '');
+  return Array.from(new Set([...[...e1.rows, ...e2].map((r: any) => `- (${r.st}) ${r.sl}${fp(r.sp)} --[${r.relation}]--> (${r.tt}) ${r.tl}${fp(r.tp)}`), ...n1.rows.map((n: any) => `- (${n.entity_type}) ${n.label}${fp(n.properties)}`)])).slice(0, limit * 2).join('\n');
 }

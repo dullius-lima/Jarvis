@@ -41,7 +41,7 @@ export async function montarContextoEConexoes(
       )
       .catch(() => ({ rows: [] as any[] })),
     pool
-      .query(`SELECT nome, telefone, apelidos FROM contatos_agenda ORDER BY nome ASC LIMIT 100;`)
+      .query(`SELECT nome,telefone,apelidos FROM contatos_agenda WHERE LOWER(nome) IN ('matheus','mae','amor','estefana','clair','amanda','jorginho') OR EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(translate(LOWER($1),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc'),'[^a-z0-9]+')) w WHERE length(w)>=3 AND w NOT IN ('que','para','com','dos','das','uma','como','qual','onde','jarvis') AND (translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%' OR translate(LOWER(COALESCE(array_to_string(apelidos,' '),'')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%')) ORDER BY nome ASC LIMIT 20;`,[userPrompt])
       .catch(() => ({ rows: [] as any[] })),
     pool
       .query(
