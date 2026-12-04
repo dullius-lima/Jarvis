@@ -159,22 +159,22 @@
       </div>
 
       <div v-else class="long-term-grid">
-        <div v-for="doc in memoriasLongoPrazo" :key="doc.id" class="long-term-card">
+        <div v-for="doc in memoriasLongoPrazo" :key="doc.sample_id || doc.id" class="long-term-card">
           <div class="episodic-card-header">
             <div>
               <span class="category-badge" style="background: rgba(34, 197, 94, 0.15); color: #4ade80;">
                 {{ doc.category || 'permanente' }}
               </span>
-              <h4>{{ doc.title || 'Documento Permanente #' + doc.id }}</h4>
+              <span v-if="doc.chunks > 1" class="category-badge" style="margin-left:6px;background:rgba(56,189,248,.15);color:#38bdf8;">{{ doc.chunks }} blocos</span><span v-if="doc.embedding_model" class="category-badge" style="margin-left:6px;background:rgba(168,85,247,.15);color:#c084fc;">{{ doc.embedding_model }}</span><h4>{{ doc.doc_name || doc.title || ("Doc #" + (doc.sample_id || doc.id)) }}</h4>
             </div>
-            <small style="color: #64748b;">{{ formatarData(doc.created_at) }}</small>
+            <small style="color: #64748b;">{{ formatarData(doc.last_updated || doc.created_at) }}</small>
           </div>
 
-          <p class="episodic-content">{{ doc.content }}</p>
+          <p class="episodic-content">{{ doc.preview || doc.content }}</p>
 
           <div class="episodic-actions">
-            <button @click="excluirDocumentoLongoPrazo(doc.id)" class="btn-danger">
-              🗑️ Remover do RAG
+            <button @click="excluirDocumentoLongoPrazo(doc)" class="btn-danger">
+              🗑️ {{ doc.is_file && doc.chunks > 1 ? 'Remover (' + doc.chunks + ' blocos)' : 'Remover do RAG' }}
             </button>
           </div>
         </div>
@@ -235,11 +235,11 @@
 
     <!-- DOCUMENT LOADER VISUAL (PDF, CSV, DOCX, TXT) -->
     <div v-if="nivelMemoriaAtivo === 'longo'" style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;margin:12px 0;">
-      <strong style="color:#38bdf8;font-size:13px;">📄 Document Loader Visual (PDF, CSV, DOCX e TXT para o RAG)</strong>
+      <strong style="color:#38bdf8;font-size:13px;">📄 Document Loader Visual (PDF, DOCX, PPTX, CSV, TXT, MD, JSON, HTML e Codigo - 1536D)</strong>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center;">
-        <input type="file" accept=".pdf,.csv,.docx,.txt,.md,.json" @change="selecionarDocRag" style="font-size:12px;color:#cbd5e1;" />
+        <input type="file" accept=".pdf,.docx,.pptx,.csv,.txt,.md,.json,.html,.htm,.ts,.js,.py,.sql,.log" @change="selecionarDocRag" style="font-size:12px;color:#cbd5e1;" />
         <input v-model="docCategoria" placeholder="Categoria (ex: b3, contratos)" style="background:#020617;color:#fff;border:1px solid #334155;padding:6px 8px;border-radius:6px;font-size:12px;" />
-        <button type="button" :disabled="!docBase64 || enviandoDocRag" @click="enviarDocRag" style="background:#0284c7;color:#fff;border:none;padding:6px 12px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;">
+        <select v-model.number="docChunkSize" style="background:#020617;color:#fff;border:1px solid #334155;padding:6px;border-radius:6px;font-size:12px;"><option :value="1000">1000 chars</option><option :value="1500">1500 chars</option><option :value="2000">2000 chars</option></select><button type="button" :disabled="!docBase64 || enviandoDocRag" @click="enviarDocRag" style="background:#0284c7;color:#fff;border:none;padding:6px 12px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;">
           {{ enviandoDocRag ? '⏳ Fatiando...' : '🚀 Fatiar & Indexar' }}
         </button>
         <span v-if="statusDocRag" style="font-size:11px;color:#38bdf8;">{{ statusDocRag }}</span>
@@ -404,37 +404,20 @@ const carregandoLongoPrazo = ref(false);
 async function carregarMemoriasLongoPrazo() {
   carregandoLongoPrazo.value = true;
   try {
-    const res = await fetch('/api/v1/connectors/query-db', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: 'SELECT id, title, category, content, created_at FROM vector_documents ORDER BY created_at DESC LIMIT 50;'
-      })
-    });
-    const json = await res.json();
-    memoriasLongoPrazo.value = json.rows || json.data || [];
-  } catch (err) {
-    console.warn('Falha ao buscar memórias de longo prazo:', err);
-  } finally {
-    carregandoLongoPrazo.value = false;
-  }
+    const r = await fetch('/api/v1/docs-ssh/rag/files');
+    const j = await r.json();
+    memoriasLongoPrazo.value = j.success && Array.isArray(j.data) ? j.data : [];
+  } catch (e) { console.warn(e); } finally { carregandoLongoPrazo.value = false; }
 }
-
-async function excluirDocumentoLongoPrazo(id: number) {
-  if (!confirm('Deseja remover este registro do RAG?')) return;
+async function excluirDocumentoLongoPrazo(d: any) {
+  const isF = d && typeof d === 'object' && d.is_file && d.doc_name;
+  const lbl = d && typeof d === 'object' ? (d.doc_name || d.title || d.sample_id || d.id) : d;
+  if (!confirm(isF ? 'Remover ficheiro "' + lbl + '" (' + (d.chunks || 1) + ' blocos)?' : 'Remover "' + lbl + '" do RAG?')) return;
   try {
-    await fetch('/api/v1/connectors/query-db', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: 'DELETE FROM vector_documents WHERE id = $1;',
-        params: [id]
-      })
-    });
+    const url = isF ? '/api/v1/docs-ssh/rag/by-file?fileName=' + encodeURIComponent(d.doc_name) : '/api/v1/docs-ssh/rag/documents/' + (d?.sample_id || d?.id || d);
+    await fetch(url, { method: 'DELETE' });
     await carregarMemoriasLongoPrazo();
-  } catch (err: any) {
-    alert('Falha ao excluir: ' + err.message);
-  }
+  } catch (e: any) { alert('Erro: ' + e.message); }
 }
 
 function formatarData(dt: string) {
@@ -451,7 +434,7 @@ onMounted(async () => {
 });
 
 const candidatosConsolidacao = ref<any[]>([]);
-const docNome = ref(''); const docBase64 = ref(''); const docCategoria = ref('geral');
+const docChunkSize = ref(1500); const docNome = ref(''); const docBase64 = ref(''); const docCategoria = ref('geral');
 const enviandoDocRag = ref(false); const statusDocRag = ref('');
 
 async function carregarCandidatosConsolidacao() {
@@ -470,64 +453,13 @@ function selecionarDocRag(e: Event) {
 async function enviarDocRag() {
   if (!docBase64.value) return; enviandoDocRag.value = true; statusDocRag.value = 'Processando chunks...';
   try {
-    const r = await fetch('/api/v1/docs-ssh/rag/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName: docNome.value, contentBase64: docBase64.value, category: docCategoria.value }) });
+    const r = await fetch('/api/v1/docs-ssh/rag/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName: docNome.value, contentBase64: docBase64.value, category: docCategoria.value || "geral", chunkSize: docChunkSize.value, chunkOverlap: 200, replaceExisting: true }) });
     const j = await r.json(); statusDocRag.value = j.success ? `✅ ${j.message}` : `❌ ${j.error}`;
     if (j.success && typeof carregarMemoriasLongoPrazo === 'function') await carregarMemoriasLongoPrazo();
   } catch (err: any) { statusDocRag.value = `❌ ${err.message}`; } finally { enviandoDocRag.value = false; }
 }
 carregarCandidatosConsolidacao();
 
-
-const docRagNome = ref('');
-const docRagBase64 = ref('');
-const docRagCategoria = ref('fisiologia');
-const docRagChunkSize = ref(1500);
-const docRagLoading = ref(false);
-const docRagStatus = ref('');
-
-function selecionarArquivoRagLongo(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  docRagNome.value = file.name;
-  docRagStatus.value = `📎 Arquivo selecionado: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
-  const reader = new FileReader();
-  reader.onload = () => {
-    docRagBase64.value = String(reader.result || '');
-  };
-  reader.readAsDataURL(file);
-}
-
-async function enviarArquivoRagLongo() {
-  if (!docRagBase64.value || !docRagNome.value) return;
-  docRagLoading.value = true;
-  docRagStatus.value = '⏳ Extraindo texto e dividindo em blocos na memória de longo prazo...';
-  try {
-    const res = await fetch('/api/v1/docs-ssh/rag/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fileName: docRagNome.value,
-        contentBase64: docRagBase64.value,
-        category: docRagCategoria.value || 'geral',
-        chunkSize: docRagChunkSize.value,
-        chunkOverlap: 200
-      })
-    });
-    const json = await res.json();
-    if (json.success) {
-      docRagStatus.value = `✅ ${json.message}`;
-      docRagBase64.value = '';
-      if (typeof promoverParaLongoPrazo === 'function') await promoverParaLongoPrazo();
-    } else {
-      docRagStatus.value = `❌ Erro: ${json.error || 'Falha ao processar arquivo.'}`;
-    }
-  } catch (err: any) {
-    docRagStatus.value = `❌ Falha na requisição: ${err.message}`;
-  } finally {
-    docRagLoading.value = false;
-  }
-}
 
 const regrasConduta = ref<any[]>([]);
 const rodandoJanitor = ref(false);
