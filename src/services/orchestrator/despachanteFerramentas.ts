@@ -274,7 +274,7 @@ export async function processarChamadasDeFerramentas(params: {
         triggeredNodeType = "core";
         toolsUsadas.push("registrar_grafo_conhecimento");
         trilhaExecucao.push({ step: trilhaExecucao.length + 1, kind: "tool", slug: "registrar_grafo_conhecimento", name: "Grafo Relacional", nodeType: "core", parentSlug: "jarvis_core", status: resGrafo.success ? "ok" : "error" });
-        saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: "registrar_grafo_conhecimento", agentName: "Grafo de Conhecimento Relacional", result: resGrafo });
+        saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: "registrar_grafo_conhecimento", agentName: "Grafo de Conhecimento Relacional", result: resGrafo.success ? resGrafo : { success: false, erro_persistencia: true, message: `FALHA AO GRAVAR NO GRAFO: ${resGrafo.message || 'erro desconhecido'}. NÃO afirme que foi gravado; informe a falha ao usuário.` } });
         continue;
       }
       if (fnName === 'gerenciar_memoria_cognitiva') {
