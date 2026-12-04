@@ -104,6 +104,7 @@ export async function processarExecucaoWorkflow(
 ) {
 
   const trilhaGlobalTurno: any[] = [];
+  let pipelineBranchesFinal: any[] = [];
   let passosRotaFinal: any[] = [];
   let rotaCompletaTexto = '🧠 JARVIS';
   const inicioExecucao = Date.now();
@@ -646,6 +647,7 @@ export async function processarExecucaoWorkflow(
         triggeredAgentId = resultadoDespacho.triggeredAgentId;
         triggeredNodeType = resultadoDespacho.triggeredNodeType;
         executedTools = resultadoDespacho.executedTools || [];
+      if (Array.isArray((resultadoDespacho as any).pipelineBranches)) pipelineBranchesFinal.push(...(resultadoDespacho as any).pipelineBranches);
       }
     } else {
       // 5.1 Heurística de Memória
@@ -934,7 +936,9 @@ export async function processarExecucaoWorkflow(
       }
       passosRotaFinal = semConsecutivos.map((it, idx) => ({ ...it, step: idx + 1 }));
     }
-    rotaCompletaTexto = ['🧠 JARVIS', ...passosRotaFinal.map((p: any) => `${p.kind === 'tool' ? '🔧' : '🤖'} ${p.name || p.slug}`)].join(' ➔ ');
+    rotaCompletaTexto = pipelineBranchesFinal.length > 1
+      ? '🧠 JARVIS ➔ ' + pipelineBranchesFinal.map((b: any, idx: number) => `[${idx + 1}: ${b.subRequest}] 🤖 ${b.agentName}${b.executedTools?.length ? ' ➔ 🔧 ' + b.executedTools.join(', ') : ''}`).join('  |  ')
+      : ['🧠 JARVIS', ...passosRotaFinal.map((p: any) => `${p.kind === 'tool' ? '🔧' : '🤖'} ${p.name || p.slug}`)].join(' ➔ ');
     console.log('[ROTA COMPLETA]', rotaCompletaTexto);
     Promise.allSettled([
       pool.query(
@@ -973,6 +977,9 @@ export async function processarExecucaoWorkflow(
       agentId: triggeredAgentId,
       nodeType: triggeredNodeType,
       executedTools: Array.from(new Set(executedTools)),
+      executionTrace: passosRotaFinal,
+      rotaCompleta: rotaCompletaTexto,
+      pipelineBranches: pipelineBranchesFinal,
       memoryStored: true,
       memoryCount: dadosContexto.historicoLinhas + 2,
       identity: activeSpeakerName,

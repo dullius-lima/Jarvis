@@ -38,6 +38,7 @@ export async function processarChamadasDeFerramentas(params: {
   toolsCatalogoOrquestrador?: any[];
 }) {
   const trilhaExecucao: any[] = [];
+  const pipelineBranches: any[] = [];
   const {
     toolCalls,
     configuracaoCerebro,
@@ -509,6 +510,9 @@ export async function processarChamadasDeFerramentas(params: {
     (!blk.has(alvo) ? agentesAtivos.find((a: any) => { const sl = normalizar(a.slug); return sl.length >= 6 && !blk.has(sl) && alvo.includes(sl); }) : undefined);
 
       if (agenteCorrespondente) {
+        const _tSeqBranch = Date.now(); // __SEQ_BRANCH_TRACK__
+        const _seqBranchId = `ramo_${pipelineBranches.length + 1}`;
+        const _seqSubLabel = String(argsParsed.sub_request_label || argsParsed.task_details || userPrompt).split('\n')[0].trim().slice(0, 72);
         const agenteComTempo = {
           ...agenteCorrespondente,
           system_prompt: `${agenteCorrespondente.system_prompt || ''}\n${contextoTemporal}`
@@ -533,11 +537,26 @@ export async function processarChamadasDeFerramentas(params: {
 
         const toolsDaCadeia = resultadoCadeia.flatMap((elo: any) => elo.executedTools || []);
         toolsUsadas.push(...toolsDaCadeia);
+        const _seqUniqueTools = Array.from(new Set(toolsDaCadeia));
+        const _seqSteps: any[] = [];
+        pipelineBranches.push({
+          branchId: _seqBranchId,
+          index: pipelineBranches.length + 1,
+          subRequest: _seqSubLabel,
+          agentSlug: agenteCorrespondente.slug,
+          agentName: agenteCorrespondente.name,
+          agentType: agenteCorrespondente.agent_type || 'llm',
+          mode: 'sequential',
+          status: 'ok',
+          durationMs: Date.now() - _tSeqBranch,
+          executedTools: _seqUniqueTools,
+          steps: _seqSteps
+        });
 
         for (const elo of resultadoCadeia) {
           if (Array.isArray(elo.traceSteps) && elo.traceSteps.length > 0) {
             for (const st of elo.traceSteps) {
-              trilhaExecucao.push({ ...st, step: trilhaExecucao.length + 1 });
+              const _stObj = { ...st, step: trilhaExecucao.length + 1, branchId: _seqBranchId, subRequest: _seqSubLabel, mode: 'sequential' }; trilhaExecucao.push(_stObj); _seqSteps.push(_stObj);
             }
           } else {
             trilhaExecucao.push({
@@ -823,12 +842,19 @@ Consolide os resultados dos especialistas em uma resposta natural, direta e flui
     }
   }
 
+  // __FORCE_MULTI_TITLE__
+  if (pipelineBranches.length > 1) {
+    triggeredAgentName = `Orquestração Multi-Agente (${pipelineBranches.length} solicitações)`;
+    triggeredAgentId = 'fanout_parallel';
+    triggeredNodeType = 'core';
+  }
   return {
     textoFinal,
     triggeredAgentName,
     triggeredAgentId,
     triggeredNodeType,
     executedTools: Array.from(new Set(toolsUsadas)),
-    executionTrace: trilhaExecucao
+    executionTrace: trilhaExecucao,
+    pipelineBranches
   };
 }
