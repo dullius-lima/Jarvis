@@ -34,6 +34,26 @@ public class JarvisVoiceService extends Service {
     private volatile boolean ttsReady = false;
     private volatile boolean running = true;
     private volatile boolean isSpeaking = false;
+    private final java.util.concurrent.atomic.AtomicInteger speakSeq = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile android.media.MediaPlayer activeBargeInPlayer = null;
+
+    public void stopSpeakingNow() {
+        speakSeq.incrementAndGet();
+        isSpeaking = false;
+        Runnable killer = () -> {
+            android.media.MediaPlayer p = activeBargeInPlayer;
+            activeBargeInPlayer = null;
+            if (p != null) {
+                try { if (p.isPlaying()) p.stop(); } catch (Exception ignored) {}
+                try { p.release(); } catch (Exception ignored) {}
+            }
+            try { if (tts != null) tts.stop(); } catch (Exception ignored) {}
+        };
+        if (mainHandler != null) mainHandler.post(killer);
+        else killer.run();
+    }
+
+
     private volatile long forceAwakeUntil = 0L;
     private volatile long continuousUntil = 0L;
 
@@ -56,6 +76,7 @@ public class JarvisVoiceService extends Service {
   public static void wakeNow() {
         if (SensitiveAppGuard.isProtectedNow()) return;
         if (instance != null) {
+            if (instance.isSpeaking) { instance.stopSpeakingNow(); return; }
             instance.forceAwakeUntil = System.currentTimeMillis() + 9000L;
             instance.playChime(true);
             JarvisFloatingOrbManager.setOrbState("active");
@@ -197,7 +218,7 @@ public class JarvisVoiceService extends Service {
                     else if ("noisy".equals(sMode)) prefSensitivity = 0.9f;
                     else prefSensitivity = 1.4f;
                 }
-                prefGain = Math.max(1.20f, Math.min(2.05f, 1.05f + (prefSensitivity * 0.35f)));
+                prefGain = Math.max(0.75f, Math.min(1.05f, 0.72f + (prefSensitivity * 0.14f)));
             } catch (Exception ignored) {}
             try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
         }
@@ -246,7 +267,7 @@ public class JarvisVoiceService extends Service {
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
                     if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = null; Thread.sleep(400L); continue; }
                     try {
-                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(true);
+                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(false);
                         if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.getAudioSessionId()).setEnabled(true);
                         if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.getAudioSessionId()).setEnabled(true);
                     } catch (Exception ignored) {}
@@ -284,12 +305,12 @@ public class JarvisVoiceService extends Service {
                 if (rms >= threshold) consecutiveSpeechChunks++;
                 else consecutiveSpeechChunks = 0;
 
-                boolean sustainedSpeech = (consecutiveSpeechChunks >= 3);
+                boolean sustainedSpeech = (consecutiveSpeechChunks >= 2);
 
                 if (!forced && !localWakeHit && !sustainedSpeech) {
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
                     preRoll.addLast(pcmBytes);
-                    while (preRoll.size() > 6) preRoll.removeFirst(); // 1.0s pré-buffer completo
+                    while (preRoll.size() > 10) preRoll.removeFirst(); // 1.0s pré-buffer completo
                     continue;
                 }
 
@@ -371,7 +392,7 @@ public class JarvisVoiceService extends Service {
             c.setRequestProperty("x-device-id", devId);
             c.setRequestProperty("x-device-token", devTok);
             c.setConnectTimeout(5000);
-            c.setReadTimeout(65000);
+            c.setReadTimeout(50000);
             c.setDoOutput(true);
             c.getOutputStream().write(body.toString().getBytes("UTF-8"));
 
@@ -415,11 +436,12 @@ public class JarvisVoiceService extends Service {
             else JarvisFloatingOrbManager.setOrbState("idle");
             return;
         }
+        final int mySpeakSeq = speakSeq.incrementAndGet();
         isSpeaking = true;
         JarvisFloatingOrbManager.setOrbState("active");
         mainHandler.post(() -> {
             Runnable onDone = () -> {
-                isSpeaking = false;
+                isSpeaking = false; activeBargeInPlayer = null;
                 if (System.currentTimeMillis() < continuousUntil && !SensitiveAppGuard.isProtectedNow()) {
                     JarvisFloatingOrbManager.setOrbState("active");
                 } else {
@@ -431,6 +453,7 @@ public class JarvisVoiceService extends Service {
                     File f = File.createTempFile("jv_ph_", ".mp3", getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(Base64.decode(audioB64, Base64.DEFAULT)); }
                     MediaPlayer mp = new MediaPlayer();
+        activeBargeInPlayer = mp;
                     mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
                     mp.setDataSource(f.getAbsolutePath());
                     mp.setOnCompletionListener(m -> { m.release(); f.delete(); onDone.run(); });
@@ -446,7 +469,7 @@ public class JarvisVoiceService extends Service {
                     });
                     mp.prepare();
                     mp.start();
-                    mainHandler.postDelayed(() -> { if (isSpeaking) onDone.run(); }, 25000L);
+                    mainHandler.postDelayed(() -> { if (isSpeaking && speakSeq.get() == mySpeakSeq) onDone.run(); }, Math.min(120000L, Math.max(45000L, clean.length() * 100L)));
                     return;
                 } catch (Exception ignored) {}
             }
