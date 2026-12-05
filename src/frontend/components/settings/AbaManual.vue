@@ -82,6 +82,45 @@
         </div>
       </div>
     </div>
+  
+    <section class="dl-manual-card">
+      <div class="dl-head">
+        <div>
+          <h3>📥 Central de Downloads &amp; Instaladores por Dispositivo</h3>
+          <p>Hospedados diretamente na sua VM Oracle. Gere o código <code>JRV-XXXX-XXXX</code> na aba <strong>📱 Dispositivos</strong> e vincule cada aparelho:</p>
+        </div>
+      </div>
+      <div class="dl-grid">
+        <div class="dl-item">
+          <span class="dl-badge">📱 Celular &amp; Tablet Android</span>
+          <strong>JARVIS Core (jarvis.apk)</strong>
+          <p>Assistente digital, Acessibilidade, Câmera Headless e Globo 3D flutuante.</p>
+          <a href="http://163.176.111.18/download/jarvis.apk" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
+        </div>
+        <div class="dl-item">
+          <span class="dl-badge">📺 Smart TV (Android / Google TV)</span>
+          <strong>JARVIS TV (jarvis-tv.apk)</strong>
+          <p>Modo controle remoto (Leanback) sem sobreposição flutuante em filmes.</p>
+          <a href="http://163.176.111.18/download/jarvis-tv.apk" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
+        </div>
+        <div class="dl-item">
+          <span class="dl-badge">⌚ Smartwatch (Galaxy Watch / Wear OS)</span>
+          <strong>JARVIS Watch (jarvis-watch.apk)</strong>
+          <p>Interface circular AMOLED sob demanda para economia máxima de bateria.</p>
+          <a href="http://163.176.111.18/download/jarvis-watch.apk" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
+        </div>
+        <div class="dl-item">
+          <span class="dl-badge">💻 PC &amp; Notebook Windows</span>
+          <strong>Agente Malha Windows (.bat / .mjs)</strong>
+          <p>Controle de abas, pastas, aplicativos, clique e captura de tela via WebSocket.</p>
+          <div class="dl-row-btns">
+            <a href="http://163.176.111.18/download/iniciar-jarvis-pc.bat" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
+            <a href="http://163.176.111.18/download/jarvis-pc-agent.mjs" download class="dl-btn-sec">📄 .mjs</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
   </div>
 </template>
 
@@ -684,4 +723,18 @@ function recolherTodos() {
   font-size: 0.8rem;
   color: #94a3b8;
 }
+
+.dl-manual-card { margin-top: 8px; background: rgba(15, 23, 42, 0.9); border: 1.5px solid rgba(34, 211, 238, 0.4); border-radius: 14px; padding: 16px; color: #f1f5f9; }
+.dl-head h3 { margin: 0 0 6px; font-size: 1.02rem; color: #22d3ee; }
+.dl-head p { margin: 0 0 12px; font-size: 0.84rem; color: #94a3b8; }
+.dl-head code { background: #020617; color: #38bdf8; padding: 2px 6px; border-radius: 4px; }
+.dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.dl-item { background: rgba(30, 41, 59, 0.72); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.dl-badge { align-self: flex-start; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.4); color: #6ee7b7; font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.dl-item strong { font-size: 0.9rem; color: #f8fafc; }
+.dl-item p { margin: 0; font-size: 0.78rem; color: #94a3b8; line-height: 1.4; flex: 1; }
+.dl-row-btns { display: flex; gap: 6px; }
+.dl-btn { display: inline-block; text-align: center; background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 8px 10px; border-radius: 8px; margin-top: 4px; }
+.dl-btn-sec { display: inline-block; text-align: center; background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8; text-decoration: none; font-size: 0.78rem; font-weight: 700; padding: 8px 10px; border-radius: 8px; margin-top: 4px; }
+
 </style>
