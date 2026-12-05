@@ -39,13 +39,17 @@ public class JarvisVoiceService extends Service {
 
     public void stopSpeakingNow() {
         isSpeaking = false;
-        android.media.MediaPlayer p = activeBargeInPlayer;
-        activeBargeInPlayer = null;
-        if (p != null) {
-            try { if (p.isPlaying()) p.stop(); } catch (Exception ignored) {}
-            try { p.release(); } catch (Exception ignored) {}
-        }
-        try { if (tts != null) tts.stop(); } catch (Exception ignored) {}
+        Runnable killer = () -> {
+            android.media.MediaPlayer p = activeBargeInPlayer;
+            activeBargeInPlayer = null;
+            if (p != null) {
+                try { if (p.isPlaying()) p.stop(); } catch (Exception ignored) {}
+                try { p.release(); } catch (Exception ignored) {}
+            }
+            try { if (tts != null) tts.stop(); } catch (Exception ignored) {}
+        };
+        if (mainHandler != null) mainHandler.post(killer);
+        else killer.run();
     }
 
     private void startBargeInMonitor() {
@@ -55,17 +59,34 @@ public class JarvisVoiceService extends Service {
             android.media.AudioRecord bRec = null;
             android.media.audiofx.AcousticEchoCanceler aec = null;
             try {
-                Thread.sleep(550L);
+                // 1. Aguarda o áudio realmente começar a tocar (evita calibrar no silêncio)
+                long waitStart = System.currentTimeMillis();
+                while (isSpeaking && (System.currentTimeMillis() - waitStart) < 3000L) {
+                    boolean playing = false;
+                    try {
+                        android.media.MediaPlayer mpRef = activeBargeInPlayer;
+                        if (mpRef != null && mpRef.isPlaying()) playing = true;
+                    } catch (Exception ignored) {}
+                    try {
+                        if (!playing && tts != null && tts.isSpeaking()) playing = true;
+                    } catch (Exception ignored) {}
+                    if (playing) break;
+                    Thread.sleep(100L);
+                }
                 if (!isSpeaking) return;
+                Thread.sleep(250L);
+                if (!isSpeaking) return;
+
                 int bSr = 16000;
                 int bMin = android.media.AudioRecord.getMinBufferSize(
                         bSr,
                         android.media.AudioFormat.CHANNEL_IN_MONO,
                         android.media.AudioFormat.ENCODING_PCM_16BIT);
                 if (bMin <= 0) return;
-                int chunk = Math.max(bMin, 3200);
+                int chunk = Math.max(bMin, 3200); // ~100ms
+                // VOICE_RECOGNITION evita a queda de ganho VoIP do Galaxy S25
                 bRec = new android.media.AudioRecord(
-                        android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
                         bSr,
                         android.media.AudioFormat.CHANNEL_IN_MONO,
                         android.media.AudioFormat.ENCODING_PCM_16BIT,
@@ -77,8 +98,27 @@ public class JarvisVoiceService extends Service {
                         if (aec != null) aec.setEnabled(true);
                     }
                 } catch (Exception ignored) {}
+
                 bRec.startRecording();
                 byte[] buf = new byte[chunk];
+
+                // 2. Calibra o nível base do próprio alto-falante (~400ms)
+                double baseSum = 0.0;
+                int baseCount = 0;
+                while (isSpeaking && baseCount < 4) {
+                    int rd = bRec.read(buf, 0, buf.length);
+                    if (rd <= 0) break;
+                    long sum = 0L;
+                    for (int i = 0; i + 1 < rd; i += 2) {
+                        short sample = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+                        sum += (long) sample * sample;
+                    }
+                    baseSum += Math.sqrt((double) sum / (rd / 2.0));
+                    baseCount++;
+                }
+                double speakerBaseline = baseCount > 0 ? Math.max(480.0, baseSum / baseCount) : 650.0;
+
+                // 3. Detecta voz do usuário acima do eco do alto-falante e corta na hora
                 int loudStreak = 0;
                 while (isSpeaking) {
                     int rd = bRec.read(buf, 0, buf.length);
@@ -89,17 +129,24 @@ public class JarvisVoiceService extends Service {
                         sum += (long) sample * sample;
                     }
                     double rms = Math.sqrt((double) sum / (rd / 2.0));
-                    if (rms > 2800.0) {
+                    double softThresh = Math.max(950.0, speakerBaseline * 1.55);
+                    double hardThresh = Math.max(1550.0, speakerBaseline * 2.15);
+
+                    if (rms > hardThresh) {
+                        loudStreak = 2;
+                    } else if (rms > softThresh) {
                         loudStreak++;
-                        if (loudStreak >= 3) {
-                            try { bRec.stop(); } catch (Exception ignored) {}
-                            try { bRec.release(); } catch (Exception ignored) {}
-                            bRec = null;
-                            stopSpeakingNow();
-                            break;
-                        }
                     } else {
                         loudStreak = 0;
+                        speakerBaseline = speakerBaseline * 0.90 + Math.max(450.0, rms) * 0.10;
+                    }
+
+                    if (loudStreak >= 2) {
+                        try { bRec.stop(); } catch (Exception ignored) {}
+                        try { bRec.release(); } catch (Exception ignored) {}
+                        bRec = null;
+                        stopSpeakingNow();
+                        break;
                     }
                 }
             } catch (Exception ignored) {
@@ -135,6 +182,7 @@ public class JarvisVoiceService extends Service {
   public static void wakeNow() {
         if (SensitiveAppGuard.isProtectedNow()) return;
         if (instance != null) {
+            if (instance.isSpeaking) { instance.stopSpeakingNow(); }
             instance.forceAwakeUntil = System.currentTimeMillis() + 9000L;
             instance.playChime(true);
             JarvisFloatingOrbManager.setOrbState("active");
