@@ -135,7 +135,10 @@ function isQuotaCreditOrModelError(err: any): boolean {
   const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
   const msg = String(err?.message || err?.error?.message || '').toLowerCase();
   if ([402, 403, 404, 408, 429, 503, 504].includes(status)) return true;
-  return /credit|quota|billing|balance|insufficient|rate.?limit|exceeded|limit|not.?found|not exist|decommission|blocked|capacity|overloaded|timed?\s*out|timeout|etimedout|aborted/.test(msg);
+  if (status === 0 || status === undefined || status === null) {
+    if (/connection|econnreset|econnrefused|enotfound|socket|network|fetch failed|timed?\s*out|timeout|etimedout|aborted/i.test(msg)) return true;
+  }
+  return /credit|quota|billing|balance|insufficient|rate.?limit|exceeded|limit|not.?found|not exist|decommission|blocked|capacity|overloaded|timed?\s*out|timeout|etimedout|aborted|connection error|econnreset|econnrefused|enotfound|socket hang up|fetch failed|network error/.test(msg);
 }
 
 export async function executeWithEconomicFailover(options: {
