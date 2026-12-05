@@ -1,3 +1,4 @@
+import { transcribeLongMeetingAudio } from './services/meetingTranscriberService.js';
 import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
 import { streamTextSentencesToWs } from './services/voiceStreamService.js';
@@ -776,6 +777,36 @@ app.all('/api/v1/webhook-test/global/:key', handleGlobalWebhookTrigger);
 app.post(["/api/v1/webmcp", "/api/v1/webmcp/mcp"], requireJwtAuth, handleWebMcpJsonRpc);
 
 app.use("/api/v1", knowledgeCacheRoutes);
+
+
+// Co-Piloto de Rotina: Reuniões/Consultas (Whisper Local Longo) + Rotinas Compostas
+app.post('/api/v1/meetings/transcribe', async (req: Request, res: Response) => {
+  try {
+    const { audioBase64, titulo, ext } = req.body || {};
+    const out = await transcribeLongMeetingAudio(String(audioBase64 || ''), String(titulo || 'Reunião / Consulta'), String(ext || 'm4a'));
+    return res.status(out.success ? 200 : 400).json(out);
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao transcrever reunião' });
+  }
+});
+
+app.get('/api/v1/meetings', async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query('SELECT id, titulo, duracao_segundos, resumo_executivo, decisoes, prazos, notion_url, created_at FROM reunioes_atas ORDER BY id DESC LIMIT 30;');
+    return res.json({ success: true, data: r.rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+app.get('/api/v1/routines', async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query('SELECT * FROM jarvis_routines ORDER BY id ASC;');
+    return res.json({ success: true, data: r.rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
 
 app.get('/health', (_req: Request, res: Response) => {
   return res.json({

@@ -145,7 +145,7 @@ const categoriaAtiva = ref<string>('todos');
 const abertos = ref<Record<string, boolean>>({});
 
 const categorias = [
-  { id: 'todos', label: '🌐 Tudo (14)' },
+  { id: 'todos', label: '🌐 Tudo (15)' },
   { id: 'nucleo', label: '🧠 Núcleo & Agentes' },
   { id: 'proatividade', label: '⏰ Proatividade & Fluxos' },
   { id: 'memoria', label: '🧬 Memória & Grafo' },
@@ -445,6 +445,29 @@ const modulos: ModuloManual[] = [
     ],
     ondeFica: 'Termius (SSH na VM Oracle ~/meu-n8n-backend)',
     arquivos: 'src/server.ts, src/models/databaseSetup.ts, backups/*.enc, .env'
+  },
+  {
+    id: 'copiloto-rotinas-reunioes',
+    numero: '15',
+    categoria: 'proatividade',
+    titulo: '🎛️ Co-Piloto de Rotina: Rotinas de 1 Frase, Gastos, Modo Direção & Atas de Reunião',
+    resumo: 'Briefing 07h30, despesas por voz, rotinas compostas (casa + agenda), Modo Direção e transcrição longa offline.',
+    oQueFaz:
+      'Reúne o assistente pessoal completo do dia a dia: Briefing Matinal automático (07h30), controle de gastos pessoais em gastos_pessoais com fechamento aos domingos (20h), rotinas de 1 frase em jarvis_routines (Modo Dormir, Estou Saindo, Cheguei, Cinema, Direção) e Secretário de Reuniões/Consultas com transcrição offline longa via faster-whisper (/api/v1/meetings/transcribe).',
+    comoAplicar: [
+      'Briefing Matinal e Gastos já estão ativos em 🤖 Agentes (Briefing Matinal Executivo às 07h30 e Gestor de Gastos Pessoais aos domingos 20h).',
+      'Para criar ou editar uma rotina composta, basta pedir por voz/chat (ex.: "Jarvis, cria a rotina modo foco para apagar a luz e silenciar notificações").',
+      'Para transcrever um áudio longo de reunião ou consulta, envie para POST /api/v1/meetings/transcribe ou dite os pontos para o Secretário gerar a ata no Notion e criar os prazos no Calendar.',
+      'No carro, diga "Jarvis, ativa o modo direção" para respostas seguras de no máximo 2 frases.'
+    ],
+    comandos: [
+      'Jarvis, gastei 120 reais de combustível no posto.',
+      'Jarvis, modo dormir. / Jarvis, estou saindo.',
+      'Jarvis, ativa o modo direção.',
+      'Jarvis, gere a ata da minha consulta médica de hoje e agende o retorno para dia 20 às 10h.'
+    ],
+    ondeFica: 'Settings → 🤖 Agentes (Briefing, Gastos, Maestro de Rotinas e Secretário)',
+    arquivos: 'meetingTranscriberService.ts, scripts/transcribe_meeting.py, jarvis_routines, gastos_pessoais, reunioes_atas'
   }
 ];
 
