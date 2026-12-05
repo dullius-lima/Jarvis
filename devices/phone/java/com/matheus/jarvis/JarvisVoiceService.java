@@ -34,6 +34,85 @@ public class JarvisVoiceService extends Service {
     private volatile boolean ttsReady = false;
     private volatile boolean running = true;
     private volatile boolean isSpeaking = false;
+    private volatile android.media.MediaPlayer activeBargeInPlayer = null;
+    private volatile boolean bargeInLoopActive = false;
+
+    public void stopSpeakingNow() {
+        isSpeaking = false;
+        android.media.MediaPlayer p = activeBargeInPlayer;
+        activeBargeInPlayer = null;
+        if (p != null) {
+            try { if (p.isPlaying()) p.stop(); } catch (Exception ignored) {}
+            try { p.release(); } catch (Exception ignored) {}
+        }
+        try { if (tts != null) tts.stop(); } catch (Exception ignored) {}
+    }
+
+    private void startBargeInMonitor() {
+        if (bargeInLoopActive) return;
+        bargeInLoopActive = true;
+        new Thread(() -> {
+            android.media.AudioRecord bRec = null;
+            android.media.audiofx.AcousticEchoCanceler aec = null;
+            try {
+                Thread.sleep(550L);
+                if (!isSpeaking) return;
+                int bSr = 16000;
+                int bMin = android.media.AudioRecord.getMinBufferSize(
+                        bSr,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT);
+                if (bMin <= 0) return;
+                int chunk = Math.max(bMin, 3200);
+                bRec = new android.media.AudioRecord(
+                        android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        bSr,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT,
+                        chunk * 2);
+                if (bRec.getState() != android.media.AudioRecord.STATE_INITIALIZED) return;
+                try {
+                    if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                        aec = android.media.audiofx.AcousticEchoCanceler.create(bRec.getAudioSessionId());
+                        if (aec != null) aec.setEnabled(true);
+                    }
+                } catch (Exception ignored) {}
+                bRec.startRecording();
+                byte[] buf = new byte[chunk];
+                int loudStreak = 0;
+                while (isSpeaking) {
+                    int rd = bRec.read(buf, 0, buf.length);
+                    if (rd <= 0) break;
+                    long sum = 0L;
+                    for (int i = 0; i + 1 < rd; i += 2) {
+                        short sample = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+                        sum += (long) sample * sample;
+                    }
+                    double rms = Math.sqrt((double) sum / (rd / 2.0));
+                    if (rms > 2800.0) {
+                        loudStreak++;
+                        if (loudStreak >= 3) {
+                            try { bRec.stop(); } catch (Exception ignored) {}
+                            try { bRec.release(); } catch (Exception ignored) {}
+                            bRec = null;
+                            stopSpeakingNow();
+                            break;
+                        }
+                    } else {
+                        loudStreak = 0;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (aec != null) { try { aec.release(); } catch (Exception ignored) {} }
+                if (bRec != null) {
+                    try { bRec.stop(); } catch (Exception ignored) {}
+                    try { bRec.release(); } catch (Exception ignored) {}
+                }
+                bargeInLoopActive = false;
+            }
+        }, "JarvisBargeInMonitor").start();
+    }
     private volatile long forceAwakeUntil = 0L;
     private volatile long continuousUntil = 0L;
 
@@ -416,10 +495,11 @@ public class JarvisVoiceService extends Service {
             return;
         }
         isSpeaking = true;
+        startBargeInMonitor();
         JarvisFloatingOrbManager.setOrbState("active");
         mainHandler.post(() -> {
             Runnable onDone = () -> {
-                isSpeaking = false;
+                isSpeaking = false; activeBargeInPlayer = null;
                 if (System.currentTimeMillis() < continuousUntil && !SensitiveAppGuard.isProtectedNow()) {
                     JarvisFloatingOrbManager.setOrbState("active");
                 } else {
@@ -431,6 +511,7 @@ public class JarvisVoiceService extends Service {
                     File f = File.createTempFile("jv_ph_", ".mp3", getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(Base64.decode(audioB64, Base64.DEFAULT)); }
                     MediaPlayer mp = new MediaPlayer();
+        activeBargeInPlayer = mp;
                     mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
                     mp.setDataSource(f.getAbsolutePath());
                     mp.setOnCompletionListener(m -> { m.release(); f.delete(); onDone.run(); });
