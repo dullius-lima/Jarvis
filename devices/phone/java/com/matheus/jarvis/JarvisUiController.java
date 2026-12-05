@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Environment;
+import android.provider.AlarmClock;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
 import org.json.JSONObject;
@@ -32,7 +33,99 @@ public class JarvisUiController {
         String action = obj.optString("action", "");
         JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
 
-        if ("search_files".equals(action)) {
+        if (SensitiveAppGuard.isProtectedNow()) {
+      postAck(ctx, reqId, "ERR:Ação bloqueada por segurança enquanto aplicativo bancário ou campo de senha estiver ativo.");
+      return;
+    }
+    if ("set_alarm".equals(action)) {
+      try {
+        int hour = obj.optInt("hour", 7);
+        int minute = obj.optInt("minute", 0);
+        String label = obj.optString("label", "JARVIS");
+        Intent ai = new Intent(AlarmClock.ACTION_SET_ALARM)
+          .putExtra(AlarmClock.EXTRA_HOUR, hour)
+          .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+          .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+          .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (acc != null) acc.startActivity(ai); else ctx.startActivity(ai);
+        postAck(ctx, reqId, String.format(Locale.ROOT, "ACK:Despertador definido para %02d:%02d (%s).", hour, minute, label));
+      } catch (Exception e) {
+        postAck(ctx, reqId, "ERR:Falha ao criar despertador: " + e.getMessage());
+      }
+      return;
+    }
+    if ("set_timer".equals(action)) {
+      try {
+        int secs = Math.max(1, obj.optInt("seconds", 60));
+        String label = obj.optString("label", "JARVIS");
+        Intent ti = new Intent(AlarmClock.ACTION_SET_TIMER)
+          .putExtra(AlarmClock.EXTRA_LENGTH, secs)
+          .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+          .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (acc != null) acc.startActivity(ti); else ctx.startActivity(ti);
+        postAck(ctx, reqId, "ACK:Timer iniciado para " + secs + " segundos.");
+      } catch (Exception e) {
+        postAck(ctx, reqId, "ERR:Falha ao iniciar timer: " + e.getMessage());
+      }
+      return;
+    }
+    if ("open_whatsapp_chat".equals(action)) {
+      try {
+        String phone = obj.optString("phone", "").replaceAll("\\D", "");
+        String contact = obj.optString("contact", phone);
+        if (phone.length() < 10) {
+          postAck(ctx, reqId, "ERR:Número de telefone insuficiente para abrir conversa direta.");
+          return;
+        }
+        Intent wi = new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=" + phone));
+        wi.setPackage("com.whatsapp");
+        wi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+          if (acc != null) acc.startActivity(wi); else ctx.startActivity(wi);
+        } catch (Exception noMainWa) {
+          wi.setPackage(null);
+          if (acc != null) acc.startActivity(wi); else ctx.startActivity(wi);
+        }
+        postAck(ctx, reqId, "ACK:Conversa com " + contact + " aberta no WhatsApp.");
+      } catch (Exception e) {
+        postAck(ctx, reqId, "ERR:Falha ao abrir conversa no WhatsApp: " + e.getMessage());
+      }
+      return;
+    }
+    if ("organize_folder".equals(action)) {
+      String folder = obj.optString("path", "Download").trim();
+      if (folder.equalsIgnoreCase("downloads")) folder = "Download";
+      else if (folder.equalsIgnoreCase("documents") || folder.equalsIgnoreCase("documentos")) folder = "Documents";
+      File dir = new File(Environment.getExternalStorageDirectory(), folder);
+      if (!dir.exists() || !dir.isDirectory()) {
+        postAck(ctx, reqId, "ERR:Pasta não encontrada no aparelho: " + folder);
+        return;
+      }
+      int moved = 0;
+      File[] files = dir.listFiles();
+      if (files != null) {
+        for (File f : files) {
+          if (!f.isFile()) continue;
+          String low = f.getName().toLowerCase(Locale.ROOT);
+          String cat = null;
+          if (low.endsWith(".pdf") || low.endsWith(".doc") || low.endsWith(".docx") || low.endsWith(".txt") || low.endsWith(".xlsx") || low.endsWith(".csv")) cat = "Documentos";
+          else if (low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") || low.endsWith(".webp")) cat = "Imagens";
+          else if (low.endsWith(".mp4") || low.endsWith(".mkv") || low.endsWith(".mov")) cat = "Videos";
+          else if (low.endsWith(".mp3") || low.endsWith(".wav") || low.endsWith(".m4a")) cat = "Audios";
+          else if (low.endsWith(".apk") || low.endsWith(".zip") || low.endsWith(".rar")) cat = "Instaladores";
+          if (cat != null) {
+            File destDir = new File(dir, cat);
+            if (!destDir.exists()) destDir.mkdirs();
+            if (f.renameTo(new File(destDir, f.getName()))) moved++;
+          }
+        }
+      }
+      postAck(ctx, reqId, "ACK:Organizados " + moved + " arquivos na pasta " + folder + ".");
+      return;
+    }
+    if ("search_files".equals(action)) {
             String q = obj.optString("query", "").trim();
             postAck(ctx, reqId, "ACK:" + searchLocalFiles(q));
             return;
@@ -207,7 +300,7 @@ public class JarvisUiController {
                 if (useCtx != null) {
                     try {
                         Class<?> idCls = Class.forName("com.matheus.jarvis.JarvisDeviceIdentity");
-                        Object dId = idCls.getMethod("getOrCreateDeviceId", Context.class).invoke(null, useCtx);
+                        Object dId = idCls.getMethod("getDeviceId", Context.class).invoke(null, useCtx);
                         if (dId != null && !dId.toString().isEmpty()) devId = dId.toString();
                         Object dTok = idCls.getMethod("getDeviceToken", Context.class).invoke(null, useCtx);
                         if (dTok != null) devToken = dTok.toString();

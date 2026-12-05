@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/database.js';
 import { verifyBiometricIdentity } from '../services/biometricService.js';
+import { signJwtToken, requireJwtAuth } from '../middlewares/securityMiddleware.js';
 
 const router = Router();
 const getJwtSecret = () => process.env.JWT_SECRET || 'jarvis-n8n-oci-super-secret-key-2026';
@@ -29,15 +30,7 @@ export function verifyPassword(password: string, storedPassword: string): boolea
 }
 
 export function generateAuthToken(payload: Record<string, any>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const body = Buffer.from(
-    JSON.stringify({ ...payload, iat: Date.now(), exp: Date.now() + 24 * 60 * 60 * 1000 })
-  ).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', getJwtSecret())
-    .update(`${header}.${body}`)
-    .digest('base64url');
-  return `${header}.${body}.${signature}`;
+  return signJwtToken(payload, 24);
 }
 
 // ============================================================================
@@ -109,9 +102,9 @@ router.post('/login', async (req: Request, res: Response) => {
       if (result.rows.length === 0) {
         // Fallback seguro usando variáveis de ambiente (.env)
         const envEmail = process.env.ADMIN_EMAIL || 'matheus_dullius@hotmail.com';
-        const envPass = process.env.ADMIN_PASSWORD || '123456';
+        const envPass = process.env.ADMIN_PASSWORD || '';
 
-        if (identifier.toLowerCase() === envEmail.toLowerCase() && password === envPass) {
+        if (envPass && identifier.toLowerCase() === envEmail.toLowerCase() && password === envPass) {
           const token = generateAuthToken({
             id: 1,
             email: envEmail,
@@ -182,16 +175,16 @@ router.post('/login', async (req: Request, res: Response) => {
 // ============================================================================
 // 4. ROTA DE ATUALIZAÇÃO DE CREDENCIAIS (BANCO + .ENV)
 // ============================================================================
-router.put('/update-credentials', async (req: Request, res: Response) => {
+router.put('/update-credentials', requireJwtAuth, async (req: Request, res: Response) => {
   try {
     const { currentEmail, currentPassword, newEmail, newPassword } = req.body || {};
     if (!currentPassword) {
       return res.status(400).json({ success: false, error: "Informe a senha atual para autorizar a alteração de credenciais." });
     }
-    const envPass = process.env.ADMIN_PASSWORD || "123456";
+    const envPass = process.env.ADMIN_PASSWORD || "";
     const checkDb = await pool.query("SELECT password FROM identities WHERE LOWER(email) = LOWER($1) LIMIT 1", [currentEmail || process.env.ADMIN_EMAIL]);
     const validPass = checkDb.rows[0]?.password || envPass;
-    if (String(currentPassword) !== String(validPass)) {
+    if (!validPass || !verifyPassword(String(currentPassword), String(validPass))) {
       return res.status(401).json({ success: false, error: "Senha atual incorreta. Alteração bloqueada." });
     }
     if (!currentEmail || (!newEmail && !newPassword)) {

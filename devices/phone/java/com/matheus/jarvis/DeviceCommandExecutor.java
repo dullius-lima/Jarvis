@@ -60,6 +60,7 @@ public class DeviceCommandExecutor {
         started = true;
         final Context appCtx = ctx.getApplicationContext();
         scheduler.scheduleWithFixedDelay(() -> ensureConnected(appCtx), 1, 15, TimeUnit.SECONDS);
+    scheduler.scheduleWithFixedDelay(() -> { try { Socket sk = activeSocket; if (sk != null && sk.isConnected() && !sk.isClosed()) sendWsFrame(sk.getOutputStream(), 0x1, "{\"type\":\"ping\"}".getBytes(StandardCharsets.UTF_8)); } catch (Throwable ignored) {} }, 25, 25, TimeUnit.SECONDS);
         scheduler.scheduleWithFixedDelay(() -> syncDeviceContext(appCtx, currentDeviceId), 4, 1800, TimeUnit.SECONDS);
     }
 
@@ -175,7 +176,18 @@ public class DeviceCommandExecutor {
                 JarvisSensoryHelper.hideIdentificationPill();
                 return;
             }
-            if ("UI_CONTROL".equals(obj.optString("type"))) {
+            if ("JARVIS_ALERT".equals(obj.optString("type")) || "proactive_alert".equals(obj.optString("type"))) {
+        String aTitle = obj.optString("title", "JARVIS");
+        String aMsg = obj.optString("message", obj.optString("text", "")).trim();
+        if (!aMsg.isEmpty()) {
+          try {
+            Class<?> orbCls = Class.forName("com.matheus.jarvis.JarvisFloatingOrbManager");
+            orbCls.getMethod("notifyGoldenAlert", Context.class, String.class, String.class).invoke(null, ctx, aTitle, aMsg);
+          } catch (Throwable ignored) {}
+        }
+        return;
+      }
+      if ("UI_CONTROL".equals(obj.optString("type"))) {
                 if (SensitiveAppGuard.isProtectedNow()) return;
                 JarvisUiController.execute(ctx, obj);
                 return;

@@ -170,13 +170,13 @@ export async function requestLiveSensoryFrame(
     try {
       let haTok = process.env.HA_TOKEN || process.env.HASS_TOKEN || process.env.HOME_ASSISTANT_TOKEN || '';
       if (!haTok) {
-        const fs = require('fs');
+        const fs = await import('fs');
         const envTxt = fs.readFileSync('.env', 'utf8');
         const m = envTxt.match(/^(?:HA_TOKEN|HASS_TOKEN|HOME_ASSISTANT_TOKEN|HOMEASSISTANT_TOKEN)=(.+)$/m);
         if (m) haTok = m[1].trim().replace(/^["']|["']$/g, '');
       }
       if (!haTok) {
-        haTok = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ';
+        haTok = '';
       }
       for (const baseUrl of ['http://127.0.0.1:8123', 'http://163.176.111.18:8123']) {
         try {

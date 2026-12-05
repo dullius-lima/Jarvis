@@ -362,7 +362,7 @@ export async function processarExecucaoWorkflow(
             type: 'object',
             properties: {
               dispositivo: { type: 'string', enum: ['galaxy_s25', 'tv_sala', 'pc_windows', 'galaxy_watch'], description: 'Dispositivo alvo.' },
-              acao: { type: 'string', enum: ['open_app', 'open_url', 'organize_folder', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file'], description: 'Ação a executar na tela ou armazenamento.' },
+              acao: { type: 'string', enum: ['open_app', 'open_url', 'organize_folder', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file', 'set_alarm', 'set_timer', 'open_whatsapp_chat'], description: 'Ação a executar na tela ou armazenamento.' },
               valor: { type: 'string', description: 'Nome do app, texto para clicar/digitar, direção (up/down/left/right), tecla (back/home), termo de busca de arquivo ou caminho completo do arquivo.' }
             },
             required: ['acao']
@@ -543,6 +543,9 @@ export async function processarExecucaoWorkflow(
                 act === 'global' ? { key: val || 'back' } :
                 act === 'search_files' ? { query: val } :
                 act === 'open_file' ? { path: val } :
+              act === 'set_alarm' ? { hour: Number(a.hora ?? val.split(':')[0] ?? 7), minute: Number(a.minuto ?? val.split(':')[1] ?? 0), label: String(a.rotulo || 'JARVIS') } :
+              act === 'set_timer' ? { seconds: Number(a.segundos ?? val ?? 60), label: String(a.rotulo || 'JARVIS') } :
+              act === 'open_whatsapp_chat' ? { phone: val.replace(/\D/g, ''), contact: String(a.contato || val) } :
                 { text: val };
 
               const resDev = await executeDeviceUiAction(dev, act, pld);

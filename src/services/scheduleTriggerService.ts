@@ -1,6 +1,7 @@
 import { executeDeterministicCode } from './agents/codeRuntimeSdk.js';
 import { enqueueScheduledTrigger } from './queue/scheduleQueueBridge.js';
 import { pool } from '../config/database.js';
+import { deliverToJarvisChat } from './proactiveChatService.js';
 import { processOrchestratorWorkflow } from './orchestratorService.js';
 
 function getCampoGrandeNow(): Date {
@@ -123,6 +124,9 @@ REGRAS: Acione imediatamente "${agent.slug}" com suas ferramentas (${JSON.string
     await pool.query(`UPDATE ai_agents SET last_scheduled_run = NOW() WHERE id = $1;`, [agent.id]).catch(() => {});
   }
 
+  if (finalOutput && String(finalOutput).trim().length > 3 && !/nenhum alerta|sem novidades|ignorado|silencioso|"chat_enviado":true|"redirectedToChat":true/i.test(String(finalOutput))) {
+    await deliverToJarvisChat(String(finalOutput).trim(), { title: agent.name || 'Rotina JARVIS', source: 'schedule_' + (agent.slug || 'cron') }).catch(() => {});
+  }
   return { success: true, output: finalOutput, rota: res?.rota_completa || res?.agent || agent.name, executionTimeMs: Date.now() - start };
 }
 

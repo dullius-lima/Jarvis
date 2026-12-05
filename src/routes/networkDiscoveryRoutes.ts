@@ -43,8 +43,8 @@ const DEFAULT_LIMITS: Record<string, any> = {
   cam3: {
     key: 'cam3',
     label: 'Câmera 3 (Varanda Lateral)',
-    entity_id: 'camera.camera_3_mainstream',
-    fallback_ids: ['camera.camera_3_mainstream', 'camera.camera_3_substream'],
+    entity_id: 'camera.camera_3_substream',
+    fallback_ids: ['camera.camera_3_substream', 'camera.camera_3_mainstream'],
     enabled: true,
     conf: 0.50,
     zones: [

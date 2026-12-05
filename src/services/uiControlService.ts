@@ -27,15 +27,19 @@ function stripDeviceSuffix(text: string): string {
     .trim();
 }
 
-async function resolveContactOnPhone(rawContact: string): Promise<{ searchTerms: string[]; label: string }> {
-  const cleaned = rawContact.replace(/^(?:o|a|meu|minha|do|da)\s+/i, '').trim();
+async function resolveContactOnPhone(rawContact: string): Promise<{ searchTerms: string[]; label: string; phone: string }> {
+  const cleaned = rawContact.replace(/^(?:o|a|meu|minha|do|da|de|com)\s+/i, '').trim();
   const terms = [cleaned];
   try {
-    const norm = cleaned.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const norm = cleaned.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
     const res = await pool.query(
       `SELECT nome, telefone, apelidos FROM contatos_agenda
-       WHERE LOWER(nome) = $1 OR $1 = ANY(apelidos) LIMIT 1;`,
-      [norm]
+       WHERE translate(LOWER(nome), 'áàâãéêíóôõúç', 'aaaaeeiooouc') = $1
+          OR $1 = ANY(apelidos)
+          OR translate(LOWER(nome), 'áàâãéêíóôõúç', 'aaaaeeiooouc') ILIKE $2
+       ORDER BY (translate(LOWER(nome), 'áàâãéêíóôõúç', 'aaaaeeiooouc') = $1) DESC
+       LIMIT 1;`,
+      [norm, `%${norm}%`]
     );
     if (res.rows.length > 0) {
       const row = res.rows[0];
@@ -43,14 +47,14 @@ async function resolveContactOnPhone(rawContact: string): Promise<{ searchTerms:
       if (!terms.some((t) => t.toLowerCase() === niceLabel.toLowerCase())) {
         terms.unshift(niceLabel);
       }
-      if (row.telefone) {
-        const localDigits = String(row.telefone).replace(/^55\d{2}/, '');
-        if (localDigits.length >= 8) terms.push(localDigits);
-      }
-      return { searchTerms: terms, label: niceLabel };
+      let digits = String(row.telefone || '').replace(/\D/g, '');
+      if (digits.length === 10 || digits.length === 11) digits = '55' + digits;
+      const localDigits = digits.replace(/^55\d{2}/, '');
+      if (localDigits.length >= 8) terms.push(localDigits);
+      return { searchTerms: terms, label: niceLabel, phone: digits };
     }
   } catch {}
-  return { searchTerms: terms, label: cleaned };
+  return { searchTerms: terms, label: cleaned, phone: '' };
 }
 
 async function dispatchUiWithContract(
@@ -113,19 +117,70 @@ async function dispatchUiWithContract(
 
 export async function tryHandleUiControlCommand(prompt: string, originDeviceId: string): Promise<UiCommandResult | null> {
   if (/c[aâ]mera|cam\s*(?:1|2|3|da\s+sala|sala)/i.test(String(prompt || '')) && !/celular|telem[oó]vel|galaxy|frontal|traseira|selfie/i.test(String(prompt || ''))) {
-    return { handled: false };
+    return { handled: false, response: '' };
   }
 
   const rawClean = (prompt || '').replace(/^(?:jarvis[,:\s]+)/i, '').trim();
   if (!rawClean) return null;
 
   const clean = stripDeviceSuffix(rawClean);
-  const target = await resolveDeviceByPromptOrId(clean, originDeviceId);
+  let target = await resolveDeviceByPromptOrId(rawClean, originDeviceId);
   let action = '';
   let payload: Record<string, any> = {};
 
+  // 0A. Despertador / Alarme nativo
+  if (/(?:coloc[ae]|colocar|defin[ae]|definir|cri[ae]|criar|bot[ae]|botar|ajust[ae]|ajustar|program[ae]|programar|ativ[ae]|ativar)\s+(?:um\s+|o\s+)?(?:despertador|alarme)|^(?:despertador|alarme)\s+(?:para|às|as)/i.test(clean)) {
+    const hm = clean.match(/(?:para\s+(?:as|às)\s+|às\s+|as\s+|para\s+)?(\d{1,2})(?:\s*(?::|h|horas?\s*e?)\s*(\d{1,2}))?(?:\s*(?:horas?|h|da\s+manh[aã]|da\s+tarde|da\s+noite))?/i);
+    if (hm) {
+      let hour = parseInt(hm[1], 10);
+      const minute = hm[2] ? parseInt(hm[2], 10) : 0;
+      if (/da\s+(?:tarde|noite)/i.test(clean) && hour < 12) hour += 12;
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+        const lblM = clean.match(/(?:com\s+(?:o\s+)?(?:nome|r[oó]tulo|aviso|t[ií]tulo)\s+|para\s+(?!as|às|\d))(.+)$/i);
+        action = 'set_alarm';
+        payload = { hour, minute, label: (lblM?.[1] || 'JARVIS').trim().slice(0, 60) };
+      }
+    }
+  }
+  // 0B. Timer / Temporizador nativo
+  else if (/(?:coloc[ae]|colocar|defin[ae]|definir|cri[ae]|criar|bot[ae]|botar|inici[ae]|iniciar)\s+(?:um\s+|o\s+)?(?:timer|temporizador|cron[oô]metro)/i.test(clean)) {
+    const tm = clean.match(/(\d+)\s*(segundos?|seg|minutos?|min|horas?|h)/i);
+    if (tm) {
+      const n = parseInt(tm[1], 10);
+      const u = tm[2].toLowerCase();
+      const seconds = u.startsWith('h') ? n * 3600 : u.startsWith('m') ? n * 60 : n;
+      action = 'set_timer';
+      payload = { seconds, label: 'JARVIS' };
+    }
+  }
+  // 0C. Organizar arquivos (Área de Trabalho, Downloads, Documentos, etc.)
+  else if (/(?:organiz[ae]|organizar|arrum[ae]|arrumar|orden[ae]|ordenar)\s+(?:os\s+|meus\s+|minhas\s+|a\s+|o\s+)?(?:arquivos|pastas|[ií]cones|[aá]rea\s+de\s+trabalho|desktop|downloads|documentos)/i.test(clean)) {
+    let folderAlias = 'downloads';
+    if (/[aá]rea\s+de\s+trabalho|desktop/i.test(rawClean)) {
+      folderAlias = 'desktop';
+      if (!/celular|s25|galaxy/i.test(rawClean)) {
+        target = await resolveDeviceByPromptOrId('pc windows ' + rawClean, originDeviceId);
+      }
+    } else if (/documentos|documents/i.test(rawClean)) folderAlias = 'documents';
+    else if (/imagens|fotos|pictures/i.test(rawClean)) folderAlias = 'pictures';
+    else if (/v[ií]deos|videos/i.test(rawClean)) folderAlias = 'videos';
+    action = 'organize_folder';
+    payload = { path: folderAlias };
+  }
+  // 0D. Buscar arquivos locais no dispositivo
+  else if (/^(?:busc[ae]|buscar|procur[ae]|procurar|ach[ae]|achar|encontr[ae]|encontrar)\s+(?:o\s+|um\s+|os\s+)?(?:arquivo|documento|pdf|planilha)\s+(?:chamado\s+|sobre\s+|com\s+|de\s+)?(.+)$/i.test(clean)) {
+    const m = clean.match(/^(?:busc[ae]|buscar|procur[ae]|procurar|ach[ae]|achar|encontr[ae]|encontrar)\s+(?:o\s+|um\s+|os\s+)?(?:arquivo|documento|pdf|planilha)\s+(?:chamado\s+|sobre\s+|com\s+|de\s+)?(.+)$/i);
+    action = 'search_files';
+    payload = { query: stripDeviceSuffix(m?.[1] || '') };
+  }
+  // 0E. Abrir conversa no WhatsApp em frase natural (ex: "abrir a conversa no WhatsApp da Maria", "abre o WhatsApp na conversa da mãe")
+  else if (/(?:abr[aei]|abrir|entr[ae]|mostr[ae]|vai|ir)\s+(?:o\s+|a\s+|na\s+|no\s+)?(?:(?:WhatsApp|Instagram|Telegram)\s+(?:na\s+|no\s+|a\s+|o\s+)?(?:conversa|chat|contato)\s+(?:do\s+|da\s+|de\s+|com\s+)?(.+)|(?:conversa|chat|contato)\s+(?:no\s+|na\s+)?(WhatsApp|Instagram|Telegram)\s+(?:do\s+|da\s+|de\s+|com\s+)?(.+))$/i.test(clean)) {
+    const m = clean.match(/(?:abr[aei]|abrir|entr[ae]|mostr[ae]|vai|ir)\s+(?:o\s+|a\s+|na\s+|no\s+)?(?:(WhatsApp|Instagram|Telegram)\s+(?:na\s+|no\s+|a\s+|o\s+)?(?:conversa|chat|contato)\s+(?:do\s+|da\s+|de\s+|com\s+)?(.+)|(?:conversa|chat|contato)\s+(?:no\s+|na\s+)?(WhatsApp|Instagram|Telegram)\s+(?:do\s+|da\s+|de\s+|com\s+)?(.+))$/i);
+    action = 'open_chat';
+    payload = { app: stripDeviceSuffix(m?.[1] || m?.[3] || 'WhatsApp'), contact: stripDeviceSuffix(m?.[2] || m?.[4] || '') };
+  }
   // 1A. Abertura composta do WhatsApp/Instagram/Telegram + contato/conversa (ex: "abre o WhatsApp e abre o contato da minha mãe")
-  if (/^(?:abr[aei]|abrir|inici[ae])\s+(?:o\s+|a\s+|meu\s+|minha\s+)?(?:app\s+|aplicativo\s+)?(WhatsApp|Instagram|Telegram)\s+e\s+(?:abr[aei]|abrir|entr[ae]|procur[ae]|busc[ae]|mostr[ae]|cham[ae])\s+(?:o\s+|a\s+|na\s+|no\s+)?(?:conversa|chat|mensagem|contato)?\s*(?:do\s+|da\s+|de\s+|com\s+)?(.+)$/i.test(clean)) {
+  else if (/^(?:abr[aei]|abrir|inici[ae])\s+(?:o\s+|a\s+|meu\s+|minha\s+)?(?:app\s+|aplicativo\s+)?(WhatsApp|Instagram|Telegram)\s+e\s+(?:abr[aei]|abrir|entr[ae]|procur[ae]|busc[ae]|mostr[ae]|cham[ae])\s+(?:o\s+|a\s+|na\s+|no\s+)?(?:conversa|chat|mensagem|contato)?\s*(?:do\s+|da\s+|de\s+|com\s+)?(.+)$/i.test(clean)) {
     const m = clean.match(/^(?:abr[aei]|abrir|inici[ae])\s+(?:o\s+|a\s+|meu\s+|minha\s+)?(?:app\s+|aplicativo\s+)?(WhatsApp|Instagram|Telegram)\s+e\s+(?:abr[aei]|abrir|entr[ae]|procur[ae]|busc[ae]|mostr[ae]|cham[ae])\s+(?:o\s+|a\s+|na\s+|no\s+)?(?:conversa|chat|mensagem|contato)?\s*(?:do\s+|da\s+|de\s+|com\s+)?(.+)$/i);
     action = 'open_chat';
     payload = { app: stripDeviceSuffix(m?.[1] || 'WhatsApp'), contact: stripDeviceSuffix(m?.[2] || '') };
@@ -278,6 +333,23 @@ export async function tryHandleUiControlCommand(prompt: string, originDeviceId: 
 
   // Execução composta: Abrir contato/conversa específica no WhatsApp
   if (action === 'open_chat') {
+    const rawContactEarly = String(payload.contact || '').trim();
+    const isFirstEarly = /^(?:primeiro|primeira|1[ºªo])\s+(?:contato|conversa|chat)$/i.test(rawContactEarly);
+    if (!isFirstEarly && /whatsapp/i.test(String(payload.app || 'WhatsApp'))) {
+      const resolvedEarly = await resolveContactOnPhone(rawContactEarly);
+      if (resolvedEarly.phone && resolvedEarly.phone.length >= 10) {
+        const directChat = await dispatchUiWithContract(
+          target,
+          requestId,
+          'open_whatsapp_chat',
+          { phone: resolvedEarly.phone, contact: resolvedEarly.label },
+          6000
+        );
+        if (directChat.ok) {
+          return { handled: true, response: `Abri a conversa com ${resolvedEarly.label} no WhatsApp em ${target.label}.` };
+        }
+      }
+    }
     const step1 = await dispatchUiWithContract(target, requestId, 'open_app', { app: payload.app }, 5000);
     if (!step1.ok) return { handled: true, response: step1.output };
     await new Promise((r) => setTimeout(r, 1600));
@@ -334,7 +406,7 @@ export async function tryHandleUiControlCommand(prompt: string, originDeviceId: 
     };
   }
 
-  const res = await dispatchUiWithContract(target, requestId, action, payload, 5000);
+  const res = await dispatchUiWithContract(target, requestId, action, payload, action === 'organize_folder' ? 12000 : 6000);
   if (!res.ok && action === 'type_and_search' && payload.text) {
     const webFallback = await dispatchUiWithContract(
       target,

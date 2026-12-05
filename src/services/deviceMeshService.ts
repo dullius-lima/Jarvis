@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Express, Request, Response } from 'express';
 import type { WebSocket, WebSocketServer } from 'ws';
-import { verifyJwtToken } from '../middlewares/securityMiddleware.js';
+import { verifyJwtToken, requireJwtAuth, createRateLimiter } from '../middlewares/securityMiddleware.js';
 import { resolveSensoryFrame } from './sensoryRouterService.js';
 import {
   createDeviceInvite,
@@ -141,6 +141,20 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
   });
 }
 
+export function broadcastToOnlineDevices(payload: any): number {
+  let count = 0;
+  const serialized = JSON.stringify(payload);
+  for (const sess of connectedDevices.values()) {
+    if (sess.ws.readyState === 1) {
+      try {
+        sess.ws.send(serialized);
+        count++;
+      } catch {}
+    }
+  }
+  return count;
+}
+
 export function sendToDeviceById(deviceId: string, payload: any): boolean {
   const session = findOnlineSession(deviceId);
   if (!session || session.ws.readyState !== 1) return false;
@@ -165,7 +179,7 @@ export function dispatchCommandToDevice(
       message: `Dispositivo "${targetDevice}" está offline na malha. Conectados agora: ${online.length ? online.join(', ') : 'nenhum'}.`
     };
   }
-  session.ws.send(JSON.stringify({ type: 'device_command', action, payload, timestamp: Date.now() }));
+  session.ws.send(JSON.stringify({ type: 'device_command', requestId: (payload as any)?.requestId || '', action, payload, timestamp: Date.now() }));
   return { ok: true, message: `Comando "${action}" enviado para ${session.customName} (${session.deviceId}).` };
 }
 
@@ -185,6 +199,7 @@ export async function requestGalleryPhotoFromPhone(index = 0): Promise<{ ok: boo
 }
 
 export function registerDeviceMeshRoutes(app: Express, pool?: any) {
+  const pairRateLimiter = createRateLimiter(10, 60 * 1000);
   app.get('/download/jarvis-pc-agent.mjs', (_req: Request, res: Response) => {
     const p = path.join(process.cwd(), 'scripts', 'jarvis_pc_agent.mjs');
     if (!fs.existsSync(p)) return res.status(404).send('Agente PC ainda não gerado.');
@@ -206,7 +221,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     return res.send(bat);
   });
 
-  app.get('/api/v1/devices', async (_req: Request, res: Response) => {
+  app.get('/api/v1/devices', requireJwtAuth, async (_req: Request, res: Response) => {
     try {
       const list = await listAllRegisteredDevices();
       const enriched = list.map((d) => ({
@@ -220,7 +235,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.post('/api/v1/devices/create-invite', async (req: Request, res: Response) => {
+  app.post('/api/v1/devices/create-invite', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const { custom_name, device_type, owner_profile, is_primary } = req.body || {};
       if (!custom_name || !String(custom_name).trim()) return res.status(400).json({ success: false, error: 'Informe um nome para o dispositivo.' });
@@ -231,7 +246,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.post('/api/v1/devices/pair', async (req: Request, res: Response) => {
+  app.post('/api/v1/devices/pair', pairRateLimiter, async (req: Request, res: Response) => {
     try {
       const { pairingCode, hardwareId, platform, deviceType, modelInfo } = req.body || {};
       const ipAddress = req.ip || req.socket.remoteAddress || '';
@@ -243,7 +258,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.post('/api/v1/devices/:deviceId/regenerate-code', async (req: Request, res: Response) => {
+  app.post('/api/v1/devices/:deviceId/regenerate-code', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       if (connectedDevices.has(id)) { try { connectedDevices.get(id)?.ws.close(4003, 'Token regenerated'); } catch {} connectedDevices.delete(id); }
@@ -255,7 +270,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.put('/api/v1/devices/:deviceId', async (req: Request, res: Response) => {
+  app.put('/api/v1/devices/:deviceId', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const updated = await updateRegisteredDevice(id, req.body || {});
@@ -267,7 +282,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.delete('/api/v1/devices/:deviceId', async (req: Request, res: Response) => {
+  app.delete('/api/v1/devices/:deviceId', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       if (connectedDevices.has(id)) { try { connectedDevices.get(id)?.ws.close(4003, 'Device deleted'); } catch {} connectedDevices.delete(id); }
@@ -275,6 +290,36 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       return res.json({ success: true });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Erro ao excluir dispositivo' });
+    }
+  });
+
+  app.get('/api/v1/device/chat-history', async (req: Request, res: Response) => {
+    if (!(await isAuthorizedDeviceOrAdmin(req))) return res.status(401).json({ success: false, error: 'Não autorizado' });
+    try {
+      const sessionId = String(req.query.sessionId || 'sess_main_admin').trim();
+      const limit = Math.min(Math.max(Number(req.query.limit || 40), 5), 100);
+      const dbPool = pool || (await import('../config/database.js')).pool;
+      const r = await dbPool.query(
+        `SELECT id, role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT $2;`,
+        [sessionId, limit]
+      );
+      return res.json({ success: true, data: [...r.rows].reverse() });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao carregar histórico' });
+    }
+  });
+
+  app.post('/api/v1/device/proactive-alert', async (req: Request, res: Response) => {
+    if (!(await isAuthorizedDeviceOrAdmin(req))) return res.status(401).json({ success: false, error: 'Não autorizado' });
+    try {
+      const { title, message, text, source, sessionId } = req.body || {};
+      const msg = String(message || text || '').trim();
+      if (!msg) return res.status(400).json({ success: false, error: 'Mensagem vazia' });
+      const { deliverToJarvisChat } = await import('./proactiveChatService.js');
+      const out = await deliverToJarvisChat(msg, { title, source, sessionId });
+      return res.json({ success: true, ...out });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao enviar alerta' });
     }
   });
 

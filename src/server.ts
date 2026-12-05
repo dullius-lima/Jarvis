@@ -150,7 +150,7 @@ app.get('/download/jarvis-watch.apk', (_req, res) => res.download('/home/ubuntu/
 const authRateLimiter = createRateLimiter(15, 60 * 1000);
 const webhookRateLimiter = createRateLimiter(120, 60 * 1000);
 
-app.use('/api/v1/network-nodes', networkDiscoveryRoutes);
+app.use('/api/v1/network-nodes', requireJwtAuth, networkDiscoveryRoutes);
 app.use('/api/v1/auth', authRateLimiter, authRoutes);
 
 // __SYNC_AGENT_SCHEDULE_FIELDS__
@@ -200,7 +200,7 @@ if (typeof (connectorController as any).deleteExternalConnector === 'function') 
 app.post('/api/v1/connectors/query-db', requireJwtAuth, async (req: Request, res: Response) => {
   try {
     const { query, params } = req.body || {};
-    const BLOCKED_SQL_PATTERNS = /\b(identities|external_connectors|contatos_agenda|family_voice_profiles|jarvis_devices|system_configs|password|password_hash|secret|token|pg_shadow|pg_authid|drop|truncate|alter|grant|revoke|create|copy|execute)\b/i;
+    const BLOCKED_SQL_PATTERNS = /\b(identities|external_connectors|contatos_agenda|family_voice_profiles|jarvis_devices|system_configs|ai_agents|api_key|auth_token|information_schema|pg_catalog|password|password_hash|secret|token|pg_shadow|pg_authid|drop|truncate|alter|grant|revoke|create|copy|execute)\b/i;
     if (!query || BLOCKED_SQL_PATTERNS.test(String(query))) {
       return res.status(403).json({ success: false, error: "Acesso negado: consulta bloqueada pela política de proteção de senhas." });
     }
@@ -458,10 +458,10 @@ app.post('/api/v1/audio/voice-sample', requireJwtAuth, async (req: Request, res:
 });
 
 // Síntese de fala offline / TTS
-app.post('/api/v1/audio/speak', async (req: Request, res: Response) => {
+app.post('/api/v1/audio/speak', requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
     try {
       const _haUrl = (process.env.HOME_ASSISTANT_URL || 'http://127.0.0.1:8123').replace(/\/$/, '');
-      const _haTok = (process.env.HOME_ASSISTANT_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ').replace(/^Bearer\s+/i, '').trim();
+      const _haTok = (process.env.HOME_ASSISTANT_TOKEN || '').replace(/^Bearer\s+/i, '').trim();
       const _b = req.body || {};
       if (_b.entity_id && _b.message) {
         const _alexaRes = await fetch(`${_haUrl}/api/services/notify/alexa_media`, {
@@ -759,14 +759,6 @@ app.get('/api/v1/sensory/status', requireDeviceOrJwtAuth, (_req, res) => {
   res.json({ success: true, ...(globalThis as any).__jarvisSensoryStatus });
 });
 
-app.post('/api/v1/sensory/frame', (req: any, res: any, next: any) => {
-  if (typeof req.body?.requestId === 'string' && req.body.requestId.startsWith('ui_') && typeof req.body?.imageBase64 === 'string') {
-    resolveSensoryFrame(req.body.requestId, req.body.imageBase64);
-    return res.json({ ok: true, ack: true });
-  }
-  return next();
-});
-
 app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
   const { requestId, imageBase64, blockedSensitive, blockedReason } = req.body || {};
   const ok = requestId ? resolveSensoryFrame(String(requestId), imageBase64 || null, Boolean(blockedSensitive), blockedReason || null) : false;
@@ -855,10 +847,10 @@ if (!IS_SANDBOX_MODE) {
 const server = http.createServer(app);
 initBrainWebSocketServer(server);
 
-app.use('/api/v1/queue', queueRouter);
-app.use("/api/v1/vision", visionAccessRoutes);
+app.use('/api/v1/queue', requireJwtAuth, queueRouter);
+app.use("/api/v1/vision", requireDeviceOrJwtAuth, visionAccessRoutes);
 app.use("/api/v1/webhook", asyncWebhookQueueMiddleware);
-app.post('/api/v1/queue/enqueue', async (req, res) => {
+app.post('/api/v1/queue/enqueue', requireJwtAuth, async (req, res) => {
   try {
     const { jobType, payload, priority, delaySeconds } = req.body || {};
     if (!jobType) return res.status(400).json({ success: false, error: 'jobType obrigatorio' });

@@ -87,6 +87,7 @@ function extrairDataHoraCampoGrande(parametros: any, promptFallback = ''): { sta
 
 // src/services/integrationService.ts
 import { pool } from '../config/database.js';
+import { isSelfWhatsAppNumber, deliverToJarvisChat } from './proactiveChatService.js';
 import { executeMcpToolCall } from './mcpHfService.js';
 
 export interface CargaRequisicaoIntegracao {
@@ -444,6 +445,20 @@ export async function executarConectorExterno({
 
       if (!targetNumber) {
         throw new Error('Número de destino obrigatório para envio via WhatsApp.');
+      }
+
+      if (isSelfWhatsAppNumber(targetNumber)) {
+        const chatRes = await deliverToJarvisChat(textMessage, {
+          title: 'Mensagem JARVIS',
+          source: 'whatsapp_self_redirect'
+        });
+        return {
+          success: true,
+          provider: 'jarvis_chat',
+          redirectedFromWhatsApp: true,
+          ...chatRes,
+          message: 'Entregue no chat do JARVIS com alerta dourado (WhatsApp para número próprio desativado).'
+        };
       }
 
       const res = await fetch(`${evoUrl}/message/sendText/${instance}`, {

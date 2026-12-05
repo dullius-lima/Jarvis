@@ -47,7 +47,13 @@ public class JarvisVoiceService extends Service {
     private volatile float prefSensitivity = 1.4f;
     private volatile float prefGain = 1.45f;
 
-    public static void wakeNow() {
+    public static void playAlertChime() {
+    if (instance != null && !SensitiveAppGuard.isProtectedNow()) {
+      instance.playChime(true);
+    }
+  }
+
+  public static void wakeNow() {
         if (SensitiveAppGuard.isProtectedNow()) return;
         if (instance != null) {
             instance.forceAwakeUntil = System.currentTimeMillis() + 9000L;
@@ -393,7 +399,8 @@ public class JarvisVoiceService extends Service {
             }
 
             updateNotifStatus("💬 " + (reply.length() > 70 ? reply.substring(0, 70) + "..." : reply));
-            playReply(reply, audioB64);
+            JarvisFloatingOrbManager.appendExternalTurn(this, transcript, reply);
+      playReply(reply, audioB64);
         } catch (Exception e) {
             updateNotifStatus("❌ Erro conexão VM: " + e.getClass().getSimpleName());
             JarvisFloatingOrbManager.setOrbState("idle");

@@ -34,7 +34,7 @@ def read_env_var(keys, default=""):
 HA_URL = read_env_var(["HA_URL", "HOME_ASSISTANT_URL"], "http://127.0.0.1:8123").rstrip("/")
 HA_TOKEN = read_env_var(
     ["HOME_ASSISTANT_TOKEN", "HA_TOKEN", "HASS_TOKEN"],
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ"
+    ""
 )
 JARVIS_PORT = read_env_var(["PORT"], "3333")
 JARVIS_BASE_URL = f"http://127.0.0.1:{JARVIS_PORT}"

@@ -42,8 +42,6 @@ public class DeviceCommandExecutor {
     private static final String TAG = "JARVIS-MESH";
     private static final String VM_HOST = "163.176.111.18";
     private static final String HTTP_BASE = "http://163.176.111.18";
-    private static final String MESH_SECRET = "7e8ed97940dd35642846f517aa85cbe72b3ea5b907f6a976";
-
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -63,6 +61,7 @@ public class DeviceCommandExecutor {
         started = true;
         final Context appCtx = ctx.getApplicationContext();
         scheduler.scheduleWithFixedDelay(() -> ensureConnected(appCtx), 1, 15, TimeUnit.SECONDS);
+    scheduler.scheduleWithFixedDelay(() -> { try { Socket sk = activeSocket; if (sk != null && sk.isConnected() && !sk.isClosed()) sendWsFrame(sk.getOutputStream(), 0x1, "{\"type\":\"ping\"}".getBytes(StandardCharsets.UTF_8)); } catch (Throwable ignored) {} }, 25, 25, TimeUnit.SECONDS);
         scheduler.schedule(() -> syncDeviceContext(appCtx, currentDeviceId), 6, TimeUnit.SECONDS);
     }
 
@@ -106,8 +105,7 @@ public class DeviceCommandExecutor {
                 reg.put("type", "register_device");
                 reg.put("deviceId", currentDeviceId);
                 reg.put("platform", "android");
-                reg.put("token", MESH_SECRET);
-                reg.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(ctx));
+                                reg.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(ctx));
                 reg.put("deviceType", JarvisDeviceIdentity.getDeviceType(ctx));
                 reg.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
                 sendWsFrame(out, 0x1, reg.toString().getBytes(StandardCharsets.UTF_8));
@@ -162,7 +160,18 @@ public class DeviceCommandExecutor {
     public static void handleIncomingCommand(Context ctx, String rawJson) {
         try {
             JSONObject obj = new JSONObject(rawJson);
-                if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
+                if ("JARVIS_ALERT".equals(obj.optString("type")) || "proactive_alert".equals(obj.optString("type"))) {
+        String aTitle = obj.optString("title", "JARVIS");
+        String aMsg = obj.optString("message", obj.optString("text", "")).trim();
+        if (!aMsg.isEmpty()) {
+          try {
+            Class<?> orbCls = Class.forName("com.matheus.jarvis.JarvisFloatingOrbManager");
+            orbCls.getMethod("notifyGoldenAlert", Context.class, String.class, String.class).invoke(null, ctx, aTitle, aMsg);
+          } catch (Throwable ignored) {}
+        }
+        return;
+      }
+      if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
                 if ("CAPTURE_SENSORY".equals(obj.optString("type")) || "CAPTURE_SENSORY".equals(obj.optString("action"))) {
                     JarvisSensoryHelper.handleCaptureRequest(ctx, "tv_sala", obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"));
                     return;

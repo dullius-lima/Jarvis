@@ -53,6 +53,35 @@ async function ensurePaired() {
   return cfg;
 }
 
+const BLOCKED_BINS = /(?:^|[\\/])(cmd|powershell|pwsh|wscript|cscript|mshta|regedit|reg|diskpart|format|shutdown|bcdedit|net|sc|runas|certutil|bitsadmin)(\.exe)?$/i;
+
+function escapeSendKeys(str) {
+  return String(str || '').replace(/([+^%~(){}\[\]])/g, '{$1}');
+}
+
+async function resolveWindowsFolder(aliasOrPath) {
+  const raw = String(aliasOrPath || '').trim();
+  const low = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (!low || low === 'downloads' || low === 'download') return path.join(os.homedir(), 'Downloads');
+  if (low === 'desktop' || low.includes('area de trabalho')) {
+    const realDesk = await runPs("[Environment]::GetFolderPath('Desktop')").catch(() => '');
+    return realDesk || path.join(os.homedir(), 'Desktop');
+  }
+  if (low === 'documents' || low === 'documentos') {
+    const realDoc = await runPs("[Environment]::GetFolderPath('MyDocuments')").catch(() => '');
+    return realDoc || path.join(os.homedir(), 'Documents');
+  }
+  if (low === 'pictures' || low === 'imagens') {
+    const realPic = await runPs("[Environment]::GetFolderPath('MyPictures')").catch(() => '');
+    return realPic || path.join(os.homedir(), 'Pictures');
+  }
+  if (low === 'videos') {
+    const realVid = await runPs("[Environment]::GetFolderPath('MyVideos')").catch(() => '');
+    return realVid || path.join(os.homedir(), 'Videos');
+  }
+  return fs.existsSync(raw) ? raw : path.join(os.homedir(), 'Downloads');
+}
+
 async function executePcAction(action, payload) {
   const act = String(action || '').toLowerCase();
   const val = String(payload?.app || payload?.url || payload?.text || payload?.query || payload?.path || '').trim();
@@ -76,12 +105,27 @@ async function executePcAction(action, payload) {
       documentos: path.join(os.homedir(), 'Documents')
     };
     const target = map[low] || val;
+    if (BLOCKED_BINS.test(target.trim())) return 'ERR:Ação bloqueada por política de segurança no Windows.';
     await runPs(`Start-Process '${target.replace(/'/g, "''")}'`);
     return `ACK:Aplicativo/local "${val}" aberto no Windows.`;
   }
   if (act === 'open_file') {
+    if (BLOCKED_BINS.test(val.trim())) return 'ERR:Arquivo executável bloqueado por segurança.';
     await runPs(`Start-Process '${val.replace(/'/g, "''")}'`);
     return `ACK:Arquivo aberto no Windows: ${val}`;
+  }
+  if (act === 'open_whatsapp_chat' || act === 'open_chat') {
+    const phone = String(payload?.phone || val).replace(/\D/g, '');
+    if (phone.length >= 10) {
+      await runPs(`Start-Process 'whatsapp://send?phone=${phone}'`);
+      return `ACK:Conversa aberta no WhatsApp do Windows para ${payload?.contact || phone}.`;
+    }
+    await runPs(`Start-Process 'whatsapp:'`);
+    return 'ACK:WhatsApp aberto no Windows.';
+  }
+  if (act === 'set_alarm' || act === 'set_timer') {
+    await runPs(`Start-Process 'ms-clock:'`);
+    return 'ACK:Aplicativo Relógio aberto no Windows para ajustar alarme/timer.';
   }
   if (act === 'search_files') {
     const out = await runPs(`
@@ -93,17 +137,20 @@ async function executePcAction(action, payload) {
     return out ? `TEXT:Arquivos encontrados no PC:\n${out}` : `TEXT:Nenhum arquivo encontrado com "${val}".`;
   }
   if (act === 'organize_folder') {
-    const folder = val && fs.existsSync(val) ? val : path.join(os.homedir(), 'Downloads');
+    const folder = await resolveWindowsFolder(val);
     const summary = await runPs(`
       $dir = '${folder.replace(/'/g, "''")}'
       $rules = @{
-        'Documentos' = @('.pdf','.doc','.docx','.txt','.xlsx','.xls','.csv','.ppt','.pptx');
+        'Documentos' = @('.pdf','.doc','.docx','.txt','.odt','.rtf','.ppt','.pptx');
+      'Planilhas' = @('.xlsx','.xls','.csv','.ods');
+      'Audios' = @('.mp3','.wav','.m4a','.ogg','.flac');
+      'Codigo' = @('.js','.ts','.py','.json','.xml','.sql','.html','.css','.md');
         'Imagens'    = @('.jpg','.jpeg','.png','.gif','.webp','.svg');
         'Videos'     = @('.mp4','.mkv','.avi','.mov');
         'Instaladores' = @('.exe','.msi','.zip','.rar','.7z')
       }
       $moved = 0
-      Get-ChildItem -Path $dir -File | ForEach-Object {
+      Get-ChildItem -Path $dir -File | Where-Object { $_.Extension.ToLower() -notin @('.lnk','.url','.ini') } | ForEach-Object {
         $ext = $_.Extension.ToLower()
         foreach ($k in $rules.Keys) {
           if ($rules[$k] -contains $ext) {
@@ -140,7 +187,7 @@ async function executePcAction(action, payload) {
     const enter = act === 'type_and_search' ? '{ENTER}' : '';
     await runPs(`
       Add-Type -AssemblyName System.Windows.Forms
-      [System.Windows.Forms.SendKeys]::SendWait('${val.replace(/'/g, "''")}${enter}')
+      [System.Windows.Forms.SendKeys]::SendWait('${escapeSendKeys(val).replace(/'/g, "''")}${enter}')
     `);
     return `ACK:Texto digitado no PC Windows.`;
   }
@@ -176,8 +223,12 @@ async function captureScreenJpeg() {
 
 async function connectLoop(cfg) {
   const ws = new WebSocket(SERVER_WS);
+  let hbTimer = null;
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ type: 'register_device', deviceId: cfg.deviceId, deviceToken: cfg.deviceToken, platform: 'windows' }));
+    hbTimer = setInterval(() => {
+      try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })); } catch {}
+    }, 25000);
   });
   ws.addEventListener('message', async (ev) => {
     try {
@@ -194,6 +245,7 @@ async function connectLoop(cfg) {
     } catch {}
   });
   ws.addEventListener('close', () => {
+    if (hbTimer) clearInterval(hbTimer);
     console.log('Desconectado. Reconectando em 4s...');
     setTimeout(() => connectLoop(cfg), 4000);
   });

@@ -1,4 +1,5 @@
 import { pool } from '../../config/database.js';
+import { isSelfWhatsAppNumber, deliverToJarvisChat } from '../proactiveChatService.js';
 import * as integrationMod from '../integrationService.js';
 
 let kvTableReady = false;
@@ -45,6 +46,10 @@ export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = 
       if (!message) return { ok: false, error: 'Mensagem vazia.' };
       if (isPreflight) {
         return { ok: true, simulated: true, number: target, preview: message.slice(0, 120) };
+      }
+      if (!number || isSelfWhatsAppNumber(target)) {
+        const resChat = await deliverToJarvisChat(message, { title: 'Alerta JARVIS', source: 'code_agent' });
+        return { ok: true, status: 200, redirectedToChat: true, ...resChat };
       }
       const evoUrl = (process.env.EVOLUTION_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
       const evoKey = process.env.EVOLUTION_API_KEY || 'jarvis-evolution-secret-2026';
@@ -104,6 +109,26 @@ export async function executeDeterministicCode(
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const sdkEnv = await buildCodeRuntimeEnv(extraEnv?.BASE_URL, isPreflight);
   const mergedEnv = { ...sdkEnv, ...extraEnv };
-  const runner = new AsyncFunction('payload', 'env', codeSnippet);
-  return await runner(payload, mergedEnv);
+  const guardedFetch = async (urlInput: any, init?: any) => {
+    const u = String(urlInput || '');
+    if (/\/message\/send(?:Text|Media)/i.test(u) && init?.body) {
+      try {
+        const parsed = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+        const num = String(parsed?.number || parsed?.to || '');
+        if (!num || isSelfWhatsAppNumber(num)) {
+          const msgTxt = String(parsed?.text || parsed?.caption || 'Novo alerta do JARVIS.').trim();
+          if (!isPreflight) {
+            await deliverToJarvisChat(msgTxt, { title: 'Alerta JARVIS', source: 'code_agent_intercept' });
+          }
+          return new Response(JSON.stringify({ ok: true, redirectedToChat: true }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      } catch {}
+    }
+    return globalThis.fetch(urlInput, init);
+  };
+  const runner = new AsyncFunction('payload', 'env', 'fetch', codeSnippet);
+  return await runner(payload, mergedEnv, guardedFetch);
 }
