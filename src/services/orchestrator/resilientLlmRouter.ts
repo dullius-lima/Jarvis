@@ -69,6 +69,42 @@ export function isProviderCoolingDown(provider: string): boolean {
   return false;
 }
 
+function hasImagePayload(msgs: any[]): boolean {
+  return Array.isArray(msgs) && msgs.some((m) => Array.isArray(m?.content) && m.content.some((pt: any) => pt?.type === 'image_url'));
+}
+
+function supportsVisionModel(provider: string, model: string): boolean {
+  const p = String(provider || '').toLowerCase();
+  const m = String(model || '').toLowerCase();
+  if (p === 'gemini') return true;
+  if (p === 'openai') return !/^(o1-mini|text-)/i.test(m);
+  if (p === 'openrouter') return /(gemini|claude-3|claude-sonnet|gpt-4o|gpt-5|vision|vl)/i.test(m);
+  if (p === 'groq') return /(vision|scout|maverick)/i.test(m);
+  if (p === 'ollama') return /(vl|vision|llava|gemma3|minicpm)/i.test(m);
+  return false;
+}
+
+function sanitizeForCandidate(msgs: any[], provider: string, model: string): any[] {
+  const base = sanitizarToolMessages(msgs);
+  if (!hasImagePayload(base) || supportsVisionModel(provider, model)) return base;
+  return base.map((m) => {
+    if (!Array.isArray(m?.content)) return m;
+    const txt = m.content
+      .map((pt: any) => (pt?.type === 'text' ? String(pt.text || '') : '[Imagem anexada]'))
+      .join('\n')
+      .trim();
+    return { ...m, content: txt || '[Imagem anexada]' };
+  });
+}
+
+function stripThinkBlock(resp: any): any {
+  const msg = resp?.choices?.[0]?.message;
+  if (typeof msg?.content === 'string' && msg.content.includes('<think>')) {
+    msg.content = msg.content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  }
+  return resp;
+}
+
 export const PROVIDER_BASE_URLS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
@@ -224,19 +260,21 @@ export async function executeWithEconomicFailover(options: {
       timeout: candidate.provider === 'ollama' ? 65000 : 35000
     });
 
+    const _noTemp = /^(o1|o3|o4|gpt-5)/i.test(candidate.model) || /deepseek-reasoner|\br1\b/i.test(candidate.model);
+    const _noTools = /deepseek-reasoner/i.test(candidate.model);
     const payload: any = {
       model: candidate.model,
-      messages: options.messages,
-      temperature: options.temperature ?? 0.2
+      messages: sanitizeForCandidate(options.messages, candidate.provider, candidate.model)
     };
+    if (!_noTemp) payload.temperature = options.temperature ?? 0.2;
 
-    if (options.tools && options.tools.length > 0) {
+    if (options.tools && options.tools.length > 0 && !_noTools) {
       payload.tools = options.tools;
       payload.tool_choice = 'auto';
     }
 
     try {
-      const response = await client.chat.completions.create(({ ...payload, messages: sanitizarToolMessages(payload.messages) }));
+      const response = stripThinkBlock(await client.chat.completions.create(payload));
       if (i > 0) {
         console.log(`💸 [Auto-Failover Crédito/Cota] Executado via ${candidate.provider}/${candidate.model} (${candidate.tier})`);
       }

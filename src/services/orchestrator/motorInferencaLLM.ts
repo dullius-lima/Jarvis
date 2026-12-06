@@ -1,4 +1,4 @@
-import { executeWithEconomicFailover, isProviderCoolingDown, markProviderFailure } from "./resilientLlmRouter.js";
+import { executeWithEconomicFailover, isProviderCoolingDown, markProviderFailure, loadVaultKeys } from "./resilientLlmRouter.js";
 import { runCpuBoundTask } from '../cpuArbitrator.js';
 
 // __DEEPSEEK_400_GUARD__
@@ -110,6 +110,27 @@ function _converterXmlToolCallsParaNativo(completion: any, permitirTools: boolea
 import OpenAI from 'openai';
 import { resolveProviderCredentials } from './brainConfigAndUtils.js';
 
+function _stripThinkTags(completion: any) {
+  const msg = completion?.choices?.[0]?.message;
+  if (typeof msg?.content === 'string' && msg.content.includes('<think>')) {
+    msg.content = msg.content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  }
+  return completion;
+}
+
+function _hasImageInMessages(msgs: any[]): boolean {
+  return Array.isArray(msgs) && msgs.some((m) => Array.isArray(m?.content) && m.content.some((pt: any) => pt?.type === 'image_url'));
+}
+
+function _isTextOnlyModel(provider: string, model: string): boolean {
+  const p = String(provider || '').toLowerCase();
+  const m = String(model || '').toLowerCase();
+  if (p === 'deepseek') return true;
+  if (p === 'groq') return !/(vision|scout|maverick)/i.test(m);
+  if (p === 'ollama') return !/(vl|vision|llava|gemma3|minicpm)/i.test(m);
+  return false;
+}
+
 export function normalizarTexto(str: string): string {
   return String(str || '')
     .toLowerCase()
@@ -182,8 +203,8 @@ export async function chamarLLMCompativelOpenAI(options: {
     options.model
   );
 
-  const provider = creds.provider.toLowerCase().trim();
-  const apiKey =
+  let provider = creds.provider.toLowerCase().trim();
+  let apiKey =
     limparMascaraChave(creds.apiKey, provider) ||
     limparMascaraChave(options.apiKey, provider) ||
     obterChaveContingenciaEnv(provider);
@@ -205,8 +226,47 @@ export async function chamarLLMCompativelOpenAI(options: {
   }
   const temTools = Array.isArray(options.tools) && options.tools.length > 0;
 
+  // 0. AUTO-ROTEADOR DE VISÃO: se o modelo principal for somente-texto (ex: deepseek-chat),
+  // desvia automaticamente turnos com imagem para a melhor chave multimodal do Cofre.
+  if (_hasImageInMessages(options.messages) && _isTextOnlyModel(provider, creds.model || options.model)) {
+    const vault = await loadVaultKeys().catch(() => ({} as Record<string, string>));
+    if (vault.gemini) {
+      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()}/${creds.model || options.model} é somente-texto ➔ desviando turno visual para GEMINI/gemini-2.5-flash`);
+      provider = 'gemini';
+      apiKey = vault.gemini;
+      creds.model = 'gemini-2.5-flash';
+    } else if (vault.openai) {
+      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()} é somente-texto ➔ desviando turno visual para OPENAI/gpt-4o-mini`);
+      provider = 'openai';
+      apiKey = vault.openai;
+      creds.model = 'gpt-4o-mini';
+      creds.baseURL = 'https://api.openai.com/v1';
+    } else if (vault.openrouter) {
+      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()} é somente-texto ➔ desviando turno visual para OPENROUTER/google/gemini-2.5-flash`);
+      provider = 'openrouter';
+      apiKey = vault.openrouter;
+      creds.model = 'google/gemini-2.5-flash';
+      creds.baseURL = 'https://openrouter.ai/api/v1';
+    }
+  }
+
   // 1. SUPORTE GOOGLE GEMINI NATIVO
   if (provider === 'gemini') {
+    if (isProviderCoolingDown('gemini')) {
+      console.warn('⚡ [Circuit Breaker] GEMINI em cooldown — desviando para Failover Econômico.');
+      try {
+        const fbGem = await executeWithEconomicFailover({
+          provider: 'gemini',
+          model: creds.model || options.model || 'gemini-2.5-flash',
+          apiKey,
+          messages: options.messages,
+          tools: options.tools,
+          temperature: options.temperature,
+          skipProviders: ['gemini']
+        });
+        return _stripThinkTags(_converterXmlToolCallsParaNativo(fbGem, Boolean(temTools)));
+      } catch {}
+    }
     const rawGemModel = (creds.model || options.model || 'gemini-2.5-flash').trim();
     const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-2.5-flash' : rawGemModel;
 
@@ -294,45 +354,70 @@ export async function chamarLLMCompativelOpenAI(options: {
 
     if (geminiToolsPayload) payloadGemini.tools = geminiToolsPayload;
 
-    const resp = await fetch(urlGemini, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadGemini),
-      signal: AbortSignal.timeout(90000)
-    });
+    let gemErrMsg = '';
+    try {
+      const resp = await fetch(urlGemini, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payloadGemini),
+        signal: AbortSignal.timeout(90000)
+      });
 
-    if (resp.ok) {
-      const data: any = await resp.json();
-      const candidateParts = data?.candidates?.[0]?.content?.parts || [];
-      const fnCallParts = candidateParts.filter((pt: any) => pt.functionCall);
+      if (resp.ok) {
+        const data: any = await resp.json();
+        const candidateParts = data?.candidates?.[0]?.content?.parts || [];
+        const fnCallParts = candidateParts.filter((pt: any) => pt.functionCall);
 
-      if (fnCallParts.length > 0) {
-        return {
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: '',
-                tool_calls: fnCallParts.map((pt: any, idx: number) => ({
-                  id: 'call_' + Date.now() + '_' + idx,
-                  type: 'function',
-                  function: {
-                    name: pt.functionCall.name,
-                    arguments: JSON.stringify(pt.functionCall.args || {})
-                  }
-                }))
+        if (fnCallParts.length > 0) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: fnCallParts.map((pt: any, idx: number) => ({
+                    id: 'call_' + Date.now() + '_' + idx,
+                    type: 'function',
+                    function: {
+                      name: pt.functionCall.name,
+                      arguments: JSON.stringify(pt.functionCall.args || {})
+                    }
+                  }))
+                }
               }
-            }
-          ]
-        };
+            ]
+          };
+        }
+
+        const contentText = candidateParts.map((pt: any) => pt.text || '').join('\n').trim();
+        return _stripThinkTags({ choices: [{ message: { content: contentText, role: 'assistant' } }] });
       }
 
-      const contentText = candidateParts.map((pt: any) => pt.text || '').join('\n').trim();
-      return { choices: [{ message: { content: contentText, role: 'assistant' } }] };
+      const erroTxt = await resp.text();
+      gemErrMsg = `HTTP ${resp.status}: ${erroTxt.slice(0, 180)}`;
+      if ([402, 403, 408, 429, 500, 502, 503, 504].includes(resp.status)) {
+        markProviderFailure('gemini');
+      }
+    } catch (gErr: any) {
+      gemErrMsg = String(gErr?.message || gErr).slice(0, 180);
+      markProviderFailure('gemini');
     }
 
-    const erroTxt = await resp.text();
-    throw new Error('Gemini (' + modeloPrimario + ') indisponível: ' + erroTxt.slice(0, 180));
+    console.warn(`💸 [Auto-Failover Gemini] ${modeloPrimario} falhou (${gemErrMsg}) ➔ acionando cascata...`);
+    try {
+      const fbGem = await executeWithEconomicFailover({
+        provider: 'gemini',
+        model: modeloPrimario,
+        apiKey,
+        messages: options.messages,
+        tools: options.tools,
+        temperature: options.temperature,
+        skipProviders: ['gemini']
+      });
+      return _stripThinkTags(_converterXmlToolCallsParaNativo(fbGem, Boolean(temTools)));
+    } catch {
+      throw new Error('Gemini (' + modeloPrimario + ') indisponível: ' + gemErrMsg);
+    }
   }
 
   // 2. SUPORTE GROQ, OPENROUTER, DEEPSEEK, OPENAI E OLLAMA
@@ -367,7 +452,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     if (!modelo) continue;
     try {
       const payload: any = { model: modelo, messages: options.messages };
-      const semTemperatura = modelo === 'deepseek-reasoner' || modelo.includes('o3-mini');
+      const semTemperatura = /^(o1|o3|o4|gpt-5)/i.test(modelo) || /deepseek-reasoner|\br1\b/i.test(modelo);
       const semTools = modelo === 'deepseek-reasoner';
 
       if (!semTemperatura) payload.temperature = options.temperature ?? 0.2;
@@ -378,10 +463,10 @@ export async function chamarLLMCompativelOpenAI(options: {
 
       const execCreate = () => client.chat.completions.create({ ...payload, messages: sanitizarToolMessages(payload.messages) });
       const rawResp = provider === 'ollama' ? await runCpuBoundTask('ollama', execCreate) : await execCreate();
-      const respLLM = _converterXmlToolCallsParaNativo(
+      const respLLM = _stripThinkTags(_converterXmlToolCallsParaNativo(
         rawResp,
         Boolean(temTools || payload?.tools?.length)
-      );
+      ));
       console.log('🧠 [LLM Real] Provedor: ' + provider.toUpperCase() + ' | Solicitado: ' + modelo + ' | Respondido: ' + (respLLM?.model || modelo));
       return respLLM;
     } catch (err: any) {
