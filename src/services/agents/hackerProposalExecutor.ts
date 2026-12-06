@@ -1,3 +1,4 @@
+import { deliverToJarvisChat } from "../proactiveChatService.js";
 import { recordConductLesson } from '../conductMemoryService.js';
 import { ingestDocumentToRag } from '../ragService.js';
 import fs from 'fs';
@@ -37,6 +38,30 @@ export async function detalharPropostaHacker(identifier: string) {
   const rec = await findRec(identifier);
   if (!rec) return { success: false, message: `Proposta "${identifier}" não encontrada.` };
   return { success: true, id: rec.id, execution_id: rec.execution_id, status: rec.status, agent_name: rec.agent_name, approval_prompt: rec.approval_prompt, input_payload: rec.input_payload, proposed_output: rec.proposed_output };
+}
+
+
+function schedulePostDeployHealthCheck(proposalLabel: string) {
+  const appliedAt = new Date();
+  setTimeout(async () => {
+    try {
+      const healthOk = await fetch('http://127.0.0.1:3333/health', { signal: AbortSignal.timeout(4000) })
+        .then((r) => r.ok)
+        .catch(() => false);
+      const errRes = await pool
+        .query(`SELECT COUNT(*)::int AS qtd FROM error_trigger_logs WHERE created_at >= $1;`, [appliedAt.toISOString()])
+        .catch(() => ({ rows: [{ qtd: 0 }] }));
+      const qtdErros = Number(errRes.rows[0]?.qtd || 0);
+      if (!healthOk || qtdErros > 0) {
+        await deliverToJarvisChat(
+          `Auditoria pós-deploy (${proposalLabel}): saúde=${healthOk ? 'OK' : 'FALHA'}, novos erros em 10 min=${qtdErros}. Recomendo rever logs ou aplicar rollback.`,
+          { title: 'Agente Hacker (Pós-Deploy)', source: 'hacker_post_deploy' }
+        ).catch(() => {});
+      } else {
+        console.log(`✅ [Hacker Pós-Deploy] "${proposalLabel}" estável após 10 min (0 erros).`);
+      }
+    } catch {}
+  }, 10 * 60 * 1000).unref?.();
 }
 
 export async function aprovarEAplicarPropostaHacker(identifier: string, notes = '', decidedBy = 'Matheus-Admin') {
@@ -174,6 +199,7 @@ export async function aprovarEAplicarPropostaHacker(identifier: string, notes = 
     title: `Playbook Hacker #${rec.id}`, category: 'hacker_playbook', source: 'hacker_approved'
   }).catch(() => {});
   await pool.query(`UPDATE hacker_error_ledger SET status = 'RESOLVED', last_seen_at = NOW() WHERE status = 'OPEN' AND (source_agent ILIKE $1 OR $2 ILIKE '%' || source_agent || '%');`, [`%${rec.agent_slug || ''}%`, String(rec.agent_name || '')]).catch(() => {});
+  schedulePostDeployHealthCheck(summary || String(rec.agent_name || rec.id));
   return { success: true, applied: true, proposal_id: rec.id, summary };
 }
 

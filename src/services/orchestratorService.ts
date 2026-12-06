@@ -1,3 +1,4 @@
+import { tryHandlePersonalAssistantFastPath, getDrivingModeInstruction } from "./personalAssistantService.js";
 import { extractOrganicMemoryPostTurn, maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import { lookupSemanticRoute, learnSemanticRoute, invalidateSemanticRouteCache } from "./semanticRouteCacheService.js";
 import { validateAuthorizedDevice } from './deviceRegistryService.js';
@@ -176,6 +177,31 @@ export async function processarExecucaoWorkflow(
       return _respHora;
     }
 
+        // 1.2 Fast-Path Pessoal (0 tokens): Gestor de Gastos e Modo Condução
+    const personalFast = await tryHandlePersonalAssistantFastPath(userPrompt, sessionId, activeSpeakerName).catch(() => ({ handled: false } as any));
+    if (personalFast?.handled && personalFast.response) {
+      const _respPers: any = {
+        success: true,
+        triggeredSuccess: true,
+        agent: personalFast.agent || 'JARVIS (Assistente Pessoal)',
+        agentId: 'jarvis_personal',
+        nodeType: 'code',
+        executedTools: personalFast.tool ? [personalFast.tool] : [],
+        executionTrace: [{ step: 1, kind: 'agent', slug: 'jarvis_personal', name: personalFast.agent || 'Assistente Pessoal', parentSlug: 'jarvis_core', status: 'ok' }],
+        rotaCompleta: `🧠 JARVIS ➔ ⚡ ${personalFast.agent || 'Assistente Pessoal'}`,
+        pipelineBranches: [],
+        memoryStored: true,
+        identity: activeSpeakerName,
+        sessionId,
+        response: personalFast.response,
+        executionTimeMs: Date.now() - inicioExecucao,
+        data: null as any
+      };
+      _respPers.data = { ..._respPers };
+      pool.query(`INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);`, [sessionId, userPrompt, personalFast.response]).catch(() => {});
+      return _respPers;
+    }
+
     // 2. Visão Multimodal
     const userPromptOriginal = userPrompt;
     const metadadosTurno: string[] = [];
@@ -351,7 +377,7 @@ export async function processarExecucaoWorkflow(
       activeSpeakerName,
       speakerRole,
       visual.instrucaoVisualSistema,
-      metadadosTurno.join('\n')
+      [...metadadosTurno, getDrivingModeInstruction(sessionId)].filter(Boolean).join('\n')
     );
 
     // 3.05 Registra Ferramenta Global de Controle de Dispositivos (Celular, TV, PC, Watch)
