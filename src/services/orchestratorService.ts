@@ -1097,6 +1097,7 @@ export const processarEstimuloOrquestrador = async (identityToken: string, senso
 
 // __SEMANTIC_ROUTE_CACHE_HOOK__
 const _execucaoOriginalWorkflow = processarExecucaoWorkflow;
+const lastCacheHitBySession = new Map<string, { slug: string; ts: number }>();
 export async function processarExecucaoWorkflowComCache(
   identityToken: string,
   userPrompt: string,
@@ -1114,6 +1115,12 @@ export async function processarExecucaoWorkflowComCache(
       executedTools: [], memoryStored: false, identity: identityToken,
       sessionId, response: '', executionTimeMs: 0, data: { response: '', ignored: true }
     };
+  }
+  const _lastHit = lastCacheHitBySession.get(sessionId);
+  if (_lastHit && Date.now() - _lastHit.ts < 90000 && /\b(n[aã]o era isso|errou|errado|n[aã]o foi isso|agente errado|fez errado)\b/i.test(userPrompt)) {
+    invalidateSemanticRouteCache(_lastHit.slug).catch(() => {});
+    lastCacheHitBySession.delete(sessionId);
+    console.log(`🧹 [Cache Semântico] Rota invalidada por feedback negativo: ${_lastHit.slug}`);
   }
   const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
@@ -1150,7 +1157,8 @@ export async function processarExecucaoWorkflowComCache(
           if (outText && outText.trim().length > 2) {
             appendShortTermMemory(sessionId, "user", userPrompt);
             appendShortTermMemory(sessionId, "assistant", outText); pool.query("INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);", [sessionId, userPrompt, outText]).catch(() => {});
-            return {
+            const _cacheMs = Date.now() - t0;
+            const _cacheResp: any = {
               success: true,
               triggeredSuccess: true,
               agent: `${ag.name} ⚡ [Cache Semântico ${Math.round(hit.similarity * 100)}%]`,
@@ -1161,12 +1169,21 @@ export async function processarExecucaoWorkflowComCache(
               executionTrace: [{ step: 1, kind: 'agent', slug: ag.slug, name: ag.name, parentSlug: 'jarvis_core', status: 'ok' }],
               rotaCompleta: `🧠 JARVIS ➔ ⚡ ${ag.name}`,
               pipelineBranches: [],
+              executedTools: cadeia.flatMap((e: any) => e.executedTools || []),
               memoryStored: true,
               identity: identityToken || "Matheus-Admin",
               sessionId,
               response: outText,
-              executionTimeMs: Date.now() - t0
+              executionTimeMs: _cacheMs,
+              data: null as any
             };
+            _cacheResp.data = { ..._cacheResp };
+            lastCacheHitBySession.set(sessionId, { slug: ag.slug, ts: Date.now() });
+            pool.query(
+              `INSERT INTO agent_audit_logs (session_id, agent_name, action_payload, response_payload, execution_time_ms) VALUES ($1, $2, $3, $4, $5);`,
+              [sessionId, _cacheResp.agent, JSON.stringify({ prompt: userPrompt, identityToken: identityToken || 'Matheus-Admin', semanticCacheHit: true }), JSON.stringify({ response: outText, rota_completa: _cacheResp.rotaCompleta, executionTrace: _cacheResp.executionTrace }), _cacheMs]
+            ).catch(() => {});
+            return _cacheResp;
           }
         }
       }
@@ -1177,11 +1194,11 @@ export async function processarExecucaoWorkflowComCache(
     _execucaoOriginalWorkflow(identityToken, userPrompt, sessionId, sensoryInput),
     new Promise((resolve) => setTimeout(() => resolve({
       success: false, triggeredSuccess: false,
-      agent: 'JARVIS (Timeout 50s)', agentId: 'jarvis_core', nodeType: 'core',
+      agent: 'JARVIS (Timeout 65s)', agentId: 'jarvis_core', nodeType: 'core',
       executedTools: [], memoryStored: false, identity: identityToken, sessionId,
-      response: 'O processamento excedeu 50 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
+      response: 'O processamento excedeu 65 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
       executionTimeMs: Date.now() - t0,
-      data: { response: 'O processamento excedeu 50 segundos na VM. Tente novamente.' }
+      data: { response: 'O processamento excedeu 65 segundos na VM. Tente novamente.' }
     }), 65000))
   ]);
 

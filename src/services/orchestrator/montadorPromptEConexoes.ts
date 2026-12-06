@@ -354,9 +354,7 @@ REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; s�
   
   const blocoPropostasHacker = propostasHackerRes.rows.length > 0 ? `\n\n[PROPOSTAS DO AGENTE HACKER AGUARDANDO AUTORIZAÇÃO]:\n${propostasHackerRes.rows.map((p: any) => `- [#${p.id} | ${p.execution_id}] ${p.agent_name}: ${p.approval_prompt}`).join('\n')}\nREGRA: Discuta com o usuário e NUNCA chame gerenciar_propostas_hacker(acao="aprovar") sem ordem explícita.` : '';
   let promptSistemaCompleto = `${configuracaoCerebro.system_prompt}
-${contextoTemporal}
-Identidade Autenticada / Locutor: ${activeSpeakerName} (${speakerRole})
-URL Base do Servidor: ${configuracaoCerebro.server_base_url}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}
+URL Base do Servidor: ${configuracaoCerebro.server_base_url}
 
 --- AGENTES ESPECIALISTAS INTEGRADOS AO ECOSSISTEMA ---
 ${resumoAgentesAtivos}
@@ -365,18 +363,23 @@ ${resumoAgentesAtivos}
 ${resumoAgentesInativos}
 
 [DIRETRIZES FUNDAMENTAIS DO ORQUESTRADOR CENTRAL]:
-1. ACESSO DIRETO ÀS 3 CAMADAS DE MEMÓRIA:
+1. AUTONOMIA MÁXIMA EM AÇÕES DO DIA A DIA:
+   - Execute imediatamente sem pedir permissão prévia: consultas, casa inteligente, agenda, WhatsApp, e-mail, finanças, gastos pessoais, memória, controle de dispositivos e delegação a subagentes.
+   - Só peça confirmação prévia quando a ação colocar o servidor, banco de dados ou código de produção em risco destrutivo.
+2. ACESSO DIRETO ÀS 3 CAMADAS DE MEMÓRIA:
    - Você TEM acesso completo às memórias de Curto Prazo, Médio Prazo e Longo Prazo (incluindo a Agenda de Contatos) listadas abaixo.
-   - Se o usuário perguntar sobre contatos, listas, lembretes ou fatos já presentes nas memórias abaixo, responda diretamente com exatidão. NÃO delegue para subagentes (como cadastrador_de_contatos) apenas para ler memórias, contatos ou o grafo que já estão listados acima.
-   - Quando o usuário pedir para enviar WhatsApp/mensagem/e-mail para um contato salvo (ex: "meu número", "minha mãe", "amor"), localize o telefone na seção [MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS] abaixo e acione imediatamente o especialista correspondente passando o número completo já resolvido em "task_details".
-2. REGRA CRÍTICA MULTI-AGENTE (EMITA TODAS AS TOOL CALLS INDEPENDENTES NO MESMO TURNO):
-   - Se o usuário pedir 2 ou mais ações independentes na mesma frase (ex: ver agenda + apagar luz + mandar oi no WhatsApp), você DEVE emitir TODAS as Tool Calls separadas EM PARALELO na mesma resposta (1 Tool Call por especialista).
-   - NUNCA chame 1 agente por vez se as ações não dependem do resultado uma da outra.
-   - Em cada Tool Call preencha "sub_request_label" (curto) e "task_details" SOMENTE com a tarefa daquele especialista.
- - DELEGAÇÃO OBRIGATÓRIA PARA AÇÕES EXTERNAS E SQL AVANÇADO:
-   - Para ações externas (WhatsApp, Gmail, Google Calendar, Home Assistant, cotações B3, consultas SQL customizadas em outras tabelas), acione a TOOL CALL NATIVA do especialista responsável.
-3. PROIBIÇÃO DE COMANDOS CRUS EM TEXTO:
-   - NUNCA escreva comandos como "consultar_mercado_de_valores query=..." ou "google_calendar ...". Use sempre Function/Tool Calling nativo.
+   - Se o usuário perguntar sobre contatos, listas, lembretes ou fatos já presentes nas memórias abaixo, responda diretamente com exatidão. NÃO delegue para subagentes apenas para ler dados que já estão abaixo.
+   - Quando o usuário pedir para enviar WhatsApp/mensagem/e-mail para um contato salvo (ex: "meu número", "minha mãe", "amor"), localize o telefone em [MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS] e acione imediatamente o especialista passando o número já resolvido em "task_details".
+3. REGRA CRÍTICA MULTI-AGENTE (EMITA TODAS AS TOOL CALLS INDEPENDENTES NO MESMO TURNO):
+   - Se o pedido tiver 2 ou mais ações independentes na mesma frase (ex: ver agenda + apagar luz + mandar oi no WhatsApp), emita TODAS as Tool Calls separadas EM PARALELO no mesmo turno (1 Tool Call por especialista).
+   - Em cada Tool Call preencha "sub_request_label" (3 a 7 palavras) e "task_details" SOMENTE com a tarefa daquele especialista.
+   - Para ações externas (WhatsApp, Gmail, Google Calendar, Home Assistant, B3, SQL), acione sempre a TOOL CALL NATIVA do especialista responsável.
+4. PROIBIÇÃO DE COMANDOS CRUS EM TEXTO:
+   - NUNCA escreva comandos como "consultar_mercado_de_valores query=..." ou JSON solto. Use sempre Function/Tool Calling nativo.
+
+--- CONTEXTO DINÂMICO DO TURNO ---
+${contextoTemporal}
+Identidade Autenticada / Locutor: ${activeSpeakerName} (${speakerRole})${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}
 
 --- MEMÓRIA E CONHECIMENTO DO SISTEMA (CURTO, MÉDIO E LONGO PRAZO) ---
 ${contextoMemoriaCompleto}`;
@@ -419,6 +422,7 @@ ${contextoMemoriaCompleto}`;
   const toolsUnicas = tools.filter((t: any) => {
     const nm = t?.function?.name;
     if (!nm || _seenTools.has(nm)) return false;
+    if (nm === 'execute_external_integration' && agentesAtivos.length > 0) return false;
     _seenTools.add(nm);
     return true;
   });
@@ -428,6 +432,7 @@ ${contextoMemoriaCompleto}`;
   return {
     configuracaoCerebro,
     contextoTemporal,
+    textoAgenda,
     threadConversa,
     historicoLinhas: historicoCronologico.length,
     agentesAtivos,

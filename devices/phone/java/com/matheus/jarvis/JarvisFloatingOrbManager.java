@@ -76,6 +76,26 @@ public class JarvisFloatingOrbManager {
   private static final List<ChatItem> chatItems = new ArrayList<>();
   private static boolean cacheLoaded = false;
 
+  private static String formatServerTimeLocal(String iso) {
+    if (iso == null || iso.trim().isEmpty()) return "";
+    String s = iso.trim();
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        return java.time.OffsetDateTime.parse(s)
+            .atZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
+      }
+      if (s.endsWith("Z")) {
+        SimpleDateFormat inFmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        inFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        Date d = inFmt.parse(s.replaceFirst("\\.\\d+", ""));
+        if (d != null) return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(d);
+      }
+    } catch (Exception ignored) {}
+    int tPos = s.indexOf('T');
+    return (tPos > 0 && s.length() >= tPos + 6) ? s.substring(tPos + 1, tPos + 6) : "";
+  }
+
   private static String nowHHmm() {
     return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
   }
@@ -726,11 +746,7 @@ public class JarvisFloatingOrbManager {
             }
           }
           String createdAt = r.optString("created_at", "");
-          String hhmm = "";
-          int tPos = createdAt.indexOf('T');
-          if (tPos > 0 && createdAt.length() >= tPos + 6) {
-            hhmm = createdAt.substring(tPos + 1, tPos + 6);
-          }
+          String hhmm = formatServerTimeLocal(createdAt);
           fetched.add(new ChatItem(role, title, content, hhmm));
         }
 

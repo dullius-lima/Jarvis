@@ -1,6 +1,6 @@
 // src/services/orchestrator/executorFerramentasFixas.ts
 import { pool } from '../../config/database.js';
-import { searchVectorDocuments } from '../ragService.js';
+import { searchVectorDocuments, ingestDocumentToRag } from '../ragService.js';
 import { executeProtocolOrIntegration } from '../integrationAndProtocolService.js';
 import { obterTokenAcessoGoogle, obterConfiguracaoConector } from '../integrationService.js';
 import { executeSshCommand, readRemoteFileViaSshToRag } from '../sshService.js';
@@ -293,6 +293,26 @@ export async function executarFerramentaVinculada(
   ).trim();
   const promptNormalizado = normalizarTexto(userPrompt);
 
+    // 0. EXCLUSÃO COMPLETA DE CONTATO (PostgreSQL + RAG)
+  if (chaveLimpa === 'excluir_contato_completo') {
+    const alvoDel = normalizarTexto(String(args?.nome || args?.contato || args?.query || valorConsulta || ''));
+    const foneDel = String(args?.telefone || args?.number || '').replace(/\D/g, '');
+    if (!alvoDel && !foneDel) {
+      return { status: 'error', message: 'Informe o nome ou telefone do contato para excluir.' };
+    }
+    const tr = "translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc')";
+    const delRes = await pool.query(
+      `DELETE FROM contatos_agenda WHERE ($1 <> '' AND (${tr} = $1 OR ${tr} LIKE '%' || $1 || '%')) OR ($2 <> '' AND telefone LIKE '%' || $2 || '%') RETURNING nome, telefone;`,
+      [alvoDel, foneDel]
+    ).catch(() => ({ rows: [] as any[] }));
+    for (const r of delRes.rows) {
+      await pool.query(`DELETE FROM vector_documents WHERE category = 'contatos' AND (content LIKE '%' || $1 || '%' OR LOWER(title) LIKE '%' || LOWER($2) || '%');`, [r.telefone, r.nome]).catch(() => {});
+    }
+    return delRes.rows.length > 0
+      ? { status: 'success', deleted: delRes.rows, message: `Contato(s) removido(s): ${delRes.rows.map((r: any) => r.nome).join(', ')}.` }
+      : { status: 'not_found', message: `Nenhum contato encontrado para "${alvoDel || foneDel}".` };
+  }
+
   // 1. GESTÃO E CONSULTA DIRETA DE CONTATOS (AGENDA)
   const ehConsultaContato =
     chaveLimpa === 'consultar_contato' ||
@@ -408,11 +428,7 @@ export async function executarFerramentaVinculada(
             `DELETE FROM vector_documents WHERE category = 'contatos' AND (LOWER(title) = LOWER($1) OR content LIKE '%' || $2 || '%');`,
             ['Contato: ' + rotuloOriginal, foneFinal]
           ).catch(() => {});
-          await pool.query(
-            `INSERT INTO vector_documents (title, category, content)
-             VALUES ($1, 'contatos', $2);`,
-            ['Contato: ' + rotuloOriginal, 'Nome: ' + rotuloOriginal + ' | Telefone: ' + foneFinal + ' | Apelidos: ' + nomeNorm]
-          ).catch(() => {});
+          await ingestDocumentToRag('Nome: ' + rotuloOriginal + ' | Telefone: ' + foneFinal + ' | Apelidos: ' + nomeNorm, { title: 'Contato: ' + rotuloOriginal, category: 'contatos', origem: 'agenda_sync' }).catch(() => {});
         }
       } catch (e: any) {
         console.warn('⚠️ [Agenda] Falha ao espelhar em contatos_agenda:', e?.message);
@@ -525,7 +541,7 @@ export async function executarFerramentaVinculada(
         try {
           const resCont = await pool.query(
             `SELECT telefone FROM contatos_agenda 
-             WHERE LOWER(nome) = LOWER($1) OR $1 = ANY(apelidos) OR LOWER(nome) LIKE '%' || LOWER($1) || '%' 
+             WHERE translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') = LOWER($1) OR translate(LOWER(COALESCE(array_to_string(apelidos,' '),'')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%' || LOWER($1) || '%' OR translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%' || LOWER($1) || '%' 
              LIMIT 1;`,
             [termoNorm]
           );

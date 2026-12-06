@@ -1,3 +1,4 @@
+import { executeWithEconomicFailover, isProviderCoolingDown, markProviderFailure } from "./resilientLlmRouter.js";
 import { runCpuBoundTask } from '../cpuArbitrator.js';
 
 // __DEEPSEEK_400_GUARD__
@@ -373,9 +374,6 @@ export async function chamarLLMCompativelOpenAI(options: {
       if (options.tools && options.tools.length > 0 && !semTools) {
         payload.tools = options.tools;
         payload.tool_choice = 'auto';
-        if (provider === 'groq') {
-          payload.parallel_tool_calls = false;
-        }
       }
 
       const execCreate = () => client.chat.completions.create({ ...payload, messages: sanitizarToolMessages(payload.messages) });

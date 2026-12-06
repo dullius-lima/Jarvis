@@ -53,6 +53,22 @@ function sanitizarToolMessages(msgs: any[]): any[] {
 import OpenAI from 'openai';
 import { pool } from '../../config/database.js';
 
+const providerCooldownUntil = new Map<string, number>();
+
+export function markProviderFailure(provider: string, cooldownMs = 60000) {
+  const p = String(provider || '').toLowerCase().trim();
+  if (!p || p === 'ollama') return;
+  providerCooldownUntil.set(p, Date.now() + cooldownMs);
+}
+
+export function isProviderCoolingDown(provider: string): boolean {
+  const p = String(provider || '').toLowerCase().trim();
+  const until = providerCooldownUntil.get(p) || 0;
+  if (until > Date.now()) return true;
+  if (until > 0) providerCooldownUntil.delete(p);
+  return false;
+}
+
 export const PROVIDER_BASE_URLS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
@@ -70,7 +86,7 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
 }> = [
   { provider: 'gemini', model: 'gemini-2.5-flash', tier: 'Cota Gratuita Google Gemini' },
   { provider: 'groq', model: 'openai/gpt-oss-20b', tier: 'Groq LPU Ultra-Econômico' },
-  { provider: 'groq', model: 'openai/gpt-oss-120b', tier: 'Groq LPU Alta Capacidade' },
+  { provider: 'groq', model: 'llama-3.3-70b-versatile', tier: 'Groq LPU Tool Calling Nativo' },
   { provider: 'deepseek', model: 'deepseek-chat', tier: 'Baixo Custo V3 (DeepSeek)' },
   { provider: 'openai', model: 'gpt-4o-mini', tier: 'Econômico Estável (OpenAI)' },
   { provider: 'gemini', model: 'gemini-2.5-pro', tier: 'Raciocínio Avançado (Google)' },
@@ -142,6 +158,7 @@ function isQuotaCreditOrModelError(err: any): boolean {
 }
 
 export async function executeWithEconomicFailover(options: {
+  skipProviders?: string[];
   provider?: string;
   model: string;
   apiKey?: string;
@@ -163,8 +180,10 @@ export async function executeWithEconomicFailover(options: {
   const queue: Candidate[] = [];
   const seen = new Set<string>();
 
+  const skipSet = new Set((options.skipProviders || []).map((x) => String(x || '').toLowerCase().trim()));
   const pushCandidate = (provider: string, model: string, tier: string, customBase?: string) => {
     const p = provider.toLowerCase().trim();
+    if (skipSet.has(p)) return;
     const m = model.trim();
     if (!p || !m) return;
     const key = p === 'ollama' ? (vault.ollama || 'ollama') : (vault[p] || '');
@@ -214,9 +233,6 @@ export async function executeWithEconomicFailover(options: {
     if (options.tools && options.tools.length > 0) {
       payload.tools = options.tools;
       payload.tool_choice = 'auto';
-      if (candidate.provider === 'groq') {
-        payload.parallel_tool_calls = false;
-      }
     }
 
     try {
@@ -233,7 +249,7 @@ export async function executeWithEconomicFailover(options: {
         try {
           return await client.chat.completions.create({
             model: candidate.model,
-            messages: options.messages,
+            messages: sanitizarToolMessages(options.messages),
             temperature: options.temperature ?? 0.2
           });
         } catch (retryErr: any) {
@@ -241,6 +257,9 @@ export async function executeWithEconomicFailover(options: {
         }
       }
 
+      if (isQuotaCreditOrModelError(lastError)) {
+        markProviderFailure(candidate.provider);
+      }
       if (isQuotaCreditOrModelError(lastError) && i + 1 < queue.length) {
         const next = queue[i + 1];
         console.warn(

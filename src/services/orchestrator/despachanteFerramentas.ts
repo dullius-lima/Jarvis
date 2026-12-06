@@ -1,3 +1,4 @@
+import { emitPipelineEvent } from "../brainSocketService.js";
 function normalizeSlugSuffix(name: string): string {
   return String(name || '').trim().toLowerCase().replace(/_(agent|agente|tool|ferramenta|fn|v\d+)$/i, '');
 }
@@ -27,6 +28,7 @@ export async function processarChamadasDeFerramentas(params: {
   toolCalls: any[];
   configuracaoCerebro: any;
   contextoTemporal: string;
+  textoAgenda?: string;
   agentesAtivos: any[];
   connectorsMap: Map<string, any>;
   validToolSlugs: string[];
@@ -43,6 +45,7 @@ export async function processarChamadasDeFerramentas(params: {
     toolCalls,
     configuracaoCerebro,
     contextoTemporal,
+    textoAgenda,
     agentesAtivos,
     connectorsMap,
     validToolSlugs,
@@ -164,6 +167,7 @@ export async function processarChamadasDeFerramentas(params: {
         }
       }
       if (_pares.length >= 2) {
+        emitPipelineEvent({ phase: 'fanout_start', sessionId, branches: _pares.map((x: any) => ({ slug: x.ag.slug, name: x.ag.name, label: x.subLabel })) });
         const _resParalelos = await _runPool(
           _pares.map((p: any) => async () => {
             const tB = Date.now();
@@ -532,9 +536,14 @@ export async function processarChamadasDeFerramentas(params: {
         triggeredAgentId = 'executar_comando_ssh';
         triggeredNodeType = 'ssh';
         toolsUsadas.push('executar_comando_ssh');
-        const res = argsParsed.remoteFilePath
-          ? await readRemoteFileViaSshToRag({ remoteFilePath: String(argsParsed.remoteFilePath) })
-          : await executeSshCommand(argsParsed.command || 'uptime');
+        const _sshCmd = String(argsParsed.command || 'uptime');
+        const _sshDestrutivo = /\b(rm\s+-[rf]{1,2}\s+(?:\/|~|\*)|mkfs|dd\s+if=|shutdown|reboot|poweroff|iptables\s+-F|pm2\s+delete|dropdb|chmod\s+-R\s+777\s+\/)\b|>\s*\.env\b/i.test(_sshCmd);
+        const _confirmouRisco = /\b(confirmo\s+risco|autorizo\s+risco|pode\s+executar\s+mesmo\s+assim)\b/i.test(userPrompt);
+        const res = (!argsParsed.remoteFilePath && _sshDestrutivo && !_confirmouRisco)
+          ? { success: false, blocked_system_risk: true, error: `Comando SSH potencialmente destrutivo bloqueado por segurança do servidor ("${_sshCmd}"). Peça confirmação explícita a Matheus antes de executar.` }
+          : (argsParsed.remoteFilePath
+            ? await readRemoteFileViaSshToRag({ remoteFilePath: String(argsParsed.remoteFilePath) })
+            : await executeSshCommand(_sshCmd));
         saidasFerramentasParaSintese.push({
           step: saidasFerramentasParaSintese.length + 1,
           toolName: fnName,
@@ -726,6 +735,7 @@ export async function processarChamadasDeFerramentas(params: {
           /REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/,
           ''
         )}\n${contextoTemporal}\n
+${textoAgenda ? `\n[AGENDA DE CONTATOS DISPONÍVEL]:\n${textoAgenda}\n` : ''}
 [MOTOR DE ORQUESTRAÇÃO DINÂMICA MULTI-AGENTE (REACT)]:
 1. Analise o pedido original do utilizador ("${userPrompt}") e os passos que JÁ FORAM EXECUTADOS abaixo.
 2. SE O PEDIDO EXIGIR MÚLTIPLAS ETAPAS (ex: ler e-mail ou cotação -> consultar telefone de contacto no banco SQL -> enviar mensagem no WhatsApp / gravar ficheiro / acionar dispositivo) e alguma etapa AINDA NÃO FOI EXECUTADA:
@@ -892,6 +902,28 @@ Consolide os resultados dos especialistas em uma resposta natural, direta e flui
     triggeredAgentId = 'fanout_parallel';
     triggeredNodeType = 'core';
   }
+  // __antiAlucinacaoGuard: impede falso sucesso se TODAS as execuções retornaram erro real
+  if (saidasFerramentasParaSintese.length > 0 && textoFinal) {
+    const _isHardErr = (val: any) => {
+      if (!val) return false;
+      if (typeof val === 'object') {
+        if (val.blocked_system_risk || val.erro_persistencia || val.ok === false || val.success === false) return true;
+        if (val.status === 'error' || val.status === 'not_found' || typeof val.error === 'string') return true;
+      }
+      return /CONTRATO_FALHA_REAL/i.test(typeof val === 'string' ? val : JSON.stringify(val));
+    };
+    const _todasFalharam = saidasFerramentasParaSintese.every((s) => _isHardErr(s.result));
+    const _pareceSucessoFalso = /^(pronto|feito|enviad[oa]|conclu[ií]d[oa]|realizad[oa]|agendad[oa]|ligad[oa]|desligad[oa]|salvo|gravad[oa])\b/i.test(textoFinal.trim());
+    if (_todasFalharam && _pareceSucessoFalso) {
+      const _motivo = saidasFerramentasParaSintese
+        .map((s) => typeof s.result === 'string' ? s.result : (s.result?.error || s.result?.message || s.result?.mensagem || 'falha na ferramenta'))
+        .join(' | ')
+        .slice(0, 260);
+      textoFinal = `Não consegui concluir a ação porque houve uma falha real na execução: ${_motivo}`;
+    }
+  }
+  emitPipelineEvent({ phase: 'done', sessionId, agent: triggeredAgentName, branches: pipelineBranches.length });
+
   return {
     textoFinal,
     triggeredAgentName,
