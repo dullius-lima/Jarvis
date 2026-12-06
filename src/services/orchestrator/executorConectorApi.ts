@@ -49,13 +49,23 @@ export async function executarConectorApiUniversal(
       let tavilyKey = limparMascaraChave(_c.api_key || _c.auth_token || _cf.api_key || _cf.auth_token || process.env.TAVILY_API_KEY || '');
       if (!tavilyKey) {
         const kr = await pool.query(
-          "SELECT config FROM external_connectors WHERE LOWER(provider_key) IN ('tavily', 'mcp_busca_web_tavily') ORDER BY updated_at DESC LIMIT 2;"
+          "SELECT config, api_key FROM external_connectors WHERE LOWER(provider_key) IN ('tavily', 'mcp_busca_web_tavily') ORDER BY updated_at DESC LIMIT 2;"
         ).catch(() => ({ rows: [] as any[] }));
         for (const row of kr.rows) {
-          const cfgRow = typeof row.config === 'string' ? JSON.parse(row.config || '{}') : (row.config || {});
-          tavilyKey = limparMascaraChave(cfgRow.api_key || cfgRow.auth_token || '');
+          let cfgRow: any = {};
+          try {
+            cfgRow = typeof row.config === 'string' ? JSON.parse(row.config || '{}') : (row.config || {});
+          } catch { cfgRow = {}; }
+          tavilyKey = limparMascaraChave(cfgRow.api_key || cfgRow.auth_token || row.api_key || '');
           if (tavilyKey) break;
         }
+      }
+      if (!tavilyKey) {
+        try {
+          const { resolveSecretByCredentialId } = await import('../credentialMapperService.js');
+          const resolved = await resolveSecretByCredentialId('ext_cred:tavily');
+          tavilyKey = limparMascaraChave(resolved.api_key || resolved.auth_token || '');
+        } catch {}
       }
       if (!tavilyKey) {
         return { connector: _sl || 'tavily', ok: false, error: 'Chave TAVILY_API_KEY ausente em external_connectors e no .env.' };
