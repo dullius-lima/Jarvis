@@ -1,8 +1,6 @@
 import net from 'net';
 import { execSync } from 'child_process';
-import * as dbMod from '../config/database.js';
-
-const pool: any = (dbMod as any).pool || (dbMod as any).default;
+import { pool } from '../config/database.js';
 
 export interface DiscoveredDevice {
   id: string;
@@ -108,7 +106,7 @@ export async function discoverAllNetworkNodes(callerIp: string, customSubnet?: s
   const seenKeys = new Set<string>();
 
   // 1. Consulta estados do Home Assistant para agrupar por dispositivo físico real
-  const haToken = process.env.HOME_ASSISTANT_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ';
+  const haToken = process.env.HOME_ASSISTANT_TOKEN || '';
   let states: any[] = [];
   try {
     const haRes = await fetch('http://127.0.0.1:8123/api/states', {

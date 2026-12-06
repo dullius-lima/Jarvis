@@ -16,23 +16,37 @@ def get_kokoro():
         _kokoro = Kokoro(MODEL_PATH, VOICES_PATH)
     return _kokoro
 
+def _prune_cache(max_files: int = 400):
+    try:
+        files = [os.path.join(CACHE_DIR, f) for f in os.listdir(CACHE_DIR) if f.endswith(".mp3")]
+        if len(files) > max_files:
+            files.sort(key=os.path.getmtime)
+            for old in files[: len(files) - max_files]:
+                try: os.remove(old)
+                except Exception: pass
+    except Exception:
+        pass
+
 def synthesize_fast_ptbr(text: str, voice: str = "pm_alex", speed: float = 1.08) -> str:
     clean = (text or "").strip()
     if not clean:
         return ""
-    key = hashlib.md5(f"{voice}:{speed}:{clean}".encode("utf-8")).hexdigest()
+    kv = voice if str(voice).startswith(("pm_", "pf_")) else "pm_alex"
+    spd = round(max(0.75, min(1.35, float(speed))), 2)
+    key = hashlib.md5(f"{kv}:{spd}:{clean}".encode("utf-8")).hexdigest()
     cache_file = os.path.join(CACHE_DIR, f"{key}.mp3")
     if os.path.exists(cache_file) and os.path.getsize(cache_file) > 200:
         with open(cache_file, "rb") as f:
             return base64.b64encode(f.read()).decode("ascii")
 
     engine = get_kokoro()
-    samples, sr = engine.create(clean, voice=voice, speed=speed, lang="pt-br")
+    samples, sr = engine.create(clean, voice=kv, speed=spd, lang="pt-br")
     wav_buf = io.BytesIO()
     sf.write(wav_buf, samples, sr, format="WAV")
 
     proc = subprocess.run(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "24000", "-b:a", "48k", "-f", "mp3", "pipe:1"],
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+         "-ac", "1", "-ar", "24000", "-b:a", "48k", "-f", "mp3", "pipe:1"],
         input=wav_buf.getvalue(),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -43,4 +57,5 @@ def synthesize_fast_ptbr(text: str, voice: str = "pm_alex", speed: float = 1.08)
 
     with open(cache_file, "wb") as f:
         f.write(proc.stdout)
+    _prune_cache()
     return base64.b64encode(proc.stdout).decode("ascii")

@@ -7,13 +7,11 @@ import {
   connectOrUpdateDeviceNode,
   migrateSubnetPrefix
 } from '../services/networkNodeDiscoveryService.js';
-import * as dbMod from '../config/database.js';
-
-const pool: any = (dbMod as any).pool || (dbMod as any).default;
+import { pool } from '../config/database.js';
 const router = Router();
 const CONFIG_FILE = path.resolve(process.cwd(), 'scripts', 'perimeter_config.json');
 const HA_URL = 'http://127.0.0.1:8123';
-const HA_TOKEN = process.env.HOME_ASSISTANT_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ';
+const HA_TOKEN = process.env.HOME_ASSISTANT_TOKEN || '';
 
 const DEFAULT_LIMITS: Record<string, any> = {
   cam1: {
@@ -273,7 +271,7 @@ router.post('/camera-test/:camKey', async (req: Request, res: Response) => {
 router.post('/speak', async (req: Request, res: Response) => {
     try {
       const _haUrl = (process.env.HOME_ASSISTANT_URL || 'http://127.0.0.1:8123').replace(/\/$/, '');
-      const _haTok = (process.env.HOME_ASSISTANT_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI0OTg4YjcwNGMyMjc0ODAyYTQ4YmY0NjZmZDMwMGEyMCIsImlhdCI6MTc5Mzc1NzExNCwiZXhwIjoyMTA5MTE3MTE0fQ.mMgpXsFNit0Y4BSt10DNFM2q0lXazssVAkN8mlUGFtQ').replace(/^Bearer\s+/i, '').trim();
+      const _haTok = (process.env.HOME_ASSISTANT_TOKEN || '').replace(/^Bearer\s+/i, '').trim();
       const _b = req.body || {};
       if (_b.entity_id && _b.message) {
         const _alexaRes = await fetch(`${_haUrl}/api/services/notify/alexa_media`, {

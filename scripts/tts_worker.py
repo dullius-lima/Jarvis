@@ -1,78 +1,93 @@
+import sys, os, json, base64, asyncio, tempfile
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(SCRIPT_DIR)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
 try:
     from kokoro_engine import synthesize_fast_ptbr as _kokoro_synth
 except Exception:
     _kokoro_synth = None
 
-import sys
-import os
-import json
-import base64
-import asyncio
-import tempfile
+CFG_PATH = os.path.join(BASE_DIR, "assets", "voices", "voice_config.json")
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jarvis_tts import (
-    VOICE_SAMPLE_PATH,
-    CLONE_PROFILE_PATH,
-    load_saved_config,
-    analyze_reference_sample,
-    synthesize_edge,
-    apply_dsp_chain,
-)
+def load_cfg() -> dict:
+    cfg = {"voice": "pm_alex", "rate": "+8%", "pitch": "-4Hz", "mode": "kokoro"}
+    if os.path.exists(CFG_PATH):
+        try:
+            with open(CFG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            cfg.update({k: v for k, v in data.items() if v not in (None, "")})
+        except Exception:
+            pass
+    return cfg
+
+def parse_num(val, suffix: str, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(str(val).replace(suffix, "").replace("+", "").strip())))
+    except Exception:
+        return 0
 
 async def process_job(job: dict) -> dict:
     text = str(job.get("text", "")).strip()
     if not text:
         return {"success": False, "error": "Texto vazio"}
 
-    cfg = load_saved_config()
-    mode = job.get("mode") if job.get("mode") not in (None, "", "auto") else cfg["mode"]
-    voice = job.get("voice") or cfg["voice"]
-    rate = job.get("rate") or cfg["rate"]
-    pitch = job.get("pitch") or cfg["pitch"]
-    resonance = job.get("resonance") or cfg.get("resonance", "subtle")
+    cfg = load_cfg()
+    req_mode = job.get("mode")
+    mode = req_mode if req_mode not in (None, "", "auto") else cfg.get("mode", "kokoro")
+    voice = str(job.get("voice") or cfg.get("voice") or "pm_alex")
+    rn = parse_num(job.get("rate") or cfg.get("rate", "+8%"), "%", -30, 40)
+    pn = parse_num(job.get("pitch") or cfg.get("pitch", "-4Hz"), "Hz", -25, 25)
 
-    raw_mp3 = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False).name
-    final_mp3 = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False).name
-
-    try:
-        clone_profile = None
-        if mode == "clone" and os.path.exists(VOICE_SAMPLE_PATH):
-            if os.path.exists(CLONE_PROFILE_PATH):
-                try:
-                    with open(CLONE_PROFILE_PATH, "r", encoding="utf-8") as f:
-                        clone_profile = json.load(f)
-                except Exception:
-                    clone_profile = None
-            if not clone_profile:
-                clone_profile = analyze_reference_sample(VOICE_SAMPLE_PATH)
-            if clone_profile:
-                voice = clone_profile["base_voice"]
-                delta = clone_profile["pitch_delta_hz"]
-                pitch = f"{'+' if delta >= 0 else ''}{delta}Hz"
-
-        await synthesize_edge(text, voice, rate, pitch, raw_mp3)
+    # 1) Motor primário ultrarrápido 100% local (Kokoro-82M em RAM)
+    use_kokoro = (mode in ("kokoro", "auto") or voice.startswith(("pm_", "pf_")))
+    if use_kokoro and _kokoro_synth is not None:
         try:
-            apply_dsp_chain(raw_mp3, final_mp3, clone_profile, resonance)
-            target = final_mp3
+            kv = voice if voice.startswith(("pm_", "pf_")) else "pm_alex"
+            speed = max(0.75, min(1.35, 1.0 + (rn / 100.0)))
+            b64 = _kokoro_synth(text, voice=kv, speed=speed)
+            if b64:
+                return {"success": True, "engine": f"kokoro:{kv}", "audioBase64": b64}
         except Exception:
-            target = raw_mp3
+            pass
 
-        with open(target, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("utf-8")
-        return {"success": True, "audioBase64": b64}
+    # 2) Fallback / modo explícito Edge-TTS (Microsoft)
+    out_mp3 = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False).name
+    try:
+        try:
+            import edge_tts
+            v_edge = voice if voice.startswith("pt-BR-") else "pt-BR-AntonioNeural"
+            await edge_tts.Communicate(text=text, voice=v_edge, rate=f"{rn:+d}%", pitch=f"{pn:+d}Hz").save(out_mp3)
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 200:
+                with open(out_mp3, "rb") as f:
+                    return {"success": True, "engine": f"edge:{v_edge}", "audioBase64": base64.b64encode(f.read()).decode("ascii")}
+        except Exception:
+            pass
+
+        # 3) Último fallback: gTTS
+        from gtts import gTTS
+        gTTS(text=text, lang="pt", tld="com.br").save(out_mp3)
+        with open(out_mp3, "rb") as f:
+            return {"success": True, "engine": "gtts", "audioBase64": base64.b64encode(f.read()).decode("ascii")}
     except Exception as e:
         return {"success": False, "error": str(e)}
     finally:
-        for p in (raw_mp3, final_mp3):
-            if os.path.exists(p):
-                try: os.remove(p)
-                except Exception: pass
+        if os.path.exists(out_mp3):
+            try: os.remove(out_mp3)
+            except Exception: pass
 
 def main():
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    sys.stdout.write(json.dumps({"ready": True}) + "\n")
+    # Pré-aquece o modelo Kokoro na RAM antes de sinalizar pronto
+    if _kokoro_synth is not None:
+        try:
+            _kokoro_synth("Pronto.", voice="pm_alex", speed=1.08)
+        except Exception:
+            pass
+    sys.stdout.write(json.dumps({"ready": True, "kokoro": _kokoro_synth is not None}) + "\n")
     sys.stdout.flush()
 
     for line in sys.stdin:
