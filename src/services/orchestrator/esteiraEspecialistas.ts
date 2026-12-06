@@ -21,6 +21,95 @@ import {
 import { executarFerramentaVinculada } from './executorFerramentasFixas.js';
 import { executarFanOutJoin } from './fanOutJoinEngine.js';
 
+function buildDomainToolProperties(cleanId: string): Record<string, any> {
+  const k = String(cleanId || '').toLowerCase();
+  if (/(home_assistant|ha_|sensor|detector|dispositivo|luz|clima)/.test(k)) {
+    return {
+      entity_id: { type: 'string', description: 'ID da entidade ou vários separados por vírgula.' },
+      domain: { type: 'string', description: 'Domínio HA (climate, switch, light, homeassistant).' },
+      service: { type: 'string', description: 'Ação (turn_on, turn_off, toggle, set_temperature).' },
+      temperature: { type: 'number', description: 'Temperatura alvo (°C).' },
+      hvac_mode: { type: 'string', description: 'cool, heat, fan_only, dry, auto, off.' },
+      fan_mode: { type: 'string', description: 'low, medium, high, auto, quiet.' },
+      swing_mode: { type: 'string', description: 'on, off, vertical, horizontal, both.' },
+      preset_mode: { type: 'string', description: 'eco, comfort, boost, sleep, away.' },
+      service_data: { type: 'object', description: 'Parâmetros extras do serviço.' },
+      query: { type: 'string', description: 'Filtro opcional de consulta.' }
+    };
+  }
+  if (/(whatsapp|zap|evolution)/.test(k)) {
+    return {
+      action: { type: 'string', description: 'Ação (ex: send_message).' },
+      number: { type: 'string', description: 'Telefone com DDI e DDD (ex: 5567991289607).' },
+      telefone: { type: 'string', description: 'Telefone alternativo com DDI/DDD.' },
+      nome: { type: 'string', description: 'Nome do contato.' },
+      text: { type: 'string', description: 'Texto completo da mensagem.' },
+      query: { type: 'string', description: 'Contexto adicional.' }
+    };
+  }
+  if (/(calendar|agenda)/.test(k) && !/contato/.test(k)) {
+    return {
+      action: { type: 'string', description: 'list_events, create_event ou delete_event.' },
+      summary: { type: 'string', description: 'Título do compromisso.' },
+      startTime: { type: 'string', description: 'Início ISO 8601 (-04:00).' },
+      endTime: { type: 'string', description: 'Término ISO 8601 (-04:00).' },
+      data: { type: 'string', description: 'Data YYYY-MM-DD ou DD/MM/YYYY.' },
+      horario: { type: 'string', description: 'Horário HH:mm.' },
+      description: { type: 'string', description: 'Detalhes do evento.' },
+      query: { type: 'string', description: 'Filtro de busca.' }
+    };
+  }
+  if (/(gmail|email|outlook|mail)/.test(k)) {
+    return {
+      action: { type: 'string', description: 'read_inbox, send_email ou trash_message.' },
+      query: { type: 'string', description: 'Filtro de busca ou destinatário.' },
+      params: { type: 'object', description: 'Parâmetros extras (to, subject, body, messageId).' },
+      text: { type: 'string', description: 'Corpo do e-mail.' }
+    };
+  }
+  if (/(postgres|sql|mcp_)/.test(k)) {
+    return {
+      sql: { type: 'string', description: 'Consulta SQL completa.' },
+      tool_name: { type: 'string', description: 'Ferramenta MCP (query, read_text_file, write_file, list_directory).' },
+      arguments: { type: 'object', description: 'Argumentos da chamada MCP.' },
+      path: { type: 'string', description: 'Caminho de arquivo/diretório.' },
+      content: { type: 'string', description: 'Conteúdo textual.' },
+      query: { type: 'string', description: 'Consulta textual.' }
+    };
+  }
+  if (/(contato)/.test(k)) {
+    return {
+      nome: { type: 'string', description: 'Nome do contato.' },
+      telefone: { type: 'string', description: 'Telefone com DDI 55 e DDD.' },
+      apelidos: { type: 'array', items: { type: 'string' }, description: 'Apelidos ou vínculos.' },
+      query: { type: 'string', description: 'Busca de contato.' }
+    };
+  }
+  if (/(brapi|b3|cotac|financ|mercado)/.test(k)) {
+    return {
+      symbol: { type: 'string', description: 'Ticker B3 (ex: PETR4, VALE3).' },
+      query: { type: 'string', description: 'Ativo ou consulta financeira.' },
+      endpointPath: { type: 'string', description: 'Caminho opcional da API.' }
+    };
+  }
+  if (/(save_to_database|dynamic)/.test(k)) {
+    return {
+      collectionName: { type: 'string', description: 'Nome da coleção no PostgreSQL.' },
+      documentData: { type: 'object', description: 'Objeto JSON estruturado.' },
+      query: { type: 'string', description: 'Filtro opcional.' }
+    };
+  }
+  return {
+    action: { type: 'string', description: 'Ação da ferramenta.' },
+    query: { type: 'string', description: 'Comando ou filtro principal.' },
+    params: { type: 'object', description: 'Parâmetros adicionais.' },
+    method: { type: 'string', description: 'GET, POST, PUT ou DELETE.' },
+    endpoint: { type: 'string', description: 'URL customizada.' },
+    endpointPath: { type: 'string', description: 'Caminho de endpoint.' },
+    text: { type: 'string', description: 'Texto principal.' }
+  };
+}
+
 function buscarConectorResiliente(toolId: string, map: Map<string, any>): any | undefined {
   if (!toolId || !map) return undefined;
   const cleanId = sanitizeToolName(toolId);
@@ -183,6 +272,9 @@ export async function executarEsteiraEspecialistas(
     }
     // Rota 3: Especialista Cognitivo LLM (Multi-turn Tool Calling com Contrato Universal)
     else {
+      const _precisaAgenda = /(whatsapp|gmail|email|mail|calendar|agenda|contato|contact|sql|postgres|mensagem|recado)/i.test(
+        `${currentAgent.slug || ''} ${currentAgent.name || ''} ${JSON.stringify(currentAgent.tools || [])}`
+      );
       const [specMemRes, agendaRes, epSubRes, lpSubRes] = await Promise.all([
         pool
           .query(
@@ -192,9 +284,9 @@ export async function executarEsteiraEspecialistas(
             [sessionId, currentAgent.slug]
           )
           .catch(() => ({ rows: [] as any[] })),
-        pool
-          .query(`SELECT nome, telefone, apelidos FROM contatos_agenda ORDER BY nome ASC LIMIT 50;`)
-          .catch(() => ({ rows: [] as any[] })),
+        _precisaAgenda
+          ? pool.query(`SELECT nome, telefone, apelidos FROM contatos_agenda WHERE LOWER(nome) IN ('matheus','mae','amor','estefana','clair','amanda','jorginho') OR EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(translate(LOWER($1),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc'),'[^a-z0-9]+')) w WHERE length(w)>=3 AND (translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%' OR translate(LOWER(COALESCE(array_to_string(apelidos,' '),'')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%')) ORDER BY nome ASC LIMIT 15;`, [String(promptText || userPrompt)]).catch(() => ({ rows: [] as any[] }))
+          : Promise.resolve({ rows: [] as any[] }),
         pool
           .query(`SELECT categoria, titulo, conteudo FROM jarvis_episodic_memory WHERE expires_at > NOW() ORDER BY created_at DESC LIMIT 6;`)
           .catch(() => ({ rows: [] as any[] })),
@@ -259,152 +351,7 @@ export async function executarEsteiraEspecialistas(
                 (conn?.description || conn?.config?.description || '').trim() || `Executa a ferramenta ${conn?.name || cleanId}.`,
               parameters: {
                 type: 'object',
-                properties: {
-                  entity_id: {
-                    type: 'string',
-                    description:
-                      'ID da entidade ou múltiplos IDs separados por vírgula (ex: "switch.luz_1_switch_1, switch.luz_2_switch_1").'
-                  },
-                  domain: {
-                    type: 'string',
-                    description:
-                      'Domínio Home Assistant quando aplicável (ex: "climate", "switch", "light", "homeassistant").'
-                  },
-                  service: {
-                    type: 'string',
-                    description:
-                      'Serviço ou ação a executar (ex: "turn_on", "turn_off", "toggle", "set_temperature").'
-                  },
-                  temperature: {
-                    type: 'number',
-                    description: 'Temperatura alvo em graus Celsius (ex: 22, 23).'
-                  },
-                  hvac_mode: {
-                    type: 'string',
-                    description: 'Modo de climatização: "cool", "heat", "fan_only", "dry", "auto", "off".'
-                  },
-                  fan_mode: {
-                    type: 'string',
-                    description: 'Velocidade do ventilador: "low", "medium", "high", "auto", "quiet".'
-                  },
-                  swing_mode: {
-                    type: 'string',
-                    description: 'Direção/oscilação do vento: "on", "off", "vertical", "horizontal", "both".'
-                  },
-                  preset_mode: {
-                    type: 'string',
-                    description: 'Perfil pré-definido: "eco", "comfort", "boost", "sleep", "away".'
-                  },
-                  service_data: {
-                    type: 'object',
-                    description: 'Objeto JSON livre com parâmetros adicionais do serviço.'
-                  },
-                  action: {
-                    type: 'string',
-                    description:
-                      'Ação da ferramenta (ex: "read_inbox", "send_email", "trash_message", "list_events", "create_event", "delete_event", "send_message").'
-                  },
-                  query: {
-                    type: 'string',
-                    description: 'Filtro de busca, consulta ou instrução principal.'
-                  },
-                  sql: {
-                    type: 'string',
-                    description:
-                      'Instrução SQL completa (SELECT, INSERT, UPDATE, DELETE) para banco PostgreSQL / MCP.'
-                  },
-                  tool_name: {
-                    type: 'string',
-                    description:
-                      'Nome da ferramenta MCP (ex: query, write_file, append_file, read_text_file, list_directory).'
-                  },
-                  arguments: {
-                    type: 'object',
-                    description:
-                      'Objeto de argumentos para chamada MCP (ex: { sql: "SELECT * FROM contatos_agenda" }).'
-                  },
-                  path: {
-                    type: 'string',
-                    description: 'Caminho completo do ficheiro ou diretório no servidor MCP.'
-                  },
-                  content: {
-                    type: 'string',
-                    description: 'Conteúdo a ser gravado ou acrescentado no ficheiro.'
-                  },
-                  nome: {
-                    type: 'string',
-                    description: 'Nome do contacto para busca ou gravação na agenda.'
-                  },
-                  telefone: {
-                    type: 'string',
-                    description: 'Telefone com DDD/DDI para agenda ou WhatsApp.'
-                  },
-                  apelidos: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Lista de apelidos ou vínculos do contacto.'
-                  },
-                  summary: {
-                    type: 'string',
-                    description: 'Título ou assunto do compromisso/evento.'
-                  },
-                  startTime: {
-                    type: 'string',
-                    description: 'Data e hora de início em ISO 8601 com fuso -04:00.'
-                  },
-                  endTime: {
-                    type: 'string',
-                    description: 'Data e hora de término em ISO 8601 com fuso -04:00.'
-                  },
-                  data: {
-                    type: 'string',
-                    description: 'Data do evento no formato YYYY-MM-DD ou DD/MM/YYYY.'
-                  },
-                  horario: {
-                    type: 'string',
-                    description: 'Horário do evento no formato HH:mm (ex: 19:00).'
-                  },
-                  description: {
-                    type: 'string',
-                    description: 'Descrição ou detalhes adicionais.'
-                  },
-                  symbol: {
-                    type: 'string',
-                    description: 'Ticker de ativo financeiro quando aplicável (ex: PETR4, VALE3).'
-                  },
-                  endpointPath: {
-                    type: 'string',
-                    description: 'Caminho de endpoint da API quando aplicável.'
-                  },
-                  method: {
-                    type: 'string',
-                    description: 'Método HTTP (GET, POST, PUT, DELETE).'
-                  },
-                  params: {
-                    type: 'object',
-                    description: 'Objeto com parâmetros extras para envio de e-mail, agenda, WhatsApp ou API.'
-                  },
-                  number: {
-                    type: 'string',
-                    description: 'Número de telefone com DDI e DDD para envio de WhatsApp (ex: 5567991289607).'
-                  },
-                  text: {
-                    type: 'string',
-                    description: 'Texto completo da mensagem a ser enviada via WhatsApp.'
-                  },
-                  endpoint: {
-                    type: 'string',
-                    description: 'URL completa customizada para rotas específicas de API.'
-                  },
-                  collectionName: {
-                    type: 'string',
-                    description: 'Nome da coleção no PostgreSQL em minúsculas e underscore.'
-                  },
-                  documentData: {
-                    type: 'object',
-                    description: 'Objeto JSON com os dados estruturados para salvar no banco.'
-                  }
-                }
+                properties: buildDomainToolProperties(cleanId)
               }
             }
           };
@@ -448,7 +395,12 @@ ${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c
         ...conversationThread.slice(-8),
         {
           role: 'user',
-          content: `Solicitação original integral do utilizador:\n"${userPrompt}"\n\nTarefa específica para você agora: ${
+          content: currentPayload?.__isMultiBranch ? `[ESCOPO ESTRITO DESTE RAMO]: Execute EXCLUSIVAMENTE a tarefa abaixo e ignore tarefas de outros especialistas.
+
+Sua tarefa agora: ${typeof promptText === 'string' ? promptText : JSON.stringify(promptText)}${contextoEtapasAnteriores}` : `Solicitação original integral do utilizador:
+"${userPrompt}"
+
+Tarefa específica para você agora: ${
             typeof promptText === 'string' ? promptText : JSON.stringify(promptText)
           }${contextoEtapasAnteriores}`
         }
@@ -525,12 +477,12 @@ ${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c
               } as any);
             } catch {}
 
-            const subagenteAlvoRes = await pool
-              .query(
-                `SELECT * FROM ai_agents WHERE is_active = true AND (LOWER(slug) = LOWER($1) OR REPLACE(LOWER(slug), '-', '_') = LOWER($1)) LIMIT 1;`,
-                [fnName]
-              )
-              .catch(() => ({ rows: [] as any[] }));
+            const _allowedPre = new Set(enabledTools.map((t: string) => sanitizeToolName(t)));
+          const subagenteAlvoRes = (!map.has(fnName) && !_allowedPre.has(fnName))
+            ? await pool
+                .query(`SELECT * FROM ai_agents WHERE is_active = true AND (LOWER(slug) = LOWER($1) OR REPLACE(LOWER(slug), '-', '_') = LOWER($1)) LIMIT 1;`, [fnName])
+                .catch(() => ({ rows: [] as any[] }))
+            : { rows: [] as any[] };
 
             let resultadoTool: any;
             if (
@@ -594,10 +546,11 @@ ${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c
         const blocosJson = extractJsonActionBlocks(textoConteudo);
         if (blocosJson.length > 0 && enabledTools.length > 0 && turnoAtual === 1) {
           for (const bloco of blocosJson) {
+            const bObj: any = (bloco as any)?.parsed || bloco;
             const toolAlvo = sanitizeToolName(
-              bloco.slug || bloco.tool || bloco.name || enabledTools[0]
+              bObj.slug || bObj.tool || bObj.name || enabledTools[0]
             );
-            const argsBloco = bloco.payload || bloco.params || bloco.arguments || bloco;
+            const argsBloco = bObj.payload || bObj.params || bObj.arguments || bObj;
 
             try {
               emitBrainLinkEvent({

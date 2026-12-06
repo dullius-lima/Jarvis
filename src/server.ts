@@ -634,7 +634,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
     console.log(`[VoiceTurn | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'skip'})`);
 
     const __ultFala = (globalThis as any).__ultimaFalaJarvis;
-    const __txtOuvido = String((typeof textoFinal !== 'undefined' && textoFinal) || (typeof transcript !== 'undefined' && transcript) || (typeof texto !== 'undefined' && texto) || (typeof text !== 'undefined' && text) || '').trim();
+    const __txtOuvido = String(transcript || '').trim();
     const __ignorarEcoJarvis = __ultFala && (Date.now() - __ultFala.at < 15000) && __txtOuvido.length > 8 && (
       __ultFala.text.toLowerCase().includes(__txtOuvido.toLowerCase().slice(0, 28)) ||
       __txtOuvido.toLowerCase().includes(__ultFala.text.toLowerCase().slice(0, 28))

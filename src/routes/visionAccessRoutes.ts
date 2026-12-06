@@ -1,8 +1,6 @@
 import fs from "fs";
 import path from "path";
 import { announcePerimeterOnAlexa, getVisionAutomationConfig, saveVisionAutomationConfig, triggerEmptyHouseDeterrence } from '../services/vision/alexaVisionBridge.js';
-import fs from 'fs';
-import path from 'path';
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/database.js';
 import {

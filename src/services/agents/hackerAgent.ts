@@ -12,7 +12,8 @@ import { runIsolatedScriptSandbox, runWorktreeBackendSandbox, FilePatch, SmokeTe
 import type { HackerProposalType } from './hackerProposalExecutor.js';
 
 export interface HackerTaskInput {
-  mode: 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler' | 'cost_optimizer' | 'auto_repair_sandbox';
+  mode: 'camera_vision_audit' | 'camera_vision_audit'
+    | 'red_team_audit' | 'self_healing_debug' | 'api_probe' | 'sandbox_code_test' | 'sandbox_code_patch_test' | 'vm_telemetry_audit' | 'codebase_audit' | 'propose_improvement' | 'innovation_scout' | 'full_system_gap_audit' | 'batch_error_compiler' | 'cost_optimizer' | 'auto_repair_sandbox';
   target_slug?: string; target_path?: string; target_url?: string; code_to_test?: string;
   proposed_system_prompt?: string; proposed_endpoint_url?: string; create_proposal?: boolean;
   proposal_type?: HackerProposalType; proposal_title?: string; exact_change?: Record<string, any>;

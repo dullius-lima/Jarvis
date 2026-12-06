@@ -127,61 +127,105 @@ export async function processarChamadasDeFerramentas(params: {
     cicloOrquestrador++;
 
     // __FANOUT_REACT_PARALELO__
-    const _temConectorSequencial = /\b(depois|em seguida|após|apos|então|entao|com base nisso|usando o resultado)\b/i.test(userPrompt);
-    const _nomesChamados = filaToolCallsAtual.map((tc: any) => sanitizeToolName(tc.function?.name || ""));
-    const _contemAcaoSaida = _nomesChamados.some((nm) => /(whatsapp|gmail|email|docs|drive|sheets|salvar|contato)/i.test(nm));
-    if (filaToolCallsAtual.length > 1 && !_temConectorSequencial && !_contemAcaoSaida) {
-      const _pares = filaToolCallsAtual
-        .filter((tc: any) => tc.type === "function")
-        .map((tc: any) => {
-          const fn = sanitizeToolName(tc.function?.name);
-          let agArgs: Record<string, any> = {};
-          try { agArgs = JSON.parse(tc.function?.arguments || "{}"); } catch { agArgs = { task_details: tc.function?.arguments }; }
-          if (!agArgs.task_details) agArgs.task_details = userPrompt;
-          if (!agArgs.query) agArgs.query = agArgs.symbol || userPrompt;
-          const alv = normalizar(fn);
-          const ag = agentesAtivos.find((a: any) => normalizar(a.slug) === alv || normalizar(a.name) === alv);
-          return ag ? { tc, ag, agArgs } : null;
-        })
-        .filter(Boolean);
-      if (_pares.length === filaToolCallsAtual.length && _pares.length > 1) {
-        const _resParalelos = await Promise.allSettled(
-          _pares.slice(0, 4).map((p: any) =>
-            Promise.race([
-              executeSpecialistPipeline(
-                { ...p.ag, system_prompt: `${p.ag.system_prompt || ""}\n${contextoTemporal}` },
-                p.agArgs, sessionId, activeSpeakerName, threadConversa, configuracaoCerebro.server_base_url, userPrompt, configuracaoCerebro, connectorsMap
-              ),
-              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (45s) em ${p.ag.slug}`)), 45000))
-            ])
-          )
-        );
-        _pares.slice(0, 4).forEach((p: any, idx: number) => {
-          const r = _resParalelos[idx];
-          const cad = r.status === "fulfilled" ? r.value : [];
-          const ult = cad[cad.length - 1];
-          const out = r.status === "fulfilled" ? (ult?.output ?? cad) : { error: (r as PromiseRejectedResult).reason?.message };
-          trilhaExecucao.push({ step: trilhaExecucao.length + 1, kind: "agent", slug: p.ag.slug, name: `${p.ag.name} [Paralelo]`, nodeType: p.ag.agent_type || "llm", parentSlug: "jarvis_core", status: r.status === "fulfilled" ? "ok" : "error" });
-          toolsUsadas.push(...cad.flatMap((e: any) => e.executedTools || []));
-          saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: p.ag.slug, agentName: `${p.ag.name} [Paralelo]`, result: out });
-        });
-        triggeredAgentName = `Fan-Out Paralelo (${Math.min(_pares.length, 4)} especialistas)`;
-        triggeredAgentId = "fanout_parallel";
-        triggeredNodeType = "core";
-        const _faltaEntrega = /\b(whatsapp|zap|email|e-mail|mande|manda|envie|envia|encaminhe|google\s*docs|documento|salve|grave)\b/i.test(userPrompt);
-        if (!_faltaEntrega) {
-          filaToolCallsAtual = [];
-          continue;
+    const _temConectorSequencial = /\b(depois|em seguida|ap[oó]s|ent[aã]o|com base nisso|usando o resultado)\b/i.test(userPrompt);
+    const _runPool = async <T>(tasks: Array<() => Promise<T>>, lim = 4): Promise<PromiseSettledResult<T>[]> => {
+      const out: PromiseSettledResult<T>[] = new Array(tasks.length);
+      let cur = 0;
+      await Promise.all(Array.from({ length: Math.min(lim, tasks.length) }, async () => {
+        while (cur < tasks.length) {
+          const idx = cur++;
+          try { out[idx] = { status: 'fulfilled', value: await tasks[idx]() }; }
+          catch (reason) { out[idx] = { status: 'rejected', reason }; }
         }
-        filaToolCallsAtual = [];
+      }));
+      return out;
+    };
+    if (filaToolCallsAtual.length > 1 && !_temConectorSequencial) {
+      const _pares: any[] = [];
+      const _restantes: any[] = [];
+      const _pedeEnvioDados = /\b(mande|manda|envie|envia|encaminhe|salve|grave)\b.*\b(isso|resultado|resumo|relat[oó]rio|dados)\b/i.test(userPrompt);
+      for (const tc of filaToolCallsAtual) {
+        if (tc.type !== 'function') continue;
+        const fn = sanitizeToolName(tc.function?.name);
+        let agArgs: Record<string, any> = {};
+        try { agArgs = JSON.parse(tc.function?.arguments || '{}'); } catch { agArgs = { task_details: tc.function?.arguments }; }
+        const alv = normalizar(fn);
+        const ag = agentesAtivos.find((a: any) => normalizar(a.slug) === alv || normalizar(a.name) === alv);
+        const _ehSaidaDep = Boolean(ag && _pedeEnvioDados && /(whatsapp|gmail|email|docs|drive|sheets)/i.test(sanitizeToolName(ag.slug)));
+        if (ag && !_ehSaidaDep) {
+          const subTask = String(agArgs.task_details || agArgs.query || userPrompt).trim();
+          const subLabel = String(agArgs.sub_request_label || subTask).split('\n')[0].replace(/\s+/g, ' ').trim().slice(0, 72);
+          agArgs.task_details = subTask;
+          agArgs.query = agArgs.query || agArgs.symbol || subTask;
+          agArgs.__isMultiBranch = true;
+          _pares.push({ tc, ag, agArgs, subLabel });
+        } else {
+          _restantes.push(tc);
+        }
+      }
+      if (_pares.length >= 2) {
+        const _resParalelos = await _runPool(
+          _pares.map((p: any) => async () => {
+            const tB = Date.now();
+            const cad = await Promise.race([
+              executeSpecialistPipeline(
+                { ...p.ag, system_prompt: `${p.ag.system_prompt || ''}\n${contextoTemporal}` },
+                p.agArgs, sessionId, activeSpeakerName, threadConversa,
+                configuracaoCerebro.server_base_url, p.agArgs.task_details, configuracaoCerebro, connectorsMap
+              ),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (32s) em ${p.ag.slug}`)), 32000))
+            ]);
+            return { cad, durationMs: Date.now() - tB };
+          }),
+          4
+        );
+        _pares.forEach((p: any, idx: number) => {
+          const branchId = `ramo_${pipelineBranches.length + 1}`;
+          const r = _resParalelos[idx];
+          const ok = r.status === 'fulfilled';
+          const cad = ok ? r.value.cad : [];
+          const durationMs = ok ? r.value.durationMs : 32000;
+          const ult = cad[cad.length - 1];
+          const errMsg = !ok ? String((r as PromiseRejectedResult).reason?.message || 'Erro') : '';
+          const stBranch = ok ? 'ok' : (errMsg.includes('Timeout') ? 'timeout' : 'error');
+          const out = ok ? (ult?.output ?? cad) : { error: errMsg };
+          const bTools = Array.from(new Set(cad.flatMap((e: any) => e.executedTools || [])));
+          toolsUsadas.push(...bTools);
+          const bSteps: any[] = [];
+          const rawSteps = ok && cad.length > 0
+            ? cad.flatMap((elo: any) => (Array.isArray(elo.traceSteps) && elo.traceSteps.length > 0)
+                ? elo.traceSteps
+                : [{ kind: 'agent', slug: elo.agentSlug || p.ag.slug, name: elo.agentName || p.ag.name, nodeType: elo.agentType || 'llm', parentSlug: 'jarvis_core', status: 'ok' }])
+            : [{ kind: 'agent', slug: p.ag.slug, name: p.ag.name, nodeType: p.ag.agent_type || 'llm', parentSlug: 'jarvis_core', status: stBranch }];
+          for (const st of rawSteps) {
+            const sObj = { ...st, step: trilhaExecucao.length + 1, branchId, subRequest: p.subLabel, mode: 'parallel' };
+            trilhaExecucao.push(sObj);
+            bSteps.push(sObj);
+          }
+          pipelineBranches.push({
+            branchId, index: pipelineBranches.length + 1, subRequest: p.subLabel,
+            agentSlug: p.ag.slug, agentName: p.ag.name, agentType: p.ag.agent_type || 'llm',
+            mode: 'parallel', status: stBranch, durationMs, executedTools: bTools, steps: bSteps
+          });
+          saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: p.ag.slug, agentName: `${p.ag.name} (${p.subLabel})`, result: out });
+        });
+        triggeredAgentName = `Orquestração Multi-Agente (${_pares.length} especialistas)`;
+        triggeredAgentId = 'fanout_parallel';
+        triggeredNodeType = 'core';
+        filaToolCallsAtual = _restantes;
+        if (filaToolCallsAtual.length === 0) {
+          const _faltaEntrega = /\b(whatsapp|zap|mande|manda|envie|envia|encaminhe|google\s*docs)\b/i.test(userPrompt) && !_pares.some((p: any) => /(whatsapp|docs|drive)/i.test(p.ag.slug));
+          if (!_faltaEntrega) continue;
+        }
       }
     }
+    const _wmcpToolsCache = await ensureActiveWebMcpTools(0).catch(() => []);
     for (const toolCall of filaToolCallsAtual) {
     // [WEBMCP_DESP_START]
     {
       const _rawFnName = String(toolCall?.function?.name || '').trim();
       const _cleanFnName = sanitizeToolName(_rawFnName);
-      const _wmcpTools = await ensureActiveWebMcpTools(350);
+      const _wmcpTools = _wmcpToolsCache;
       const _matchedWmcp = _wmcpTools.find(
         (wt) => wt.name === _rawFnName || sanitizeToolName(wt.name) === _cleanFnName
       );
@@ -595,7 +639,7 @@ export async function processarChamadasDeFerramentas(params: {
           agentName: triggeredAgentName,
           responseInstruction: agenteComTempo.system_prompt || undefined,
           result: ehTextoLimpo ? ultimaSaida : resultadoCadeia.map((e: any) => ({ agente: e.agentName || e.agentSlug, saida: e.output })),
-          isReadySpecialistText: ehTextoLimpo && triggeredNodeType === 'code' && String(ultimaSaida).trim().length <= 240
+          isReadySpecialistText: ehTextoLimpo && String(ultimaSaida).trim().length >= 15 && String(ultimaSaida).trim().length <= 2800 && !/CONTRATO_FALHA_REAL/i.test(String(ultimaSaida))
         });
         continue;
       }
@@ -656,7 +700,7 @@ export async function processarChamadasDeFerramentas(params: {
     const exigeSegundaEtapa = toolCalls.length > 1 || /\b(e\s+depois|em\s+seguida|cruze|compare|atualize|registre|grafo|agende|whatsapp|zap|email|e-mail|mande|manda|envie|envia|encaminhe|salve|grave)\b/i.test(userPrompt);
     if (
       cicloOrquestrador === 1 &&
-      !exigeSegundaEtapa &&
+      !exigeSegundaEtapa && saidasFerramentasParaSintese.length === 1 &&
       ultimoPasso?.isReadySpecialistText &&
       typeof ultimoPasso.result === 'string' &&
       ultimoPasso.result.trim().length > 15 &&

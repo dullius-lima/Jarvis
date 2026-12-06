@@ -10,6 +10,8 @@ backups/
 backups_prefs/
 .backup_*
 user_preferences.json
+data/vision_snapshots/
+*.pt
 *.bak
 *.bak_*
 *.bkp*

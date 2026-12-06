@@ -57,7 +57,9 @@ export async function runMemoryJanitor() {
     .query(`
       SELECT id, titulo, conteudo
       FROM jarvis_episodic_memory
-      WHERE COALESCE(mention_count, 1) >= 3
+      WHERE COALESCE(mention_count, 1) >= 5
+        AND categoria IN ('habito', 'projeto')
+        AND COALESCE(metadata->>'declined', 'false') <> 'true'
         AND COALESCE(metadata->>'promoted', 'false') <> 'true'
         AND (expires_at IS NULL OR expires_at > NOW())
       LIMIT 15;

@@ -13,7 +13,8 @@ export async function montarContextoEConexoes(
   sessionId: string,
   activeSpeakerName: string,
   speakerRole: string,
-  instrucaoVisual: string
+  instrucaoVisual: string,
+  metadadosContexto = ''
 ) {
   // Carregamento paralelo completo das 3 camadas de memória: Curto Prazo, Médio Prazo e Longo Prazo (RAG + Contatos)
   const [
@@ -25,10 +26,10 @@ export async function montarContextoEConexoes(
     episodicaRes,
     candidatosRes,
     todosAgentesRes,
-    dadosCatalogoTools, subgrafoRel, licoesRes, propostasHackerRes] = await Promise.all([
+    dadosCatalogoTools, subgrafoRel, licoesRes, propostasHackerRes, alertasRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
-      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 16;`, [sessionId])
+      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 AND COALESCE(content, '') NOT LIKE '[ALERTA%' ORDER BY id DESC LIMIT 16;`, [sessionId])
       .catch(() => ({ rows: [] as any[] })),
     searchVectorDocuments(userPrompt, 6).catch(() => []),
     pool
@@ -54,16 +55,16 @@ export async function montarContextoEConexoes(
       .query(
         `SELECT LOWER(TRIM(titulo)) AS chave, MAX(titulo) AS titulo, MAX(conteudo) AS conteudo, GREATEST(COUNT(*)::int, MAX(COALESCE(mention_count, 1))::int) AS qtd
          FROM jarvis_episodic_memory
-         WHERE created_at >= NOW() - INTERVAL '14 days' AND COALESCE(metadata->>'promoted', 'false') <> 'true' AND categoria IN ('habito', 'projeto')
+         WHERE created_at >= NOW() - INTERVAL '14 days' AND COALESCE(metadata->>'promoted', 'false') <> 'true' AND COALESCE(metadata->>'declined', 'false') <> 'true' AND categoria IN ('habito', 'projeto')
          GROUP BY LOWER(TRIM(titulo))
-         HAVING COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3
+         HAVING (COUNT(*) >= 3 OR MAX(COALESCE(mention_count, 1)) >= 3) AND MAX(COALESCE(mention_count, 1)) < 5
          ORDER BY COUNT(*) DESC
          LIMIT 1;`
       )
       .catch(() => ({ rows: [] as any[] })),
     pool.query(`SELECT * FROM ai_agents ORDER BY is_active DESC, id ASC;`).catch(() => ({ rows: [] as any[] })),
     getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE ORDER BY outcome_type DESC, hit_count DESC LIMIT 10;").catch(() => ({ rows: [] as any[] }))
-  , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] }))]);
+  , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] })), pool.query(`SELECT content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND content LIKE '[ALERTA%' ORDER BY id DESC LIMIT 3;`, [sessionId]).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
   const contextoTemporal = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:
@@ -72,10 +73,24 @@ export async function montarContextoEConexoes(
 - Fuso Horário Local: America/Campo_Grande (UTC-4)`;
 
   const historicoCronologico = [...historicoRes.rows].reverse();
-  const threadConversa = historicoCronologico.filter((r: any) => r.role === 'user' || r.role === 'assistant').map((r: any) => ({
-    role: r.role,
-    content: r.content
-  }));
+  const threadConversa: Array<{ role: string; content: string }> = [];
+  for (const r of historicoCronologico) {
+    if (r.role !== 'user' && r.role !== 'assistant') continue;
+    const txt = String(r.content || '').trim();
+    if (!txt) continue;
+    const prev = threadConversa[threadConversa.length - 1];
+    if (prev && prev.role === r.role) {
+      prev.content = `${prev.content}\n${txt}`;
+    } else {
+      threadConversa.push({ role: r.role, content: txt });
+    }
+  }
+  const blocoAlertasRecentes = (alertasRes?.rows || []).length > 0
+    ? `[ALERTAS RECENTES DO SISTEMA (APENAS REFERÊNCIA)]:\n` + [...alertasRes.rows].reverse().map((a: any) => {
+        const hh = a.created_at ? new Date(a.created_at).toLocaleTimeString('pt-BR', { timeZone: 'America/Campo_Grande', hour: '2-digit', minute: '2-digit' }) : '';
+        return `- ${hh ? '(' + hh + ') ' : ''}${String(a.content || '').trim()}`;
+      }).join('\n')
+    : '';
 
   // 1. Longo Prazo: Contatos (unificados entre contatos_agenda e vector_documents)
   const mapaContatos = new Map<string, string>();
@@ -141,17 +156,13 @@ export async function montarContextoEConexoes(
 - GRAFO RELACIONAL (registrar_grafo_conhecimento): entidades e vínculos duráveis (pessoas, família, hospitais, clínicas, empresas, imóveis, ativos B3, câmeras/dispositivos).
 - LONGO PRAZO (gerenciar_memoria_cognitiva, tipo_memoria="longo_prazo" ou salvar_contato_agenda): fatos imutáveis, preferências definitivas, contratos/regras fixas e telefones permanentes.
 
-[GOVERNANÇA DE MEMÓRIA EM 3 NÍVEIS - OBRIGATÓRIO]:
-1. CURTO PRAZO (Sessão Atual): Histórico imediato da conversa acima. Não precisa salvar manualmente.
-2. MÉDIO PRAZO (15 a 180 dias): Para listas de compras, lembretes, tarefas ativas e projetos temporários, use SEMPRE a ferramenta "gerenciar_memoria_cognitiva" com tipo_memoria="medio_prazo" (contexto_semanal: 15-30d; tarefa_ativa: 45-60d; projeto: 90-180d). NUNCA crie arquivos .md/.txt na VM nem tente salvar listas no Notion sem ordem explícita.
-3. ATUALIZAR / CONCLUIR MÉDIO PRAZO: Se já existir item em [MEMÓRIA EPISÓDICA ATIVA], use acao="atualizar" com o ID para incluir/remover itens, ou acao="concluir" ao finalizar.
-3. GRAFO RELACIONAL (PRIORIDADE MÁXIMA): Sempre que o usuário informar ou corrigir entidades e vínculos duráveis (pessoas, hospitais, locais de trabalho, endereços, clínicas, empresas, ativos, imóveis ou dispositivos), invoque OBRIGATORIAMENTE "registrar_grafo_conhecimento" (NÃO use gerenciar_memoria_cognitiva para entidades/locais/vínculos, e NÃO considere isso uma inconsistência — o Grafo é a fonte única de verdade para entidades e locais). Preencha oldSource/oldTarget apenas ao corrigir um nome anterior.
-4. LONGO PRAZO (Permanente & Contatos): Contatos telefônicos e regras permanentes ficam na Memória de Longo Prazo. Para salvar contatos, use "salvar_contato_agenda" ou "gerenciar_memoria_cognitiva" (tipo_memoria="longo_prazo", categoria="contato"). Para consultar números já listados abaixo em [MEMÓRIA DE LONGO PRAZO - CONTATOS], leia diretamente daqui e repasse o telefone ao especialista (ex: WhatsApp) sem pedir o número ao usuário.`,
+REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; só acione ferramentas de memória ao salvar, atualizar ou concluir.`,
     `[MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS]:\n${textoAgenda}`,
     `[MEMÓRIA DE MÉDIO PRAZO - EPISÓDICA ATIVA]:\n${textoMedioPrazo}`,
     `[MEMÓRIA DE LONGO PRAZO - FATOS E DOCUMENTOS (RAG)]:\n${textoLongoPrazo}`,
     (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
     (licoesRes.rows.length ? `[LIÇÕES DE CONDUTA APRENDIDAS]:\n` + licoesRes.rows.map((l: any) => `- [${String(l.outcome_type).toUpperCase()} | ${l.domain}] ${l.conduct_rule}`).join('\n') : ''),
+    blocoAlertasRecentes,
     avisoConsolidacao
   ]
     .filter(Boolean)
@@ -207,6 +218,10 @@ export async function montarContextoEConexoes(
         parameters: {
           type: 'object',
           properties: {
+            sub_request_label: {
+              type: 'string',
+              description: 'Resumo curto (3 a 7 palavras) da sub-solicitação destinada a este agente.'
+            },
             task_details: {
               type: 'string',
               description: 'Pergunta, dados técnicos ou instrução completa para o especialista.'
@@ -337,7 +352,7 @@ export async function montarContextoEConexoes(
   let promptSistemaCompleto = `${configuracaoCerebro.system_prompt}
 ${contextoTemporal}
 Identidade Autenticada / Locutor: ${activeSpeakerName} (${speakerRole})
-URL Base do Servidor: ${configuracaoCerebro.server_base_url}${instrucaoVisual}
+URL Base do Servidor: ${configuracaoCerebro.server_base_url}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}
 
 --- AGENTES ESPECIALISTAS INTEGRADOS AO ECOSSISTEMA ---
 ${resumoAgentesAtivos}
@@ -354,10 +369,6 @@ ${resumoAgentesInativos}
    - Se o usuário pedir 2 ou mais ações independentes na mesma frase (ex: ver agenda + apagar luz + mandar oi no WhatsApp), você DEVE emitir TODAS as Tool Calls separadas EM PARALELO na mesma resposta (1 Tool Call por especialista).
    - NUNCA chame 1 agente por vez se as ações não dependem do resultado uma da outra.
    - Em cada Tool Call preencha "sub_request_label" (curto) e "task_details" SOMENTE com a tarefa daquele especialista.
-   - ÇÃO MULTI-INTENÇÃO E DELEGAÇÃO CIRÚRGICA (OBRIGATÓRIO):
- - Se o pedido contiver 2 ou mais funções de domínios distintos (ex: ver agenda + apagar luz + checar e-mail), emita MÚLTIPLAS Tool Calls separadas NO MESMO TURNO — 1 Tool Call por especialista responsável.
- - Preencha "sub_request_label" com o resumo curto daquela ação e "task_details" APENAS com a tarefa daquele domínio (nunca misture domínios no mesmo agente).
- - NUNCA use "execute_external_integration" se existir um especialista ativo para aquele domínio.
  - DELEGAÇÃO OBRIGATÓRIA PARA AÇÕES EXTERNAS E SQL AVANÇADO:
    - Para ações externas (WhatsApp, Gmail, Google Calendar, Home Assistant, cotações B3, consultas SQL customizadas em outras tabelas), acione a TOOL CALL NATIVA do especialista responsável.
 3. PROIBIÇÃO DE COMANDOS CRUS EM TEXTO:
@@ -396,10 +407,10 @@ ${contextoMemoriaCompleto}`;
   // [WEBMCP_MONTADOR_END]
 
   if (typeof promptSistemaCompleto === 'string') { promptSistemaCompleto += blocoPropostasHacker; }
-  if (typeof promptSistemaCompleto === 'string') {
-    promptSistemaCompleto += `\n\n[ROTEAMENTO EXCLUSIVO AGENTE HACKER]: Para verificar capacidade/telemetria da VM Oracle (CPU, RAM, disco, swap, PM2), auditar código-fonte em src/, depurar falhas ou criar propostas de melhoria, acione EXCLUSIVAMENTE a tool nativa "hacker_sec_agent" (nunca "cliente_direto_mcp").`;
+  const ehDemandaHacker = /\b(hacker|vm|oracle|cpu|ram|swap|pm2|disco|servidor|sandbox|auditar|auditoria|codebase|c[oó]digo|src\/|bug|erro|falha|logs?|propostas?|reparo|patch|red\s*team|otimiz|migrar)\b/i.test(userPrompt) || propostasHackerRes.rows.length > 0;
+  if (ehDemandaHacker && typeof promptSistemaCompleto === 'string') {
+    promptSistemaCompleto += `\n\n[ROTEAMENTO E MAPA DO AGENTE HACKER]: Para telemetria da VM Oracle (CPU/RAM/disco/PM2), auditoria de src/, depuração ou propostas, acione EXCLUSIVAMENTE "hacker_sec_agent". Projeto 100% TypeScript (src/) + PostgreSQL (tabela ai_agents). Rode mode='codebase_audit' sem target_path antes de abrir ou alterar arquivos em src/.`;
   }
-  if (typeof promptSistemaCompleto === 'string') { promptSistemaCompleto += `\n\n[MAPA ARQUITETURAL OBRIGATÓRIO DO AGENTE HACKER]: 1) O projeto é 100% TypeScript (src/) + PostgreSQL (não existe pasta de agentes em Python). 2) Especialistas (meteorologia, contatos, MCP, etc.) ficam na tabela ai_agents do PostgreSQL: para migrá-los para código puro (zero tokens), use mode='cost_optimizer' ou mode='propose_improvement' com proposal_type='create_or_update_agent' (NUNCA sandbox_code_patch_test). 3) Antes de abrir ou alterar qualquer arquivo em src/, execute mode='codebase_audit' sem target_path para obter a árvore real de arquivos e jamais invente caminhos.`; }
   const _seenTools = new Set<string>();
   const toolsUnicas = tools.filter((t: any) => {
     const nm = t?.function?.name;

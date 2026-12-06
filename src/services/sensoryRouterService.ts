@@ -48,7 +48,7 @@ export function detectSensoryIntent(prompt: string, originDeviceId = 'galaxy_s25
   const p = (prompt || '').trim();
   const isHomeSecurityCam = /c[aâ]meras?\s+(?:de\s+seguran[cç]a|de\s+dentro|dentro\s+de\s+casa|internas?|da\s+rua|da\s+frente|a\s+frente|do\s+port[aã]o|da\s+varanda|externa|de\s+fora|[123])|(?:frente\s+da\s+casa|dentro\s+de\s+casa|port[aã]o|varanda\s+lateral|todas\s+as\s+c[aâ]meras|cftv|nvr|icsee)/i.test(p);
   if (isHomeSecurityCam) {
-    return { isVisual: false, stopAction: null, armAction: null, modality: 'camera', facing: 'back', targetDeviceId: originDeviceId || 'galaxy_s25', targetLabel: 'Câmeras de Segurança (Casa)' };
+    return { isVisual: false, stopAction: null, armAction: null, modality: 'camera', facing: 'back', allowContacts: false, targetDeviceId: originDeviceId || 'galaxy_s25', targetLabel: 'Câmeras de Segurança (Casa)' };
   }
   const stopCamera = /encerr[ae]\s+(?:a\s+)?c[aâ]mera|deslig[ae]\s+(?:a\s+)?c[aâ]mera|fech[ae]\s+(?:a\s+)?c[aâ]mera|par[ae]\s+(?:a\s+)?c[aâ]mera/i.test(p);
   const stopScreen = /encerr[ae]\s+(?:o\s+compartilhamento\s+de\s+|a\s+)?tela|par[ae]\s+de\s+(?:olhar|compartilhar|ver)\s+(?:a\s+|minha\s+)?tela|deslig[ae]\s+(?:o\s+compartilhamento\s+de\s+)?tela/i.test(p);

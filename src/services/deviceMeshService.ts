@@ -300,7 +300,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       const limit = Math.min(Math.max(Number(req.query.limit || 40), 5), 100);
       const dbPool = pool || (await import('../config/database.js')).pool;
       const r = await dbPool.query(
-        `SELECT id, role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT $2;`,
+        `SELECT id, role, content, TO_CHAR(created_at AT TIME ZONE 'America/Campo_Grande', 'YYYY-MM-DD\"T\"HH24:MI:SS-04:00') AS created_at FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT $2;`,
         [sessionId, limit]
       );
       return res.json({ success: true, data: [...r.rows].reverse() });

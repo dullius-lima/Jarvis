@@ -177,6 +177,7 @@ export async function processarExecucaoWorkflow(
 
     // 2. Visão Multimodal
     const userPromptOriginal = userPrompt;
+    const metadadosTurno: string[] = [];
     const originDev = String(sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim();
   const originToken = String(sensoryInput?.deviceToken || sensoryInput?.sensorData?.deviceToken || '').trim();
   if (originDev) {
@@ -195,7 +196,7 @@ export async function processarExecucaoWorkflow(
         data: null as any
       };
     }
-    userPrompt = `${userPrompt}\n[ORIGEM DO CONTATO]: Dispositivo "${authDev.custom_name}" (ID: ${authDev.device_id} | Tipo: ${authDev.device_type} | Perfil: ${authDev.owner_profile}${authDev.is_primary ? ' | CONTA PRINCIPAL' : ''}).`;
+    metadadosTurno.push(`[ORIGEM DO CONTATO]: Dispositivo "${authDev.custom_name}" (ID: ${authDev.device_id} | Tipo: ${authDev.device_type} | Perfil: ${authDev.owner_profile}${authDev.is_primary ? ' | CONTA PRINCIPAL' : ''}).`);
   }
   const famMatch = userPrompt.match(/^(?:jarvis[,\s]+)?(?:esse|essa|este|esta)\s+[eé]\s+(?:o\s+|a\s+|meu\s+irm[aã]o\s+|minha\s+irm[aã]\s+|meu\s+pai\s+|minha\s+m[aã]e\s+|minha\s+esposa\s+|meu\s+filho\s+|minha\s+filha\s+)?([a-zA-ZÀ-ÿ ]{2,40})$/i);
   if (famMatch && !/quem|que|isso|aquilo/i.test(famMatch[1])) {
@@ -309,10 +310,10 @@ export async function processarExecucaoWorkflow(
   const camNow = sensoryInput?.webcamFrame || sensoryInput?.sensorData?.webcamFrame;
   if (camNow) {
     const bioRes = await matchAndStoreVisualCapture({ imageBase64: camNow, deviceId: sCheck.targetDeviceId || originDev, analiseInicial: userPrompt }).catch(() => null);
-    if (bioRes) { const st = (globalThis as any).__jarvisSensoryStatus; if (st && st.active) { st.identifiedName = bioRes.nome; st.isFamiliar = bioRes.isFamiliar; st.updatedAt = Date.now(); } userPrompt = `${userPrompt}\n[MEMÓRIA VISUAL 512 PARÂMETROS]: ${bioRes.matchSummary}`; }
+    if (bioRes) { const st = (globalThis as any).__jarvisSensoryStatus; if (st && st.active) { st.identifiedName = bioRes.nome; st.isFamiliar = bioRes.isFamiliar; st.updatedAt = Date.now(); } metadadosTurno.push(`[MEMÓRIA VISUAL 512 PARÂMETROS]: ${bioRes.matchSummary}`); }
   }
   if (sCheck.armAction) {
-    userPrompt = `${userPrompt}\n[MODO ARMADO ATIVO]: Confirme brevemente ao usuário que a ${sCheck.armAction === 'camera' ? 'câmera' : 'tela'} de ${sCheck.targetLabel} ficará ativa sob demanda (sem gasto de tokens em repouso) até ele pedir para encerrar.`;
+    metadadosTurno.push(`[MODO ARMADO ATIVO]: Confirme brevemente ao usuário que a ${sCheck.armAction === 'camera' ? 'câmera' : 'tela'} de ${sCheck.targetLabel} ficará ativa sob demanda (sem gasto de tokens em repouso) até ele pedir para encerrar.`);
   }
 
   const visual = processarEntradaVisual(sensoryInput, userPrompt, activeSpeakerName);
@@ -348,7 +349,8 @@ export async function processarExecucaoWorkflow(
       sessionId,
       activeSpeakerName,
       speakerRole,
-      visual.instrucaoVisualSistema
+      visual.instrucaoVisualSistema,
+      metadadosTurno.join('\n')
     );
 
     // 3.05 Registra Ferramenta Global de Controle de Dispositivos (Celular, TV, PC, Watch)
@@ -1076,20 +1078,23 @@ export async function processarExecucaoWorkflowComCache(
       sessionId, response: '', executionTimeMs: 0, data: { response: '', ignored: true }
     };
   }
-  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|agora|que horas|c[aâ]mera|tela)\b/i.test(userPrompt);
+  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
 
-  if (!ehMutacaoOuEstado && !temMidia && userPrompt.trim().length >= 18) {
+  const ehComandoComposto = /(?:,|;|\be\b|\btamb[eé]m\b|\bdepois\b)/i.test(userPrompt) && (userPrompt.match(/\b(ver|veja|olh[ae]|apag[au]|lig[au]|deslig[au]|agend[ae]|mand[ae]|envi[ae]|l[eê]|busc[au]|consult[ae]|abr[ae]|cri[ae])\w*\b/gi) || []).length >= 2;
+  if (!ehMutacaoOuEstado && !ehComandoComposto && !temMidia && userPrompt.trim().length >= 18) {
     try {
-      const hit = await lookupSemanticRoute(userPrompt, 0.96);
+      const hit = await lookupSemanticRoute(userPrompt, 0.92);
       if (hit.hit && hit.route?.agent_slug) {
         const agRes = await pool.query(`SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;`, [hit.route.agent_slug]);
         if (agRes.rows.length > 0) {
           const ag = agRes.rows[0];
           const [brainCfg, hCache] = await Promise.all([getCentralBrainConfig(), pool.query("SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 6;", [sessionId]).catch(() => ({ rows: [] as any[] }))]); const threadCache = [...hCache.rows].reverse().map((r: any) => ({ role: r.role, content: r.content }));
           const { connectorsMap } = await getDynamicToolsCatalog();
+          const _agoraCache = new Date();
+          const _ctxTempoCache = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:\n- Data e Hora Atual do Servidor: ${_agoraCache.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' })}\n- ISO 8601: ${_agoraCache.toISOString()}\n- Fuso Horário Local: America/Campo_Grande (UTC-4)`;
           const cadeia = await executeSpecialistPipeline(
-            ag,
+            { ...ag, system_prompt: `${ag.system_prompt || ''}\n${_ctxTempoCache}` },
             { task_details: userPrompt, query: userPrompt },
             sessionId,
             identityToken || "Matheus-Admin",
@@ -1116,6 +1121,9 @@ export async function processarExecucaoWorkflowComCache(
               nodeType: ag.agent_type || "llm",
               semanticCacheHit: true,
               semanticSimilarity: hit.similarity,
+              executionTrace: [{ step: 1, kind: 'agent', slug: ag.slug, name: ag.name, parentSlug: 'jarvis_core', status: 'ok' }],
+              rotaCompleta: `🧠 JARVIS ➔ ⚡ ${ag.name}`,
+              pipelineBranches: [],
               memoryStored: true,
               identity: identityToken || "Matheus-Admin",
               sessionId,
@@ -1137,7 +1145,7 @@ export async function processarExecucaoWorkflowComCache(
       response: 'O processamento excedeu 50 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
       executionTimeMs: Date.now() - t0,
       data: { response: 'O processamento excedeu 50 segundos na VM. Tente novamente.' }
-    }), 50000))
+    }), 65000))
   ]);
 
   try {

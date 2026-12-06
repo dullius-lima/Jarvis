@@ -50,7 +50,7 @@ export async function processarBiometriaESaudacao(
     if (rawAudioInput.includes('|DATA:')) {
       audioDataOnly = rawAudioInput.split('|DATA:')[1] || '';
     } else {
-      const { rawAudioBase64 } = extractAcousticFeatures(rawAudioInput);
+      const { rawAudioBase64 } = await extractAcousticFeatures(rawAudioInput);
       audioDataOnly = rawAudioBase64 && rawAudioBase64.length > 100 ? rawAudioBase64 : rawAudioInput;
     }
     audioDataOnly = audioDataOnly.replace(/^data:audio\/[a-zA-Z0-9+-]+;base64,/, '').trim();
@@ -60,7 +60,7 @@ export async function processarBiometriaESaudacao(
   if (needsTranscription && audioDataOnly && audioDataOnly.length > 150 && audioDataOnly !== 'SPEECH_SAMPLE') {
     try {
       const whisperRes: any = await transcribeWithLocalWhisper(audioDataOnly, "base", isDirectMicClick);
-      const texto = typeof whisperRes === 'string' ? (whisperRes.text || '').trim() : (whisperRes?.text || '').trim();
+      const texto = typeof whisperRes === 'string' ? whisperRes.trim() : (whisperRes?.text || '').trim();
 
       const ehRuido = /^(obrigad[oa]|legendas|amara\.org|inscreva-se|tchau|até logo|silêncio|\.+|\s*)$/i.test(
         texto.replace(/[!.,?]/g, '').trim()
@@ -213,13 +213,20 @@ export async function processarBiometriaESaudacao(
   if (!checagemVoz.identified && (checagemVoz as any).lockEnabled && (checagemVoz as any).hasRegisteredProfiles && !/cadastr(ar|o)\s+(nova\s+)?voz|treinar\s+voz/i.test(userPrompt || '')) {
     console.log(`[VoiceLock] Áudio rejeitado pela biometria vocal (score=${(checagemVoz as any).confidence || 0})`);
     return {
-      success: true,
-      ignoredWakeWord: true,
-      silentIgnore: true,
-      agent: 'JARVIS',
-      response: '',
-      executionTimeMs: typeof startTime !== 'undefined' ? (Date.now() - startTime) : 10
-    };
+          interceptado: true,
+          promptTranscrito: '',
+          activeSpeakerName,
+          speakerRole,
+          isVoiceIdentified: false,
+          respostaPronta: {
+            success: true,
+            ignoredWakeWord: true,
+            silentIgnore: true,
+            agent: 'JARVIS',
+            response: '',
+            executionTimeMs: Date.now() - inicioExecucao
+          }
+        };
   }
       if (checagemVoz && checagemVoz.identified) {
         activeSpeakerName = checagemVoz.name;
