@@ -26,7 +26,7 @@ export const DEFAULT_MODELS: Record<string, string> = {
   openai: 'gpt-4o-mini',
   groq: 'openai/gpt-oss-20b',
   deepseek: 'deepseek-chat',
-  gemini: 'gemini-1.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
   openrouter: 'anthropic/claude-3.5-sonnet',
   xai: 'grok-2',
   mistral: 'mistral-large-latest',
