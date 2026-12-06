@@ -68,7 +68,29 @@ export async function executarConectorApiUniversal(
         } catch {}
       }
       if (!tavilyKey) {
-        return { connector: _sl || 'tavily', ok: false, error: 'Chave TAVILY_API_KEY ausente em external_connectors e no .env.' };
+        const plFallback = (_c.payload || _a1 || {}) as Record<string, any>;
+        const qFallback = String(plFallback.query || plFallback.symbol || plFallback.task_details || userPrompt || 'mercado financeiro brasil').trim();
+        try {
+          const rssUrl = 'https://news.google.com/rss/search?q=' + encodeURIComponent(qFallback) + '&hl=pt-BR&gl=BR&ceid=BR:pt-419';
+          const rssResp = await fetch(rssUrl, { signal: AbortSignal.timeout(12000) });
+          const rssText = await rssResp.text();
+          const items = Array.from(rssText.matchAll(/<item>([\s\S]*?)<\/item>/g)).slice(0, 5).map((m) => {
+            const block = m[1];
+            const title = (block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1] || '';
+            const link = (block.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || '';
+            return { title: title.trim(), url: link.trim(), content: '' };
+          });
+          return {
+            connector: _sl || 'tavily',
+            ok: true,
+            status: rssResp.status,
+            fallback: 'google_news_rss',
+            answer: items.map((i) => i.title).join(' | '),
+            results: items
+          };
+        } catch (err: any) {
+          return { connector: _sl || 'tavily', ok: false, error: `Chave TAVILY_API_KEY ausente e fallback RSS falhou: ${err?.message || err}` };
+        }
       }
       const pl = (_c.payload || _a1 || {}) as Record<string, any>;
       const q = String(pl.query || pl.symbol || pl.task_details || userPrompt || '').trim();
