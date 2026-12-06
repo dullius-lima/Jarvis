@@ -93,7 +93,7 @@ export async function executarConectorApiUniversal(
         }
       }
       const pl = (_c.payload || _a1 || {}) as Record<string, any>;
-      const q = String(pl.query || pl.symbol || pl.task_details || userPrompt || '').trim();
+      const q = String(pl?.arguments?.query || pl.query || pl.symbol || pl.task_details || userPrompt || '').trim();
       try {
         const resp = await fetch('https://api.tavily.com/search', {
           method: 'POST',

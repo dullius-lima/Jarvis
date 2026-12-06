@@ -12,6 +12,9 @@ backups_prefs/
 user_preferences.json
 data/vision_snapshots/
 *.pt
+*.onnx
+*.bin
+*.gguf
 *.bak
 *.bak_*
 *.bkp*
