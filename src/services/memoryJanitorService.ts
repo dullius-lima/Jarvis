@@ -1,3 +1,4 @@
+import { maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/database.js';
@@ -31,6 +32,9 @@ export async function runMemoryJanitor() {
     `)
     .catch(() => ({ rowCount: 0 }));
   s.shortDel = r1.rowCount || 0;
+
+  await maybeRefreshSessionSummary('sess_main_admin', undefined, true).catch(() => {});
+  await maybeRefreshSessionSummary('main_neural_session', undefined, true).catch(() => {});
 
   const rTrim = await pool
     .query(`

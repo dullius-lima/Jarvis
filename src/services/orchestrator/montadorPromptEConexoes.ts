@@ -1,3 +1,4 @@
+import { getSessionSummary } from "../organicMemoryService.js";
 import { toolDelegarCriacaoSubagente, toolGerenciarPropostasHacker, toolGerenciarMemoria, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
 import { queryRelevantSubgraph } from "../knowledgeGraphService.js";
 import { ensureActiveWebMcpTools } from "../webMcpService.js";
@@ -17,6 +18,7 @@ export async function montarContextoEConexoes(
   metadadosContexto = ''
 ) {
   // Carregamento paralelo completo das 3 camadas de memória: Curto Prazo, Médio Prazo e Longo Prazo (RAG + Contatos)
+  const _sessionSummaryPromise = getSessionSummary(sessionId).catch(() => '');
   const [
     configuracaoCerebro,
     historicoRes,
@@ -148,6 +150,7 @@ export async function montarContextoEConexoes(
       ? `\n[CONSOLIDAÇÃO AUTÔNOMA DE MEMÓRIA]: O padrão "${candidatosRes.rows[0].titulo}" (${candidatosRes.rows[0].conteudo}) foi citado ${candidatosRes.rows[0].qtd} vezes nos últimos 14 dias. Ao final da resposta, pergunte de forma natural se o usuário deseja promovê-lo definitivamente para a memória de longo prazo.`
       : '';
 
+  const sessionSummary = await _sessionSummaryPromise;
   const contextoMemoriaCompleto = [
     `[CRITÉRIO RIGOROSO DE ESCOLHA DE MEMÓRIA — LEIA ANTES DE SALVAR]:
 - NÃO SALVAR (0 gravações): conversa comum, saudações, comandos pontuais de casa/luz/ar, cotações momentâneas ou perguntas avulsas.
@@ -162,6 +165,7 @@ REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; s�
     `[MEMÓRIA DE LONGO PRAZO - FATOS E DOCUMENTOS (RAG)]:\n${textoLongoPrazo}`,
     (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
     (licoesRes.rows.length ? `[LIÇÕES DE CONDUTA APRENDIDAS]:\n` + licoesRes.rows.map((l: any) => `- [${String(l.outcome_type).toUpperCase()} | ${l.domain}] ${l.conduct_rule}`).join('\n') : ''),
+    (sessionSummary ? `[RESUMO ROLANTE DA SESSÃO (CONVERSAS ANTERIORES)]:\n${sessionSummary}` : ''),
     blocoAlertasRecentes,
     avisoConsolidacao
   ]

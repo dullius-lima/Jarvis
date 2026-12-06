@@ -1,3 +1,4 @@
+import { extractOrganicMemoryPostTurn, maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import { lookupSemanticRoute, learnSemanticRoute, invalidateSemanticRouteCache } from "./semanticRouteCacheService.js";
 import { validateAuthorizedDevice } from './deviceRegistryService.js';
 import { tryHandleUiControlCommand, executeDeviceUiAction } from './uiControlService.js';
@@ -963,6 +964,16 @@ export async function processarExecucaoWorkflow(
         ]
       )
     ]).catch(() => {});
+
+        // Memória orgânica silenciosa + resumo rolante em background (0 ms na resposta)
+    extractOrganicMemoryPostTurn({
+      sessionId,
+      userPrompt: userPromptOriginal,
+      assistantResponse: textoRespostaFinal,
+      executedTools,
+      brainConfig: dadosContexto.configuracaoCerebro
+    }).catch(() => {});
+    maybeRefreshSessionSummary(sessionId, dadosContexto.configuracaoCerebro).catch(() => {});
 
     emitBrainLinkEvent({
       axon_id: 'response_output',

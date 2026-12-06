@@ -1,4 +1,4 @@
-import sys, os, json, base64, asyncio, tempfile
+import sys, os, json, base64, asyncio, tempfile, hashlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
@@ -10,6 +10,8 @@ try:
 except Exception:
     _kokoro_synth = None
 
+CACHE_DIR = "/tmp/jarvis_tts_cache"
+os.makedirs(CACHE_DIR, exist_ok=True)
 CFG_PATH = os.path.join(BASE_DIR, "assets", "voices", "voice_config.json")
 
 def load_cfg() -> dict:
@@ -59,10 +61,17 @@ async def process_job(job: dict) -> dict:
         try:
             import edge_tts
             v_edge = voice if voice.startswith("pt-BR-") else "pt-BR-AntonioNeural"
+            ek = hashlib.md5(f"edge:{v_edge}:{rn}:{pn}:{text}".encode("utf-8")).hexdigest()
+            ec = os.path.join(CACHE_DIR, f"{ek}.mp3")
+            if os.path.exists(ec) and os.path.getsize(ec) > 200:
+                with open(ec, "rb") as f:
+                    return {"success": True, "engine": f"edge_cache:{v_edge}", "audioBase64": base64.b64encode(f.read()).decode("ascii")}
             await edge_tts.Communicate(text=text, voice=v_edge, rate=f"{rn:+d}%", pitch=f"{pn:+d}Hz").save(out_mp3)
             if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 200:
-                with open(out_mp3, "rb") as f:
-                    return {"success": True, "engine": f"edge:{v_edge}", "audioBase64": base64.b64encode(f.read()).decode("ascii")}
+                raw_bytes = open(out_mp3, "rb").read()
+                try: open(ec, "wb").write(raw_bytes)
+                except Exception: pass
+                return {"success": True, "engine": f"edge:{v_edge}", "audioBase64": base64.b64encode(raw_bytes).decode("ascii")}
         except Exception:
             pass
 

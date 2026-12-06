@@ -1,9 +1,15 @@
 import os, io, base64, hashlib, subprocess
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+os.environ.setdefault("ORT_INTRA_OP_NUM_THREADS", "2")
+
 import soundfile as sf
 from kokoro_onnx import Kokoro
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_PATH = os.path.join(BASE_DIR, "models", "kokoro", "kokoro-v1.0.onnx")
+INT8_PATH = os.path.join(BASE_DIR, "models", "kokoro", "kokoro-v1.0.int8.onnx")
+FP32_PATH = os.path.join(BASE_DIR, "models", "kokoro", "kokoro-v1.0.onnx")
+MODEL_PATH = INT8_PATH if os.path.exists(INT8_PATH) and os.path.getsize(INT8_PATH) > 10_000_000 else FP32_PATH
 VOICES_PATH = os.path.join(BASE_DIR, "models", "kokoro", "voices-v1.0.bin")
 CACHE_DIR = "/tmp/jarvis_tts_cache"
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -33,7 +39,8 @@ def synthesize_fast_ptbr(text: str, voice: str = "pm_alex", speed: float = 1.08)
         return ""
     kv = voice if str(voice).startswith(("pm_", "pf_")) else "pm_alex"
     spd = round(max(0.75, min(1.35, float(speed))), 2)
-    key = hashlib.md5(f"{kv}:{spd}:{clean}".encode("utf-8")).hexdigest()
+    tag = "int8" if MODEL_PATH.endswith("int8.onnx") else "fp32"
+    key = hashlib.md5(f"{tag}:{kv}:{spd}:{clean}".encode("utf-8")).hexdigest()
     cache_file = os.path.join(CACHE_DIR, f"{key}.mp3")
     if os.path.exists(cache_file) and os.path.getsize(cache_file) > 200:
         with open(cache_file, "rb") as f:
