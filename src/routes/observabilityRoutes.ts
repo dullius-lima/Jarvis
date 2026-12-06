@@ -1,3 +1,5 @@
+import { getProvidersHealth } from '../services/orchestrator/resilientLlmRouter.js';
+import { ensurePersonalAssistantSchema, isDrivingModeActive } from '../services/personalAssistantService.js';
 import { runHackerAgent } from '../services/agents/hackerAgent.js';
 import { aprovarEAplicarPropostaHacker, rejeitarPropostaHacker } from '../services/agents/hackerProposalExecutor.js';
 import { getSandboxStatus } from '../services/agents/sandboxRunnerService.js';
@@ -239,5 +241,104 @@ router.post('/hacker/proposals/:id/decision', async (req: Request, res: Response
   }
 });
 
+
+// 9. Painel Consolidado de Performance Multi-LLM, Cache Semântico e Gastos Pessoais
+router.get('/performance', async (_req: Request, res: Response) => {
+  try {
+    await ensurePersonalAssistantSchema().catch(() => {});
+    const [cfg, agentsPerf, cacheStats, zeroTokenRes, expSummaryRes, expRecentRes] = await Promise.all([
+      getCentralBrainConfig().catch(() => ({ provider: 'deepseek', model: 'deepseek-chat' } as any)),
+      pool.query(`
+        SELECT
+          COALESCE(agent_name, 'JARVIS') AS agent_name,
+          COUNT(*)::int AS runs,
+          ROUND(AVG(COALESCE(execution_time_ms, 0)))::int AS avg_ms,
+          MAX(COALESCE(execution_time_ms, 0))::int AS max_ms,
+          SUM(CASE WHEN response_payload::text ILIKE '%"status":"error"%' OR response_payload::text ILIKE '%Falha no processamento%' THEN 1 ELSE 0 END)::int AS errors
+        FROM agent_audit_logs
+        WHERE created_at >= NOW() - INTERVAL '7 days'
+        GROUP BY 1
+        ORDER BY runs DESC
+        LIMIT 20;
+      `).catch(() => ({ rows: [] as any[] })),
+      pool.query(`
+        SELECT COUNT(*)::int AS total_routes, COALESCE(SUM(hit_count), 0)::int AS total_hits
+        FROM semantic_route_cache;
+      `).catch(() => ({ rows: [{ total_routes: 0, total_hits: 0 }] })),
+      pool.query(`
+        SELECT
+          COUNT(*)::int AS total_7d,
+          SUM(CASE WHEN agent_name ILIKE '%Cache Semântico%' OR agent_name ILIKE '%0-Tokens%' OR agent_name ILIKE '%Instantâneo%' OR agent_name ILIKE '%Gestor de Gastos%' OR agent_name ILIKE '%Modo Condução%' THEN 1 ELSE 0 END)::int AS fast_zero_token,
+          ROUND(AVG(COALESCE(execution_time_ms, 0)))::int AS global_avg_ms
+        FROM agent_audit_logs
+        WHERE created_at >= NOW() - INTERVAL '7 days';
+      `).catch(() => ({ rows: [{ total_7d: 0, fast_zero_token: 0, global_avg_ms: 0 }] })),
+      pool.query(`
+        SELECT category, COUNT(*)::int AS qtd, SUM(amount)::numeric AS total
+        FROM personal_expenses
+        WHERE date_trunc('month', expense_date) = date_trunc('month', (NOW() AT TIME ZONE 'America/Campo_Grande')::date)
+        GROUP BY category
+        ORDER BY total DESC;
+      `).catch(() => ({ rows: [] as any[] })),
+      pool.query(`
+        SELECT id, amount, category, description, payment_method, speaker,
+               TO_CHAR(expense_date, 'DD/MM/YYYY') AS date_br, created_at
+        FROM personal_expenses
+        ORDER BY expense_date DESC, id DESC
+        LIMIT 25;
+      `).catch(() => ({ rows: [] as any[] }))
+    ]);
+
+    const tot7d = Number(zeroTokenRes.rows[0]?.total_7d || 0);
+    const fastZero = Number(zeroTokenRes.rows[0]?.fast_zero_token || 0);
+    const totalMonthExpenses = expSummaryRes.rows.reduce((acc: number, r: any) => acc + Number(r.total || 0), 0);
+
+    return res.json({
+      success: true,
+      llm: {
+        activeProvider: cfg?.provider || 'deepseek',
+        activeModel: cfg?.model || 'deepseek-chat',
+        providersHealth: getProvidersHealth()
+      },
+      kpis: {
+        totalRuns7d: tot7d,
+        fastZeroTokenRuns: fastZero,
+        zeroTokenPct: tot7d > 0 ? Math.round((fastZero / tot7d) * 100) : 0,
+        globalAvgMs: Number(zeroTokenRes.rows[0]?.global_avg_ms || 0),
+        semanticCacheRoutes: Number(cacheStats.rows[0]?.total_routes || 0),
+        semanticCacheHits: Number(cacheStats.rows[0]?.total_hits || 0),
+        drivingModeActive: isDrivingModeActive('sess_main_admin')
+      },
+      agentsPerformance: agentsPerf.rows,
+      expenses: {
+        monthTotal: Number(totalMonthExpenses.toFixed(2)),
+        byCategory: expSummaryRes.rows.map((r: any) => ({
+          category: r.category,
+          qtd: Number(r.qtd || 0),
+          total: Number(r.total || 0)
+        })),
+        recent: expRecentRes.rows.map((r: any) => ({
+          ...r,
+          amount: Number(r.amount || 0)
+        }))
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao carregar performance.' });
+  }
+});
+
+router.delete('/expenses/:id', async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID inválido.' });
+    await pool.query('DELETE FROM personal_expenses WHERE id = $1;', [id]);
+    return res.json({ success: true, deletedId: id });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
 export default router;
+
 

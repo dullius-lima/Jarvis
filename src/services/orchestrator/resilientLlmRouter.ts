@@ -105,6 +105,21 @@ function stripThinkBlock(resp: any): any {
   return resp;
 }
 
+
+export function getProvidersHealth() {
+  const now = Date.now();
+  const providers = ['deepseek', 'gemini', 'groq', 'openai', 'openrouter', 'ollama'];
+  return providers.map((p) => {
+    const until = providerCooldownUntil.get(p) || 0;
+    const cooling = until > now;
+    return {
+      provider: p,
+      status: cooling ? 'cooldown' : 'healthy',
+      cooldownRemainingSec: cooling ? Math.ceil((until - now) / 1000) : 0
+    };
+  });
+}
+
 export const PROVIDER_BASE_URLS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',

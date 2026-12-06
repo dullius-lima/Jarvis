@@ -1,3 +1,4 @@
+import { synthesizeWithRamTtsWorker, warmUpTtsWorker } from './services/ttsWorkerService.js';
 import { transcribeLongMeetingAudio } from './services/meetingTranscriberService.js';
 import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
@@ -495,32 +496,30 @@ app.post('/api/v1/audio/speak', requireDeviceOrJwtAuth, async (req: Request, res
       .trim()
       .slice(0, 900);
 
-    const venvPython = path.join(process.cwd(), 'whisper-env', 'bin', 'python3');
-    const pythonCmd = fs.existsSync(venvPython) ? venvPython : 'python3';
-    const scriptPath = path.join(process.cwd(), 'scripts', 'jarvis_tts.py');
-
-    const py = spawn(pythonCmd, [scriptPath, cleanText, String(mode), String(voice), String(rate), String(pitch)]);
-    let out = '';
-    let settled = false;
-    const ttsGuard = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try { py.kill('SIGKILL'); } catch {}
-      if (!res.headersSent) res.status(504).json({ success: false, error: 'Timeout na síntese de voz (12s).' });
-    }, 12000);
-    py.stdout.on('data', (d) => (out += d.toString()));
-    py.on('close', () => {
-      clearTimeout(ttsGuard);
-      if (settled || res.headersSent) return;
-      settled = true;
-      try {
-        return res.status(200).json(JSON.parse(out.trim()));
-      } catch {
-        return res.status(500).json({ success: false, error: 'Falha ao sintetizar áudio.' });
-      }
+    const ttsOut = await synthesizeWithRamTtsWorker(cleanText, {
+      mode: String(mode),
+      voice: String(voice),
+      rate: String(rate),
+      pitch: String(pitch)
     });
+    if (ttsOut.success && ttsOut.audioBase64) {
+      return res.status(200).json(ttsOut);
+    }
+    return res.status(500).json({ success: false, error: ttsOut.error || 'Falha ao sintetizar áudio.' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
+app.post('/api/v1/audio/stream-speak', requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const { text, streamId, mode = 'auto', voice = '', rate = '', pitch = '' } = req.body || {};
+    if (!text) return res.status(400).json({ success: false, error: 'Texto obrigatório.' });
+    const out = await streamTextSentencesToWs(String(text), streamId || `vs_${Date.now()}`, { mode, voice, rate, pitch });
+    return res.status(200).json({ success: true, ...out });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro no streaming de voz.' });
   }
 });
 
@@ -903,6 +902,7 @@ server.listen(PORT, IS_SANDBOX_MODE ? '127.0.0.1' : '0.0.0.0', async () => {
       startAgentWatchdog();
       startMemoryAndBackupScheduler();
       startMemoryJanitorScheduler();
+      warmUpTtsWorker();
     }
   } catch (err: any) {
     console.error('❌ Falha na inicialização do banco/esquema:', err.message);

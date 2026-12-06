@@ -82,6 +82,11 @@
         >
           📘 Manual de Operação
         </button>
+        <button
+          @click="abaAtiva = 'observabilidade'"
+          :class="{ active: abaAtiva === 'observabilidade' }"
+          class="nav-item"
+        >📊 Performance &amp; Gastos</button>
       </nav>
 
       <div class="sidebar-footer">
@@ -97,6 +102,7 @@
       <AbaConexoes v-else-if="abaAtiva === 'connectors'" />
       <AbaRedeNos v-if="abaAtiva === 'network'" />
       <AbaMemoria v-else-if="abaAtiva === 'memory'" />
+      <AbaObservabilidade v-else-if="abaAtiva === 'observabilidade'" />
       <AbaDispositivos v-else-if="abaAtiva === 'devices'" />
       <AbaPreferencias v-else-if="abaAtiva === 'prefs'" />
       <AbaManual v-else-if="abaAtiva === 'manual'" />
@@ -117,6 +123,7 @@ import AbaVozes from './components/settings/AbaVozes.vue';
 import AbaAgentes from './components/settings/AbaAgentes.vue';
 import AbaConexoes from './components/settings/AbaConexoes.vue';
 import AbaMemoria from './components/settings/AbaMemoria.vue';
+import AbaObservabilidade from './components/settings/AbaObservabilidade.vue';
 import AbaPreferencias from './components/settings/AbaPreferencias.vue';
 import AbaDispositivos from './components/settings/AbaDispositivos.vue';
 import AbaManual from './components/settings/AbaManual.vue';
