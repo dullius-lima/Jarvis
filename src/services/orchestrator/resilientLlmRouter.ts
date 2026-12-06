@@ -140,7 +140,7 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
   { provider: 'groq', model: 'llama-3.3-70b-versatile', tier: 'Groq LPU Tool Calling Nativo' },
   { provider: 'deepseek', model: 'deepseek-chat', tier: 'Baixo Custo V3 (DeepSeek)' },
   { provider: 'openai', model: 'gpt-4o-mini', tier: 'Econômico Estável (OpenAI)' },
-  { provider: 'gemini', model: 'gemini-2.5-pro', tier: 'Raciocínio Avançado (Google)' },
+  { provider: 'gemini', model: 'gemini-3.5-flash-lite', tier: 'Raciocínio Avançado (Google)' },
   { provider: 'openrouter', model: 'deepseek/deepseek-chat:free', tier: 'Multi-Hub Gratuito (OpenRouter)' },
   { provider: 'openrouter', model: 'anthropic/claude-3.5-sonnet', tier: 'Alta Precisão (Claude)' },
   { provider: 'openai', model: 'gpt-4o', tier: 'Reserva Premium (OpenAI)' },
