@@ -33,12 +33,35 @@ async function resolveConnectorSecret(providerKey: string, envFallback = ''): Pr
 export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = false) {
   const cleanBase = (serverBaseUrl || process.env.SERVER_BASE_URL || 'http://127.0.0.1:3333').replace(/\/+$/, '');
   const tavilyKey = await resolveConnectorSecret('tavily', process.env.TAVILY_API_KEY || '');
+  const preflightMem = new Map<string, any>();
 
   return {
     BASE_URL: cleanBase,
     NODE_ENV: process.env.NODE_ENV || 'development',
     TAVILY_API_KEY: tavilyKey,
     IS_PREFLIGHT: isPreflight,
+
+    nowCampoGrande: () => {
+      const now = new Date();
+      const cg = new Date(now.toLocaleString('en-US', { timeZone: 'America/Campo_Grande' }));
+      return {
+        iso: now.toISOString(),
+        br: now.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' }),
+        hour: cg.getHours(),
+        minute: cg.getMinutes(),
+        dayOfWeek: cg.getDay()
+      };
+    },
+
+    notifyChat: async (text: string, title = 'Alerta JARVIS') => {
+      const message = String(text || '').trim();
+      if (!message) return { ok: false, error: 'Mensagem vazia.' };
+      if (isPreflight) {
+        return { ok: true, simulated: true, title, preview: message.slice(0, 120) };
+      }
+      const resChat = await deliverToJarvisChat(message, { title, source: 'code_agent' });
+      return { ok: true, ...resChat };
+    },
 
     sendWhatsApp: async (text: string, number?: string) => {
       const target = String(number || '5567991289607').replace(/\D/g, '');
@@ -62,18 +85,36 @@ export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = 
       return { ok: res.ok, status: res.status };
     },
 
+    enqueue: async (jobType: string, jobPayload: Record<string, any> = {}, delaySeconds = 0) => {
+      if (isPreflight) {
+        return { ok: true, simulated: true, jobType, delaySeconds };
+      }
+      const res = await fetch(`${cleanBase}/api/v1/queue/enqueue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobType, payload: jobPayload, delaySeconds }),
+        signal: AbortSignal.timeout(8000)
+      });
+      return await res.json().catch(() => ({ ok: res.ok, status: res.status }));
+    },
+
     state: {
       get: async (key: string, defaultValue: any = null) => {
-        await ensureKvStateTable();
         const k = String(key || '').trim();
         if (!k) return defaultValue;
+        if (isPreflight && preflightMem.has(k)) return preflightMem.get(k);
+        await ensureKvStateTable();
         const r = await pool.query('SELECT state_value FROM agent_kv_state WHERE state_key = $1;', [k]).catch(() => ({ rows: [] as any[] }));
         return r.rows.length > 0 ? r.rows[0].state_value : defaultValue;
       },
       set: async (key: string, value: any) => {
-        await ensureKvStateTable();
         const k = String(key || '').trim();
         if (!k) return false;
+        if (isPreflight) {
+          preflightMem.set(k, value ?? null);
+          return true;
+        }
+        await ensureKvStateTable();
         await pool.query(
           `INSERT INTO agent_kv_state (state_key, state_value, updated_at)
            VALUES ($1, $2::jsonb, NOW())
@@ -81,10 +122,24 @@ export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = 
           [k, JSON.stringify(value ?? null)]
         );
         return true;
+      },
+      delete: async (key: string) => {
+        const k = String(key || '').trim();
+        if (!k) return false;
+        if (isPreflight) {
+          preflightMem.delete(k);
+          return true;
+        }
+        await ensureKvStateTable();
+        await pool.query('DELETE FROM agent_kv_state WHERE state_key = $1;', [k]).catch(() => {});
+        return true;
       }
     },
 
     callConnector: async (providerKey: string, params: Record<string, any> = {}) => {
+      if (isPreflight) {
+        return { success: true, simulated: true, providerKey, params };
+      }
       const execFn =
         (integrationMod as any).executeExternalConnector ||
         (integrationMod as any).default?.executeExternalConnector;

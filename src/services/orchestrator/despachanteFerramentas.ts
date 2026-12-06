@@ -363,8 +363,8 @@ export async function processarChamadasDeFerramentas(params: {
       }
 
       // 1. Delegação Segura para o Subagente Arquiteto
-      if (fnName === 'delegar_criacao_ou_ajuste_de_subagente' || fnName === 'create_or_update_ai_agent') {
-        const intencao = argsParsed.intencao_do_subagente || argsParsed.description || userPrompt;
+      if (fnName === 'delegar_criacao_ou_ajuste_de_subagente' || fnName === 'create_or_update_ai_agent' || fnName === 'fabrica_agentes') {
+        const intencao = argsParsed.intencao_do_subagente || argsParsed.task_details || argsParsed.description || userPrompt;
         const resFabrica = await executarDelegacaoSubagente(intencao, 'usuario_direto');
 
         triggeredAgentName = 'Arquiteto de Agentes';
