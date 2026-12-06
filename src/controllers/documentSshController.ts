@@ -33,15 +33,33 @@ export async function handleDocumentUploadToRag(req: Request, res: Response) {
       });
     }
 
-    const result = await processAndIngestDocument({
+    const payloadDoc = {
       fileName,
       fileType,
       contentBase64,
       rawText,
       category,
-      chunkSize: chunkSize ? Number(chunkSize) : 1000,
-      chunkOverlap: chunkOverlap ? Number(chunkOverlap) : 150
-    });
+      chunkSize: chunkSize ? Number(chunkSize) : 1500,
+      chunkOverlap: chunkOverlap ? Number(chunkOverlap) : 200,
+      replaceExisting: req.body?.replaceExisting !== false
+    };
+
+    const payloadSize = (contentBase64 ? contentBase64.length : 0) + (rawText ? rawText.length : 0);
+
+    // Arquivos grandes (ex.: livros PDF) rodam em segundo plano para evitar 504 Gateway Time-out do Nginx
+    if (payloadSize > 120000) {
+      processAndIngestDocument(payloadDoc)
+        .then((r) => console.log(`✅ [Document Loader BG] "${fileName}" concluído: ${r.totalChunks} blocos (${r.embeddingModel})`))
+        .catch((err) => console.error(`❌ [Document Loader BG] Erro em "${fileName}":`, err.message));
+
+      return res.status(202).json({
+        success: true,
+        background: true,
+        message: `Arquivo "${fileName}" recebido! A indexação está rodando em segundo plano. Aguarde 1 a 2 minutos e clique em "Recarregar RAG".`
+      });
+    }
+
+    const result = await processAndIngestDocument(payloadDoc);
 
     return res.status(201).json({
       success: true,
