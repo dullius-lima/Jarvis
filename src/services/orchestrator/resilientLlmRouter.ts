@@ -135,7 +135,7 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
   model: string;
   tier: string;
 }> = [
-  { provider: 'gemini', model: 'gemini-2.5-flash', tier: 'Cota Gratuita Google Gemini' },
+  { provider: 'gemini', model: 'gemini-3.5-flash-lite', tier: 'Cota Gratuita Google Gemini' },
   { provider: 'groq', model: 'openai/gpt-oss-20b', tier: 'Groq LPU Ultra-Econômico' },
   { provider: 'groq', model: 'llama-3.3-70b-versatile', tier: 'Groq LPU Tool Calling Nativo' },
   { provider: 'deepseek', model: 'deepseek-chat', tier: 'Baixo Custo V3 (DeepSeek)' },

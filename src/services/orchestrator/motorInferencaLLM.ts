@@ -118,19 +118,6 @@ function _stripThinkTags(completion: any) {
   return completion;
 }
 
-function _hasImageInMessages(msgs: any[]): boolean {
-  return Array.isArray(msgs) && msgs.some((m) => Array.isArray(m?.content) && m.content.some((pt: any) => pt?.type === 'image_url'));
-}
-
-function _isTextOnlyModel(provider: string, model: string): boolean {
-  const p = String(provider || '').toLowerCase();
-  const m = String(model || '').toLowerCase();
-  if (p === 'deepseek') return true;
-  if (p === 'groq') return !/(vision|scout|maverick)/i.test(m);
-  if (p === 'ollama') return !/(vl|vision|llava|gemma3|minicpm)/i.test(m);
-  return false;
-}
-
 export function normalizarTexto(str: string): string {
   return String(str || '')
     .toLowerCase()
@@ -228,27 +215,6 @@ export async function chamarLLMCompativelOpenAI(options: {
 
   // 0. AUTO-ROTEADOR DE VISÃO: se o modelo principal for somente-texto (ex: deepseek-chat),
   // desvia automaticamente turnos com imagem para a melhor chave multimodal do Cofre.
-  if (_hasImageInMessages(options.messages) && _isTextOnlyModel(provider, creds.model || options.model)) {
-    const vault = await loadVaultKeys().catch(() => ({} as Record<string, string>));
-    if (vault.gemini) {
-      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()}/${creds.model || options.model} é somente-texto ➔ desviando turno visual para GEMINI/gemini-2.5-flash`);
-      provider = 'gemini';
-      apiKey = vault.gemini;
-      creds.model = 'gemini-2.5-flash';
-    } else if (vault.openai) {
-      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()} é somente-texto ➔ desviando turno visual para OPENAI/gpt-4o-mini`);
-      provider = 'openai';
-      apiKey = vault.openai;
-      creds.model = 'gpt-4o-mini';
-      creds.baseURL = 'https://api.openai.com/v1';
-    } else if (vault.openrouter) {
-      console.log(`👁️ [Vision Auto-Router] ${provider.toUpperCase()} é somente-texto ➔ desviando turno visual para OPENROUTER/google/gemini-2.5-flash`);
-      provider = 'openrouter';
-      apiKey = vault.openrouter;
-      creds.model = 'google/gemini-2.5-flash';
-      creds.baseURL = 'https://openrouter.ai/api/v1';
-    }
-  }
 
   // 1. SUPORTE GOOGLE GEMINI NATIVO
   if (provider === 'gemini') {
@@ -257,7 +223,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       try {
         const fbGem = await executeWithEconomicFailover({
           provider: 'gemini',
-          model: creds.model || options.model || 'gemini-2.5-flash',
+          model: creds.model || options.model || 'gemini-3.5-flash-lite',
           apiKey,
           messages: options.messages,
           tools: options.tools,
@@ -267,8 +233,8 @@ export async function chamarLLMCompativelOpenAI(options: {
         return _stripThinkTags(_converterXmlToolCallsParaNativo(fbGem, Boolean(temTools)));
       } catch {}
     }
-    const rawGemModel = (creds.model || options.model || 'gemini-2.5-flash').trim();
-    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-2.5-flash' : rawGemModel;
+    const rawGemModel = (creds.model || options.model || 'gemini-3.5-flash-lite').trim();
+    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-3.5-flash-lite' : rawGemModel;
 
     const sysTexts: string[] = [];
     const contentsGemini: any[] = [];
