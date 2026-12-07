@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Express, Request, Response } from 'express';
 import type { WebSocket, WebSocketServer } from 'ws';
-import { verifyJwtToken, requireJwtAuth, createRateLimiter } from '../middlewares/securityMiddleware.js';
+import { verifyJwtToken, requireJwtAuth, requireDownloadAuth, timingSafeEqualStr, createRateLimiter } from '../middlewares/securityMiddleware.js';
 import { resolveSensoryFrame } from './sensoryRouterService.js';
 import {
   createDeviceInvite,
@@ -34,10 +34,14 @@ function getMeshSecret(): string {
 }
 
 async function isAuthorizedDeviceOrAdmin(req: Request): Promise<boolean> {
+  const internalKey = (process.env.INTERNAL_API_KEY || '').trim();
+  const apiKeyHeader = String(req.headers['x-api-key'] || '').trim();
+  if (internalKey && timingSafeEqualStr(apiKeyHeader, internalKey)) return true;
+
   const secret = getMeshSecret();
   const deviceToken = String(req.headers['x-device-token'] || '').trim();
   const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
-  if (secret && deviceToken === secret) return true;
+  if (secret && timingSafeEqualStr(deviceToken, secret)) return true;
   if (deviceId && deviceToken) {
     const dev = await validateAuthorizedDevice(deviceId, deviceToken).catch(() => null);
     if (dev) return true;
@@ -46,9 +50,7 @@ async function isAuthorizedDeviceOrAdmin(req: Request): Promise<boolean> {
   if (authHeader.startsWith('Bearer ')) {
     if (verifyJwtToken(authHeader.slice(7).trim())) return true;
   }
-  const forwarded = req.headers['x-forwarded-for'] || req.headers['x-real-ip'];
-  const ip = req.socket?.remoteAddress || '';
-  return !forwarded && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');
+  return false;
 }
 
 function findOnlineSession(target: string): DeviceSession | null {
@@ -112,11 +114,13 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
         }
 
         if ((msg.type === 'ui_ack' || msg.type === 'command_result') && msg.requestId) {
+        if (!registeredId) return;
           resolveSensoryFrame(String(msg.requestId), String(msg.result || 'ACK:Comando executado.'));
           return;
         }
 
         if (msg.type === 'sensory_frame' && msg.requestId) {
+        if (!registeredId) return;
           resolveSensoryFrame(
             String(msg.requestId),
             msg.imageBase64 ? String(msg.imageBase64) : null,
@@ -200,19 +204,19 @@ export async function requestGalleryPhotoFromPhone(index = 0): Promise<{ ok: boo
 
 export function registerDeviceMeshRoutes(app: Express, pool?: any) {
   const pairRateLimiter = createRateLimiter(10, 60 * 1000);
-  app.get('/download/jarvis-pc-agent.mjs', (_req: Request, res: Response) => {
+  app.get('/download/jarvis-pc-agent.mjs', requireDownloadAuth, (_req: Request, res: Response) => {
     const p = path.join(process.cwd(), 'scripts', 'jarvis_pc_agent.mjs');
     if (!fs.existsSync(p)) return res.status(404).send('Agente PC ainda não gerado.');
     res.setHeader('Content-Disposition', 'attachment; filename="jarvis-pc-agent.mjs"');
     return res.sendFile(p);
   });
 
-  app.get('/download/iniciar-jarvis-pc.bat', (_req: Request, res: Response) => {
+  app.get('/download/iniciar-jarvis-pc.bat', requireDownloadAuth, (req: Request, res: Response) => {
     const bat = [
       '@echo off',
       'title JARVIS PC Windows Mesh Agent',
       'cd /d "%~dp0"',
-      'if not exist jarvis-pc-agent.mjs curl -s -o jarvis-pc-agent.mjs http://163.176.111.18/download/jarvis-pc-agent.mjs',
+      `if not exist jarvis-pc-agent.mjs curl -fsSL -o jarvis-pc-agent.mjs "${(process.env.SERVER_BASE_URL || 'https://163.176.111.18.sslip.io').replace(/\/+$/, '')}/download/jarvis-pc-agent.mjs?token=${encodeURIComponent(String(req.query?.token || process.env.DOWNLOAD_TOKEN || ''))}"`,
       'node jarvis-pc-agent.mjs',
       'pause'
     ].join('\r\n');

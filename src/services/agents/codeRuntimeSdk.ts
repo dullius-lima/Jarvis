@@ -91,7 +91,7 @@ export async function buildCodeRuntimeEnv(serverBaseUrl?: string, isPreflight = 
       }
       const res = await fetch(`${cleanBase}/api/v1/queue/enqueue`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.INTERNAL_API_KEY || '' },
         body: JSON.stringify({ jobType, payload: jobPayload, delaySeconds }),
         signal: AbortSignal.timeout(8000)
       });

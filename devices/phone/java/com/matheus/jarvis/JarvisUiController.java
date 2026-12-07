@@ -310,7 +310,7 @@ public class JarvisUiController {
                         devToken = sp.getString("device_token", "");
                     }
                 }
-                HttpURLConnection c = (HttpURLConnection) new URL("http://163.176.111.18/api/v1/sensory/frame").openConnection();
+                HttpURLConnection c = (HttpURLConnection) new URL("https://163.176.111.18/api/v1/sensory/frame").openConnection();
                 c.setRequestMethod("POST");
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setRequestProperty("x-device-id", devId);

@@ -4,11 +4,16 @@ import fs from 'fs/promises';
 import path from 'path';
 import { pool } from '../config/database.js';
 
-const ENCRYPTION_SECRET =
-  process.env.BACKUP_ENCRYPTION_KEY || 'jarvis-n8n-oci-master-secret-key-32b';
+function getBackupSecret(): string {
+  const secret = (process.env.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (!secret || secret.length < 24) {
+    throw new Error('BACKUP_ENCRYPTION_KEY ausente ou fraca no .env (backup abortado por segurança).');
+  }
+  return secret;
+}
 
 /**
- * Gera um Backup Criptografado (AES-256-CBC) das configurações, agentes e conectores do PostgreSQL
+ * Gera Backup Criptografado Autenticado (AES-256-GCM + scrypt salt aleatório) com rotação de 15 ficheiros
  */
 export async function generateEncryptedBackup(): Promise<{
   success: boolean;
@@ -18,65 +23,74 @@ export async function generateEncryptedBackup(): Promise<{
 }> {
   const client = await pool.connect();
   try {
+    const secret = getBackupSecret();
     const backupDir = path.join(process.cwd(), 'backups');
     await fs.mkdir(backupDir, { recursive: true });
 
-    const agents = await client.query('SELECT * FROM ai_agents').catch(() => ({ rows: [] }));
-    const configs = await client.query('SELECT * FROM system_configs').catch(() => ({ rows: [] }));
-    const connectors = await client
-      .query('SELECT * FROM external_connectors')
-      .catch(() => ({ rows: [] }));
-    const dynamicCollections = await client
-      .query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200')
-      .catch(() => ({ rows: [] }));
+    const [agents, configs, connectors, routines, promptVersions, dynamicCollections] = await Promise.all([
+      client.query('SELECT * FROM ai_agents').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM system_configs').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM external_connectors').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM jarvis_routines').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM prompt_versions ORDER BY id DESC LIMIT 100').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] }))
+    ]);
 
     const payload = JSON.stringify({
+      version: 2,
       timestamp: new Date().toISOString(),
       agents: agents.rows,
       configs: configs.rows,
       connectors: connectors.rows,
+      routines: routines.rows,
+      promptVersions: promptVersions.rows,
       dynamicCollections: dynamicCollections.rows
     });
 
-    const key = crypto.createHash('sha256').update(ENCRYPTION_SECRET).digest();
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+    const salt = crypto.randomBytes(16);
+    const key = crypto.scryptSync(secret, salt, 32);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
 
-    let encrypted = cipher.update(payload, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
+    const envelope = JSON.stringify({
+      v: 2,
+      alg: 'aes-256-gcm',
+      kdf: 'scrypt',
+      salt: salt.toString('hex'),
+      iv: iv.toString('hex'),
+      tag: authTag.toString('hex'),
+      ciphertext: encrypted.toString('hex')
+    });
 
-    const finalContent = `${iv.toString('hex')}:${encrypted}`;
     const fileName = `jarvis-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.enc`;
     const filePath = path.join(backupDir, fileName);
+    await fs.writeFile(filePath, envelope, { encoding: 'utf8', mode: 0o600 });
 
-    await fs.writeFile(filePath, finalContent, 'utf8');
-    console.log(`🔒 [Backup AES-256] Snapshot criptografado gerado: ${fileName}`);
+    // Retenção automática: mantém os 15 backups mais recentes
+    const files = (await fs.readdir(backupDir)).filter((f) => f.endsWith('.enc')).sort().reverse();
+    for (const oldFile of files.slice(15)) {
+      await fs.unlink(path.join(backupDir, oldFile)).catch(() => {});
+    }
 
-    return {
-      success: true,
-      fileName,
-      sizeBytes: Buffer.byteLength(finalContent, 'utf8')
-    };
+    console.log(`🔒 [Backup AES-256-GCM] Snapshot autenticado gerado: ${fileName}`);
+    return { success: true, fileName, sizeBytes: Buffer.byteLength(envelope, 'utf8') };
   } catch (error: any) {
-    console.error('❌ [Backup AES-256] Falha ao gerar backup:', error.message);
+    console.error('❌ [Backup AES-256-GCM] Falha ao gerar backup:', error.message);
     return { success: false, error: error.message };
   } finally {
     client.release();
   }
 }
 
-/**
- * Lista todos os snapshots criptografados (.enc) salvos na pasta /backups
- */
 export async function listEncryptedBackups() {
   try {
     const backupDir = path.join(process.cwd(), 'backups');
     await fs.mkdir(backupDir, { recursive: true });
-    const files = await fs.readdir(backupDir);
-    const encFiles = files.filter((f) => f.endsWith('.enc')).sort().reverse();
-
+    const files = (await fs.readdir(backupDir)).filter((f) => f.endsWith('.enc')).sort().reverse();
     const details = await Promise.all(
-      encFiles.slice(0, 20).map(async (file) => {
+      files.slice(0, 20).map(async (file) => {
         const stat = await fs.stat(path.join(backupDir, file));
         return {
           fileName: file,
@@ -85,7 +99,6 @@ export async function listEncryptedBackups() {
         };
       })
     );
-
     return { success: true, backups: details };
   } catch (error: any) {
     return { success: false, backups: [], error: error.message };
@@ -93,19 +106,10 @@ export async function listEncryptedBackups() {
 }
 
 let backupSchedulerStarted = false;
-
 export function startMemoryAndBackupScheduler() {
   if (backupSchedulerStarted) return;
   backupSchedulerStarted = true;
-
-  setTimeout(() => {
-    generateEncryptedBackup();
-  }, 10000).unref();
-
-  setInterval(() => {
-    generateEncryptedBackup();
-  }, 24 * 60 * 60 * 1000).unref();
-
-  console.log('🔐 [Segurança] Agendador de Backups Criptografados (AES-256) ativado.');
+  setTimeout(() => { generateEncryptedBackup(); }, 10000).unref();
+  setInterval(() => { generateEncryptedBackup(); }, 24 * 60 * 60 * 1000).unref();
+  console.log('🔐 [Segurança] Agendador de Backups Autenticados (AES-256-GCM) ativado.');
 }
-// Higienização de curto prazo unificada em src/services/memoryJanitorService.ts

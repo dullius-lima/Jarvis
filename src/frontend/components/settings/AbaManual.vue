@@ -95,27 +95,27 @@
           <span class="dl-badge">📱 Celular &amp; Tablet Android</span>
           <strong>JARVIS Core (jarvis.apk)</strong>
           <p>Assistente digital, Acessibilidade, Câmera Headless e Globo 3D flutuante.</p>
-          <a href="http://163.176.111.18/download/jarvis.apk" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
+          <a :href="dlUrl('/download/jarvis.apk')" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">📺 Smart TV (Android / Google TV)</span>
           <strong>JARVIS TV (jarvis-tv.apk)</strong>
           <p>Modo controle remoto (Leanback) sem sobreposição flutuante em filmes.</p>
-          <a href="http://163.176.111.18/download/jarvis-tv.apk" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
+          <a :href="dlUrl('/download/jarvis-tv.apk')" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">⌚ Smartwatch (Galaxy Watch / Wear OS)</span>
           <strong>JARVIS Watch (jarvis-watch.apk)</strong>
           <p>Interface circular AMOLED sob demanda para economia máxima de bateria.</p>
-          <a href="http://163.176.111.18/download/jarvis-watch.apk" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
+          <a :href="dlUrl('/download/jarvis-watch.apk')" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">💻 PC &amp; Notebook Windows</span>
           <strong>Agente Malha Windows (.bat / .mjs)</strong>
           <p>Controle de abas, pastas, aplicativos, clique e captura de tela via WebSocket.</p>
           <div class="dl-row-btns">
-            <a href="http://163.176.111.18/download/iniciar-jarvis-pc.bat" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
-            <a href="http://163.176.111.18/download/jarvis-pc-agent.mjs" download class="dl-btn-sec">📄 .mjs</a>
+            <a :href="dlUrl('/download/iniciar-jarvis-pc.bat')" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
+            <a :href="dlUrl('/download/jarvis-pc-agent.mjs')" download class="dl-btn-sec">📄 .mjs</a>
           </div>
         </div>
       </div>
@@ -125,6 +125,12 @@
 </template>
 
 <script setup lang="ts">
+
+function dlUrl(path: string) {
+  const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';
+  return tok ? `${path}?token=${encodeURIComponent(tok)}&v=${Date.now()}` : path;
+}
+
 import { ref, computed } from 'vue';
 
 interface ModuloManual {

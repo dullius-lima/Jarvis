@@ -2,6 +2,7 @@
 import { Request, Response } from 'express';
 import { pool } from '../config/database.js';
 import { executeExternalConnector } from '../services/integrationService.js';
+import { assertSafeOutboundUrl } from '../services/ssrfGuard.js';
 
 export const DEFAULT_CONNECTORS = [
   {
@@ -23,7 +24,7 @@ export const DEFAULT_CONNECTORS = [
     description: 'Envio e recebimento de mensagens via API.',
     endpoint_url: 'http://localhost:8080',
     http_method: 'POST',
-    api_key: 'jarvis-evolution-secret-2026',
+    api_key: '',
     is_enabled: true
   },
   {
@@ -105,6 +106,37 @@ export const DEFAULT_CONNECTORS = [
   }
 ];
 
+
+const SECRET_CFG_FIELDS = new Set([
+  'api_key', 'auth_token', 'token', 'access_token', 'refresh_token',
+  'client_secret', 'password', 'bot_token', 'secret', 'sslClientKey', 'sslPassphrase'
+]);
+
+function maskConnectorSecret(raw?: any): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.includes('•')) return s;
+  return s.length <= 8 ? '••••••••' : '••••••••' + s.slice(-4);
+}
+
+function maskConnectorConfig(cfg: Record<string, any> = {}): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(cfg)) {
+    if (SECRET_CFG_FIELDS.has(k) && typeof v === 'string' && v.trim()) {
+      out[k] = maskConnectorSecret(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function cleanIncomingConnectorSecret(raw?: any): string {
+  const s = String(raw || '').trim();
+  if (!s || /[•*]/.test(s)) return '';
+  return s;
+}
+
 function sanitizeKey(rawKey: string): string {
   return String(rawKey || '')
     .trim()
@@ -183,10 +215,11 @@ export async function listConnectors(_req: Request, res: Response) {
           description: saved.description || cfg.description || def.description,
           endpoint_url: cfg.endpoint_url || def.endpoint_url,
           http_method: (cfg.http_method || def.http_method || 'GET').toUpperCase(),
-          api_key: cfg.api_key || cfg.auth_token || '',
-          auth_token: cfg.auth_token || cfg.api_key || '',
+          api_key: maskConnectorSecret(cfg.api_key || cfg.auth_token || ''),
+          auth_token: maskConnectorSecret(cfg.auth_token || cfg.api_key || ''),
+          has_api_key: Boolean(cfg.api_key || cfg.auth_token),
           is_enabled: Boolean(saved.is_enabled),
-          config: cfg,
+          config: maskConnectorConfig(cfg),
           last_tested_at: saved.last_tested_at
         });
       } else {
@@ -213,10 +246,11 @@ export async function listConnectors(_req: Request, res: Response) {
         description: custom.description || cfg.description || 'Ferramenta/Conexão customizada.',
         endpoint_url: cfg.endpoint_url || '',
         http_method: (cfg.http_method || 'GET').toUpperCase(),
-        api_key: cfg.api_key || cfg.auth_token || '',
-        auth_token: cfg.auth_token || cfg.api_key || '',
+        api_key: maskConnectorSecret(cfg.api_key || cfg.auth_token || ''),
+        auth_token: maskConnectorSecret(cfg.auth_token || cfg.api_key || ''),
+        has_api_key: Boolean(cfg.api_key || cfg.auth_token),
         is_enabled: Boolean(custom.is_enabled),
-        config: cfg,
+        config: maskConnectorConfig(cfg),
         last_tested_at: custom.last_tested_at
       });
     }
@@ -277,14 +311,12 @@ export async function saveConnectorConfig(req: Request, res: Response) {
     ).trim();
 
     const newToken = (
-      incomingConfig.auth_token ||
-      incomingConfig.api_key ||
-      body.auth_token ||
-      body.api_key ||
-      existingCfg.auth_token ||
-      existingCfg.api_key ||
-      ''
-    ).trim();
+      cleanIncomingConnectorSecret(incomingConfig.auth_token) ||
+      cleanIncomingConnectorSecret(incomingConfig.api_key) ||
+      cleanIncomingConnectorSecret(body.auth_token) ||
+      cleanIncomingConnectorSecret(body.api_key) ||
+      String(existingCfg.auth_token || existingCfg.api_key || '').trim()
+    );
 
     const mergedConfig = {
       ...existingCfg,
@@ -343,7 +375,7 @@ export async function saveConnectorConfig(req: Request, res: Response) {
     return res.status(200).json({
       success: true,
       message: `Conexão/Tool [${name}] salva com sucesso no PostgreSQL!`,
-      data: result.rows[0]
+      data: result.rows[0] ? { ...result.rows[0], config: maskConnectorConfig(result.rows[0].config || {}) } : null
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: error.message });
@@ -366,9 +398,16 @@ export async function testExternalConnector(req: Request, res: Response) {
     const rawUrl = String(
       cfg.endpoint_url || body.endpoint_url || cfg.base_url || ''
     ).trim();
-    const apiKey = String(
+    let apiKey = cleanIncomingConnectorSecret(
       cfg.auth_token || cfg.api_key || body.api_key || body.auth_token || ''
-    ).trim();
+    );
+    if (!apiKey && providerKey) {
+      const dbSec = await pool
+        .query('SELECT config FROM external_connectors WHERE LOWER(provider_key) = $1 LIMIT 1;', [providerKey])
+        .catch(() => ({ rows: [] as any[] }));
+      const dbCfg = dbSec.rows[0]?.config || {};
+      apiKey = String(dbCfg.auth_token || dbCfg.api_key || '').trim();
+    }
 
     // 3.0 Google Workspace (Gmail, Calendar, Drive) via OAuth2 Permanente
     const isGoogle =
@@ -628,11 +667,12 @@ export async function testExternalConnector(req: Request, res: Response) {
           "Content-Type": "application/json",
           "Accept": "application/json, text/event-stream"
         };
-        const tokenVal = String(b.auth_token || b.api_key || b.token || "").trim();
+        const tokenVal = cleanIncomingConnectorSecret(b.auth_token || b.api_key || b.token || "") || apiKey;
         if (tokenVal && !tokenVal.includes("••")) {
           mcpHeaders["Authorization"] = tokenVal.startsWith("Bearer ") ? tokenVal : `Bearer ${tokenVal}`;
         }
 
+        assertSafeOutboundUrl(finalUrl);
         const mcpRes = await fetch(finalUrl, {
           method: "POST",
           headers: mcpHeaders,
@@ -715,6 +755,7 @@ export async function testExternalConnector(req: Request, res: Response) {
       }
     }
 
+    assertSafeOutboundUrl(finalUrl);
     const response = await fetch(finalUrl, fetchOptions);
     const data = await response.json().catch(async () => ({ text: await response.text() }));
 

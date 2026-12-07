@@ -273,7 +273,7 @@ export async function processarExecucaoWorkflow(
 
         const ttsRes = await fetch('http://127.0.0.1:3333/api/v1/audio/speak', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'x-api-key': process.env.INTERNAL_API_KEY || '',  'Content-Type': 'application/json' },
           body: JSON.stringify({ text: spokenText })
         });
         const ttsJson: any = await ttsRes.json();

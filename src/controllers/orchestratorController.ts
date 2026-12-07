@@ -110,10 +110,11 @@ export async function handleWebhookIngress(req: Request, res: Response) {
     sensorData.prompt = textPrompt;
 
     // 2. Validação e Governança Biométrica
+    const isTrustedSession = Boolean(authUser?.role === 'admin' || authDev?.is_primary);
     let biometricStatus = {
-      verified: true,
-      confidence: 1.0,
-      role: 'admin',
+      verified: isTrustedSession,
+      confidence: isTrustedSession ? 1.0 : 0.0,
+      role: isTrustedSession ? 'admin' : 'guest',
       fullName: identityToken
     };
 
@@ -136,9 +137,9 @@ export async function handleWebhookIngress(req: Request, res: Response) {
         });
 
         biometricStatus = {
-          verified: bioCheck?.verified ?? true,
+          verified: bioCheck?.verified ?? isTrustedSession,
           confidence: bioCheck?.confidenceScore ?? 0.95,
-          role: bioCheck?.role || 'admin',
+          role: bioCheck?.role || (isTrustedSession ? 'admin' : 'guest'),
           fullName: bioCheck?.fullName || identityToken
         };
       }

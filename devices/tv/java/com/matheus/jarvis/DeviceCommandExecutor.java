@@ -39,6 +39,13 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public class DeviceCommandExecutor {
+    private static volatile android.content.Context jarvisCachedCtx;
+    private static String getSafeDeviceToken() {
+        if (jarvisCachedCtx != null) return JarvisDeviceIdentity.getDeviceToken(jarvisCachedCtx);
+        if (JarvisVoiceService.instance != null) return JarvisDeviceIdentity.getDeviceToken(JarvisVoiceService.instance);
+        return "";
+    }
+
     private static final String TAG = "JARVIS-MESH";
     private static final String VM_HOST = "163.176.111.18";
     private static final String HTTP_BASE = "http://163.176.111.18";
@@ -48,14 +55,14 @@ public class DeviceCommandExecutor {
     private static volatile boolean started = false;
     private static volatile String currentDeviceId = "galaxy_s25";
 
-    public static void forceReconnect(Context ctx) {
+    public static void forceReconnect(Context ctx) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         try { if (activeSocket != null) activeSocket.close(); } catch (Exception ignored) {}
         activeSocket = null;
         connecting = false;
         ensureConnected(ctx.getApplicationContext());
     }
 
-    public static synchronized void startMesh(Context ctx, String deviceId) {
+    public static synchronized void startMesh(Context ctx, String deviceId) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         currentDeviceId = JarvisDeviceIdentity.getDeviceId(ctx);
         if (started) return;
         started = true;
@@ -65,7 +72,7 @@ public class DeviceCommandExecutor {
         scheduler.schedule(() -> syncDeviceContext(appCtx, currentDeviceId), 6, TimeUnit.SECONDS);
     }
 
-    private static void ensureConnected(Context ctx) {
+    private static void ensureConnected(Context ctx) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         if (!JarvisDeviceIdentity.isPaired(ctx)) return;
         currentDeviceId = JarvisDeviceIdentity.getDeviceId(ctx);
         if (connecting || (activeSocket != null && activeSocket.isConnected() && !activeSocket.isClosed())) return;
@@ -105,7 +112,7 @@ public class DeviceCommandExecutor {
                 reg.put("type", "register_device");
                 reg.put("deviceId", currentDeviceId);
                 reg.put("platform", "android");
-                                reg.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(ctx));
+                                reg.put("deviceToken", getSafeDeviceToken());
                 reg.put("deviceType", JarvisDeviceIdentity.getDeviceType(ctx));
                 reg.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
                 sendWsFrame(out, 0x1, reg.toString().getBytes(StandardCharsets.UTF_8));
@@ -157,7 +164,7 @@ public class DeviceCommandExecutor {
         out.flush();
     }
 
-    public static void handleIncomingCommand(Context ctx, String rawJson) {
+    public static void handleIncomingCommand(Context ctx, String rawJson) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         try {
             JSONObject obj = new JSONObject(rawJson);
                 if ("JARVIS_ALERT".equals(obj.optString("type")) || "proactive_alert".equals(obj.optString("type"))) {
@@ -212,7 +219,7 @@ public class DeviceCommandExecutor {
         } catch (Throwable ignored) {}
     }
 
-    public static void addNativeAndroidContact(Context ctx, String name, String phone) {
+    public static void addNativeAndroidContact(Context ctx, String name, String phone) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         if (name.isEmpty() || phone.isEmpty()) return;
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) return;
         try {
@@ -224,7 +231,7 @@ public class DeviceCommandExecutor {
         } catch (Throwable ignored) {}
     }
 
-    public static void uploadGalleryPhoto(Context ctx, int indexOffset, String requestId) {
+    public static void uploadGalleryPhoto(Context ctx, int indexOffset, String requestId) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         String perm = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE;
         if (ContextCompat.checkSelfPermission(ctx, perm) != PackageManager.PERMISSION_GRANTED) return;
         try (Cursor c = ctx.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME}, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC")) {
@@ -249,7 +256,7 @@ public class DeviceCommandExecutor {
         } catch (Throwable ignored) {}
     }
 
-    public static void openInstalledApp(Context ctx, String q) {
+    public static void openInstalledApp(Context ctx, String q) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         if (q.isEmpty()) return;
         PackageManager pm = ctx.getPackageManager();
         for (ApplicationInfo info : pm.getInstalledApplications(0)) {
@@ -261,7 +268,7 @@ public class DeviceCommandExecutor {
         }
     }
 
-    private static void dispatchMedia(Context ctx, String cmd) {
+    private static void dispatchMedia(Context ctx, String cmd) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return;
         int code = "next".equals(cmd) ? KeyEvent.KEYCODE_MEDIA_NEXT : ("previous".equals(cmd) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
@@ -270,7 +277,7 @@ public class DeviceCommandExecutor {
         am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0));
     }
 
-    public static void syncDeviceContext(Context ctx, String deviceId) {
+    public static void syncDeviceContext(Context ctx, String deviceId) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         try {
             JSONArray apps = new JSONArray();
             PackageManager pm = ctx.getPackageManager();
@@ -297,7 +304,7 @@ public class DeviceCommandExecutor {
         conn.setConnectTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setRequestProperty("x-device-token", MESH_SECRET);
+        conn.setRequestProperty("x-device-token", getSafeDeviceToken());
         try (OutputStream os = conn.getOutputStream()) { os.write(json.getBytes(StandardCharsets.UTF_8)); }
         conn.getResponseCode();
         conn.disconnect();

@@ -1,11 +1,14 @@
 apply plugin: 'com.android.application'
 
 android {
+    if (project.hasProperty('tvBuild')) {
+        sourceSets { main { assets.srcDirs = [] } }
+    }
     namespace = "com.matheus.jarvis"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         ndk {
-            abiFilters 'arm64-v8a'
+            (project.hasProperty('targetAbi') ? project.property('targetAbi').toString().split(',') : ['arm64-v8a']).each { abi -> abiFilters abi.trim() }
         }
         applicationId "com.matheus.jarvis"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -34,7 +37,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.17.1'
+    if (!project.hasProperty('tvBuild')) { implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.17.1' }
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"

@@ -21,11 +21,12 @@ import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.nio.ByteBuffer;
 
 public class JarvisVoiceService extends Service {
     private OpenWakeWordDetector owwDetector;
     public static volatile JarvisVoiceService instance;
-    private static final String BASE = "http://163.176.111.18";
+    private static final String BASE = "https://163.176.111.18";
     private Handler mainHandler;
     private WindowManager wm;
     private EdgeGlowView glowView;
@@ -195,9 +196,12 @@ public class JarvisVoiceService extends Service {
     private void prefsLoop() {
         while (running) {
             try {
+                if (!JarvisDeviceIdentity.isPaired(this)) { Thread.sleep(5000L); continue; }
                 HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/v1/preferences").openConnection();
-                c.setConnectTimeout(2500);
-                c.setReadTimeout(2500);
+                c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(this));
+                c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(this));
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(3000);
                 Scanner sc = new Scanner(c.getInputStream()).useDelimiter("\\A");
                 JSONObject j = new JSONObject(sc.hasNext() ? sc.next() : "{}");
                 JSONObject d = j.optJSONObject("data") != null ? j.getJSONObject("data") : j;
@@ -220,7 +224,7 @@ public class JarvisVoiceService extends Service {
                 }
                 prefGain = Math.max(0.75f, Math.min(1.05f, 0.72f + (prefSensitivity * 0.14f)));
             } catch (Exception ignored) {}
-            try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(30000L); } catch (InterruptedException ignored) {}
         }
     }
 
@@ -228,7 +232,7 @@ public class JarvisVoiceService extends Service {
         if (!JarvisDeviceIdentity.isPaired(this)) return false;
         if (SensitiveAppGuard.isProtectedNow()) return false;
         if (MainActivity.isAppInForeground) return false;
-        if (isSpeaking) return false;
+        if (isSpeaking && (owwDetector == null || !owwDetector.isReady())) return false;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false;
         if (System.currentTimeMillis() < forceAwakeUntil || System.currentTimeMillis() < continuousUntil) return true;
         if (prefOnlyAppOpen || prefPushToTalk) return false;
@@ -285,11 +289,27 @@ public class JarvisVoiceService extends Service {
                     double x = chunk[i];
                     double hp = 0.94 * (hpPrevOut + x - hpPrevIn);
                     hpPrevIn = x; hpPrevOut = hp;
-                    rawSq += (long) (hp * hp);
-                    int amp = Math.max(-32768, Math.min(32767, (int) (hp * prefGain)));
+                    double bp = lpPrevOut + 0.85 * (hp - lpPrevOut);
+                    lpPrevOut = bp;
+                    rawSq += (long) (bp * bp);
+                    int amp = Math.max(-32768, Math.min(32767, (int) (bp * prefGain)));
                     filteredShorts[i] = (short) amp;
                     pcmBytes[i * 2] = (byte) (amp & 0xFF);
                     pcmBytes[i * 2 + 1] = (byte) ((amp >> 8) & 0xFF);
+                }
+
+                // Barge-In por voz real: se você disser "Jarvis" enquanto ele fala, cala na hora e já escuta
+                if (isSpeaking) {
+                    if (owwDetector != null && owwDetector.isReady()) {
+                        float bargeScore = owwDetector.processPcm16(filteredShorts, n, 0.58f);
+                        if (bargeScore >= 0.62f) {
+                            stopSpeakingNow();
+                            forceAwakeUntil = System.currentTimeMillis() + 9000L;
+                            playChime(true);
+                            JarvisFloatingOrbManager.setOrbState("active");
+                        }
+                    }
+                    continue;
                 }
 
                 double rms = Math.sqrt((double) rawSq / n);
@@ -347,7 +367,7 @@ public class JarvisVoiceService extends Service {
                     utterance.write(b2);
                     double curRms = Math.sqrt((double) s2 / r);
                     if (curRms >= threshold * 0.80) lastVoice = System.currentTimeMillis();
-                    else if (System.currentTimeMillis() - lastVoice > silenceCutoffMs && utterance.size() > 12800) break;
+                    else if (System.currentTimeMillis() - lastVoice > ((System.currentTimeMillis() - startSpeak > 1400L) ? 650L : silenceCutoffMs) && utterance.size() > 12800) break;
                 }
 
                 byte[] fullPcm = utterance.toByteArray();
@@ -373,13 +393,16 @@ public class JarvisVoiceService extends Service {
         try {
             if (SensitiveAppGuard.isProtectedNow()) return;
             updateNotifStatus("📤 Processando fala...");
-            byte[] wav = buildWav(pcm, sr);
+            byte[] normPcm = normalizePcmSoft(pcm);
+            byte[] compressed = encodeAacM4a(normPcm, sr);
+            boolean isAac = (compressed != null && compressed.length > 600);
+            byte[] payloadAudio = isAac ? compressed : buildWav(normPcm, sr);
             String devId = JarvisDeviceIdentity.getDeviceId(this);
             String devTok = JarvisDeviceIdentity.getDeviceToken(this);
 
             JSONObject body = new JSONObject();
-            body.put("audioBase64", Base64.encodeToString(wav, Base64.NO_WRAP));
-            body.put("mimeType", "audio/wav");
+            body.put("audioBase64", Base64.encodeToString(payloadAudio, Base64.NO_WRAP));
+            body.put("mimeType", isAac ? "audio/mp4" : "audio/wav");
             body.put("requireWakeWord", requireWake);
             body.put("sessionId", "sess_main_admin");
             body.put("deviceId", devId);
@@ -393,8 +416,11 @@ public class JarvisVoiceService extends Service {
             c.setRequestProperty("x-device-token", devTok);
             c.setConnectTimeout(5000);
             c.setReadTimeout(50000);
+            byte[] jsonBytes = body.toString().getBytes("UTF-8");
+            c.setRequestProperty("Connection", "keep-alive");
             c.setDoOutput(true);
-            c.getOutputStream().write(body.toString().getBytes("UTF-8"));
+            c.setFixedLengthStreamingMode(jsonBytes.length);
+            c.getOutputStream().write(jsonBytes);
 
             Scanner sc = new Scanner(c.getInputStream()).useDelimiter("\\A");
             JSONObject res = new JSONObject(sc.hasNext() ? sc.next() : "{}");
@@ -438,10 +464,12 @@ public class JarvisVoiceService extends Service {
         }
         final int mySpeakSeq = speakSeq.incrementAndGet();
         isSpeaking = true;
+        requestAudioDucking(true);
         JarvisFloatingOrbManager.setOrbState("active");
         mainHandler.post(() -> {
             Runnable onDone = () -> {
                 isSpeaking = false; activeBargeInPlayer = null;
+                requestAudioDucking(false);
                 if (System.currentTimeMillis() < continuousUntil && !SensitiveAppGuard.isProtectedNow()) {
                     JarvisFloatingOrbManager.setOrbState("active");
                 } else {
@@ -521,6 +549,136 @@ public class JarvisVoiceService extends Service {
 
     private void hideGlow() {
         mainHandler.post(() -> { if (glowView != null) glowView.setVisibility(View.GONE); });
+    }
+
+
+    private AudioFocusRequest activeFocusReq = null;
+
+    private void requestAudioDucking(boolean gain) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (gain) {
+                    activeFocusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                        .build();
+                    am.requestAudioFocus(activeFocusReq);
+                } else if (activeFocusReq != null) {
+                    am.abandonAudioFocusRequest(activeFocusReq);
+                    activeFocusReq = null;
+                }
+            } else {
+                if (gain) am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                else am.abandonAudioFocus(null);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private byte[] normalizePcmSoft(byte[] pcm) {
+        if (pcm == null || pcm.length < 4) return pcm;
+        int maxAbs = 1;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int s = Math.abs((short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8)));
+            if (s > maxAbs) maxAbs = s;
+        }
+        double gain = Math.min(2.6, 22000.0 / maxAbs);
+        if (gain <= 1.08) return pcm;
+        byte[] out = new byte[pcm.length];
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            short sv = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int v = Math.max(-32768, Math.min(32767, (int) Math.round(sv * gain)));
+            out[i] = (byte) (v & 0xFF);
+            out[i + 1] = (byte) ((v >> 8) & 0xFF);
+        }
+        return out;
+    }
+
+    private byte[] encodeAacM4a(byte[] pcm, int sr) {
+        MediaCodec codec = null;
+        MediaMuxer muxer = null;
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("jv_aac_", ".m4a", getCacheDir());
+            MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1);
+            fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, 32000);
+            fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
+
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            codec.start();
+
+            muxer = new MediaMuxer(tmp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int trackIdx = -1;
+            boolean muxerStarted = false;
+            boolean inputDone = false;
+            boolean outputDone = false;
+            int offset = 0;
+            long totalSamples = 0;
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    int inIdx = codec.dequeueInputBuffer(5000);
+                    if (inIdx >= 0) {
+                        ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                        if (inBuf != null) {
+                            inBuf.clear();
+                            int rem = pcm.length - offset;
+                            if (rem <= 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, (totalSamples * 1000000L) / sr, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                int chunkSz = Math.min(inBuf.capacity(), rem);
+                                chunkSz -= (chunkSz % 2);
+                                inBuf.put(pcm, offset, chunkSz);
+                                long pts = (totalSamples * 1000000L) / sr;
+                                totalSamples += (chunkSz / 2);
+                                offset += chunkSz;
+                                codec.queueInputBuffer(inIdx, 0, chunkSz, pts, 0);
+                            }
+                        }
+                    }
+                }
+                int outIdx = codec.dequeueOutputBuffer(info, 5000);
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (!muxerStarted) {
+                        trackIdx = muxer.addTrack(codec.getOutputFormat());
+                        muxer.start();
+                        muxerStarted = true;
+                    }
+                } else if (outIdx >= 0) {
+                    ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                    if (outBuf != null && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0 && muxerStarted) {
+                        outBuf.position(info.offset);
+                        outBuf.limit(info.offset + info.size);
+                        muxer.writeSampleData(trackIdx, outBuf, info);
+                    }
+                    codec.releaseOutputBuffer(outIdx, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
+                }
+            }
+            if (muxerStarted) { muxer.stop(); }
+            muxer.release(); muxer = null;
+            codec.stop(); codec.release(); codec = null;
+            try (FileInputStream fis = new FileInputStream(tmp)) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int r;
+                while ((r = fis.read(buf)) != -1) baos.write(buf, 0, r);
+                return baos.toByteArray();
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
+            try { if (muxer != null) muxer.release(); } catch (Throwable ignored) {}
+            try { if (tmp != null) tmp.delete(); } catch (Throwable ignored) {}
+        }
     }
 
     private byte[] buildWav(byte[] pcm, int sr) throws IOException {

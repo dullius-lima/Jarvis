@@ -3,7 +3,10 @@ import { pool } from '../config/database.js';
 import { upsertKnowledgeTriplet } from '../services/knowledgeGraphService.js';
 import { invalidateSemanticRouteCache } from '../services/semanticRouteCacheService.js';
 
+import { requireJwtAuth } from '../middlewares/securityMiddleware.js';
+
 const router = Router();
+router.use(requireJwtAuth);
 
 router.get('/knowledge-graph', async (_req: Request, res: Response) => {
   try {

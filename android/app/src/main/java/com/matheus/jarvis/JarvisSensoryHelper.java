@@ -81,6 +81,8 @@ public class JarvisSensoryHelper {
 
     public static void onSecurityLockChanged(Context ctx, boolean locked) {
         if (locked) {
+            lastCachedScreenB64 = null;
+            lastScreenAtMs = 0L;
             new Handler(Looper.getMainLooper()).post(() -> {
                 try {
                     if (statusPill != null) statusPill.setVisibility(android.view.View.GONE);
@@ -214,7 +216,7 @@ public class JarvisSensoryHelper {
         try {
             String devId = JarvisDeviceIdentity.getDeviceId(ctx);
             String devTok = JarvisDeviceIdentity.getDeviceToken(ctx);
-            URL url = new URL("http://163.176.111.18/api/v1/sensory/frame");
+            URL url = new URL("https://163.176.111.18/api/v1/sensory/frame");
             HttpURLConnection c = (HttpURLConnection) url.openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");

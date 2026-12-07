@@ -50,12 +50,14 @@ async function ensureWorkerReady(modelSize: string): Promise<boolean> {
     const scriptPath = path.resolve(process.cwd(), 'scripts', 'whisper_worker.py');
     const proc = spawn(pyBin, [scriptPath, modelSize], { stdio: ['pipe', 'pipe', 'pipe'] });
     workerProc = proc;
+    proc.stderr.on('data', (d) => { const m = d.toString().trim(); if (m) console.warn('[Whisper stderr]', m.slice(0, 220)); });
 
     const rl = readline.createInterface({ input: proc.stdout });
     const bootTimer = setTimeout(() => {
+      console.warn('⚠️ [Whisper RAM] Timeout 45s no arranque do worker.');
       resetWorker();
       resolve(false);
-    }, 25000);
+    }, 45000);
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
@@ -70,6 +72,7 @@ async function ensureWorkerReady(modelSize: string): Promise<boolean> {
             resolve(true);
           } else {
             clearTimeout(bootTimer);
+            console.error('❌ [Whisper RAM] Falha no boot:', msg.error || trimmed);
             resetWorker();
             resolve(false);
           }
@@ -84,7 +87,8 @@ async function ensureWorkerReady(modelSize: string): Promise<boolean> {
       }
     });
 
-    proc.on('exit', () => {
+    proc.on('error', (err) => { console.error('❌ [Whisper RAM] Spawn error:', err.message); });
+    proc.on('exit', (code, sig) => { console.warn(`⚠️ [Whisper RAM] Worker saiu (code=${code}, sig=${sig})`);
       clearTimeout(bootTimer);
       resetWorker();
       resolve(false);

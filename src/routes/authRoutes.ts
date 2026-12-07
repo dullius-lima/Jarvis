@@ -5,16 +5,15 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/database.js';
 import { verifyBiometricIdentity } from '../services/biometricService.js';
-import { signJwtToken, requireJwtAuth } from '../middlewares/securityMiddleware.js';
+import { signJwtToken, requireJwtAuth, requireDeviceOrJwtAuth } from '../middlewares/securityMiddleware.js';
 
 const router = Router();
-const getJwtSecret = () => process.env.JWT_SECRET || 'jarvis-n8n-oci-super-secret-key-2026';
 
 // ============================================================================
 // 1. UTILITÁRIOS CRIPTOGRÁFICOS E TOKEN JWT
 // ============================================================================
 export function hashPassword(password: string): string {
-  const salt = 'jarvis_salt_v1';
+  const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
   return `scrypt:${salt}:${derived}`;
 }
@@ -22,9 +21,13 @@ export function hashPassword(password: string): string {
 export function verifyPassword(password: string, storedPassword: string): boolean {
   if (!storedPassword) return false;
   if (storedPassword.startsWith('scrypt:')) {
-    const [, salt, originalHash] = storedPassword.split(':');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-    return crypto.timingSafeEqual(Buffer.from(originalHash, 'hex'), Buffer.from(derived, 'hex'));
+    const parts = storedPassword.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, originalHash] = parts;
+    const origBuf = Buffer.from(originalHash, 'hex');
+    const derivedBuf = crypto.scryptSync(password, salt, 64);
+    if (origBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(origBuf, derivedBuf);
   }
   return password === storedPassword;
 }
@@ -138,7 +141,7 @@ router.post('/login', async (req: Request, res: Response) => {
       }
 
       // Upgrade automático para hash seguro se ainda estiver em texto puro
-      if (!String(user.password).startsWith('scrypt:')) {
+      if (!String(user.password).startsWith('scrypt:') || String(user.password).startsWith('scrypt:jarvis_salt_v1:')) {
         const hashed = hashPassword(password);
         await client.query('UPDATE identities SET password = $1 WHERE id = $2;', [hashed, user.id]).catch(() => {});
       }
@@ -217,7 +220,8 @@ router.put('/update-credentials', requireJwtAuth, async (req: Request, res: Resp
           [targetEmail, finalPass, userId]
         );
       } else {
-        const finalPass = targetHashedPass || hashPassword('123456');
+        if (!targetHashedPass) return res.status(400).json({ success: false, error: 'Informe uma nova senha forte.' });
+        const finalPass = targetHashedPass;
         await client.query(
           'INSERT INTO identities (name, email, password, role) VALUES ($1, $2, $3, $4);',
           ['Matheus Dullius', targetEmail, finalPass, 'admin']
@@ -263,7 +267,7 @@ router.put('/update-credentials', requireJwtAuth, async (req: Request, res: Resp
 // ============================================================================
 // 5. ROTA DE VERIFICAÇÃO BIOMÉTRICA FACIAL
 // ============================================================================
-router.post('/biometric-verify', async (req: Request, res: Response) => {
+router.post('/biometric-verify', requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const { identityToken, webcamFrameBase64 } = req.body || {};
     const identity = await verifyBiometricIdentity({ identityToken, webcamFrameBase64 });

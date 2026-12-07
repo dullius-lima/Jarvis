@@ -330,13 +330,7 @@ const novaEpisodica = reactive({ titulo: '', conteudo: '', categoria: 'contexto_
 async function carregarMemoriasEpisodicas() {
   carregandoEpisodicas.value = true;
   try {
-    const res = await fetch('/api/v1/connectors/query-db', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: 'SELECT id, titulo, categoria, conteudo, created_at, expires_at FROM jarvis_episodic_memory WHERE expires_at IS NULL OR expires_at > NOW() ORDER BY created_at DESC LIMIT 50;'
-      })
-    });
+    const res = await fetch('/api/v1/memory/episodic');
     const json = await res.json();
     memoriasEpisodicas.value = json.rows || json.data || [];
   } catch (err) {
@@ -352,13 +346,14 @@ async function salvarNovaMemoriaEpisodica() {
     return;
   }
   try {
-    await fetch('/api/v1/connectors/query-db', {
+    await fetch('/api/v1/memory/episodic', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: `INSERT INTO jarvis_episodic_memory (categoria, titulo, conteudo, expires_at)
-                VALUES ($1, $2, $3, NOW() + ($4 || ' days')::interval);`,
-        params: [novaEpisodica.categoria, novaEpisodica.titulo.trim(), novaEpisodica.conteudo.trim(), novaEpisodica.dias]
+        categoria: novaEpisodica.categoria,
+        titulo: novaEpisodica.titulo.trim(),
+        conteudo: novaEpisodica.conteudo.trim(),
+        dias: novaEpisodica.dias
       })
     });
     novaEpisodica.titulo = '';
@@ -383,14 +378,7 @@ async function promoverParaLongoPrazo(item: any) {
 async function excluirMemoriaEpisodica(id: number) {
   if (!confirm('Deseja excluir esta memória episódica?')) return;
   try {
-    await fetch('/api/v1/connectors/query-db', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: 'DELETE FROM jarvis_episodic_memory WHERE id = $1;',
-        params: [id]
-      })
-    });
+    await fetch(`/api/v1/memory/episodic/${id}`, { method: 'DELETE' });
     await carregarMemoriasEpisodicas();
   } catch (err: any) {
     alert('Falha ao excluir: ' + err.message);

@@ -82,6 +82,7 @@ public final class SensitiveAppGuard {
         if (text == null || text.isEmpty()) return "";
         // Mascara sempre CPFs e chaves longas
         String out = text.replaceAll("\\b\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}\\b", "[CPF OCULTO]");
+        out = out.replaceAll("\\b\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}\\b", "[CARTAO OCULTO]");
         if (!allowContacts) {
             // Mascara telefones brasileiros e internacionais salvo se o usuário pedir explicitamente
             out = out.replaceAll("(\\+?\\d{1,3}[\\s.-]?)?(\\(?\\d{2,3}\\)?[\\s.-]?)?9?\\d{4}[\\s.-]?\\d{4}", "[TELEFONE OCULTO]");

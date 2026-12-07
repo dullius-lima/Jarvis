@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
 
 public class DeviceCommandExecutor {
     private static final String VM_HOST = "163.176.111.18";
-    private static final String HTTP_BASE = "http://163.176.111.18";
+    private static final String HTTP_BASE = "https://163.176.111.18";
 
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
@@ -73,9 +73,16 @@ public class DeviceCommandExecutor {
         new Thread(() -> {
             Socket sock = null;
             try {
-                sock = new Socket();
-                sock.connect(new InetSocketAddress(VM_HOST, 80), 6000);
-                sock.setKeepAlive(true);
+                Socket rawSock = new Socket();
+                rawSock.connect(new InetSocketAddress(VM_HOST, 443), 6000);
+                rawSock.setKeepAlive(true);
+                javax.net.ssl.SSLSocketFactory sf = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+                javax.net.ssl.SSLSocket sslSock = (javax.net.ssl.SSLSocket) sf.createSocket(rawSock, VM_HOST, 443, true);
+                sslSock.startHandshake();
+                if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(VM_HOST, sslSock.getSession())) {
+                    throw new javax.net.ssl.SSLPeerUnverifiedException("Hostname inválido: " + VM_HOST);
+                }
+                sock = sslSock;
                 InputStream in = sock.getInputStream();
                 OutputStream out = sock.getOutputStream();
 

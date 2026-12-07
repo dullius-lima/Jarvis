@@ -67,7 +67,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     public boolean clickByText(String target) {
         if (SensitiveAppGuard.isProtectedNow()) return false;
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getTargetAppRoot();
         if (root == null || target == null || target.trim().isEmpty()) return false;
         List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(target);
         for (AccessibilityNodeInfo n : nodes) {
@@ -80,8 +80,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private boolean clickSelfOrParent(AccessibilityNodeInfo n) {
         AccessibilityNodeInfo cur = n;
         while (cur != null) {
-            if (cur.isClickable()) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (cur.isClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
             cur = cur.getParent();
+        }
+        if (n != null) {
+            android.graphics.Rect r = new android.graphics.Rect();
+            n.getBoundsInScreen(r);
+            if (!r.isEmpty() && r.centerX() > 0 && r.centerY() > 0) {
+                return tapXY(r.centerX(), r.centerY());
+            }
         }
         return false;
     }
@@ -203,8 +210,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private void collect(AccessibilityNodeInfo n, StringBuilder sb, int d) {
-        if (n == null || d > 18 || sb.length() > 2600) return;
-        String tag = n.isEditable() ? "[CAMPO] " : (n.isClickable() ? "[BTN] " : "");
+        if (n == null || d > 18 || sb.length() > 3200) return;
+        String coord = "";
+        if (n.isClickable() || n.isEditable()) {
+            try {
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                android.graphics.Rect r = new android.graphics.Rect();
+                n.getBoundsInScreen(r);
+                if (!r.isEmpty() && dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    int xp = Math.max(1, Math.min(99, Math.round((r.centerX() * 100f) / dm.widthPixels)));
+                    int yp = Math.max(1, Math.min(99, Math.round((r.centerY() * 100f) / dm.heightPixels)));
+                    coord = "@(" + xp + "%," + yp + "%)";
+                }
+            } catch (Exception ignored) {}
+        }
+        String tag = n.isEditable() ? ("[CAMPO" + coord + "] ") : (n.isClickable() ? ("[BTN" + coord + "] ") : "");
         CharSequence txt = n.getText();
         CharSequence desc = n.getContentDescription();
         if (txt != null && txt.length() > 0) {

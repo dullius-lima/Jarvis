@@ -55,7 +55,7 @@ public class JarvisFloatingOrbManager {
   private static volatile boolean hasUnreadAlert = false;
   private static volatile int unreadAlertCount = 0;
   private static volatile boolean suspendedForSecurity = false;
-  private static final String BASE_URL = "http://163.176.111.18";
+  private static final String BASE_URL = "https://163.176.111.18";
   private static final String CHAT_PREFS = "jarvis_orb_chat_cache";
   private static final String CHAT_KEY = "messages_json";
 

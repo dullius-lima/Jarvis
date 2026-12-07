@@ -143,7 +143,16 @@ export async function runWorktreeBackendSandbox(params: {
 
     childProc = spawn('node', ['dist/server.js'], {
       cwd: sbxDir,
-      env: { ...process.env, PORT: String(port), SANDBOX_MODE: 'true' },
+      env: {
+        PATH: process.env.PATH || '',
+        HOME: process.env.HOME || '',
+        NODE_ENV: 'sandbox',
+        PORT: String(port),
+        SANDBOX_MODE: 'true',
+        DATABASE_URL: process.env.SANDBOX_DATABASE_URL || process.env.DATABASE_URL || '',
+        JWT_SECRET: `sandbox_${Date.now()}`,
+        INTERNAL_API_KEY: `sbx_int_${Date.now()}`
+      },
       stdio: ['ignore', 'pipe', 'pipe']
     });
 

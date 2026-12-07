@@ -4,6 +4,7 @@ import { pool } from '../config/database.js';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
+import { assertSafeOutboundUrl } from '../services/ssrfGuard.js';
 
 export const KNOWN_ENDPOINTS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
@@ -395,7 +396,7 @@ export async function getBrainConfig(_req: Request, res: Response) {
         [JSON.stringify(fallbackConfig)]
       );
 
-      return res.status(200).json({ success: true, data: fallbackConfig });
+      return res.status(200).json({ success: true, data: { ...fallbackConfig, api_key: maskSecretForResponse(envKey), has_api_key: Boolean(envKey), saved_keys: maskSavedKeysMap(fallbackConfig.saved_keys) } });
     }
 
     const raw = result.rows[0].value;
@@ -450,7 +451,8 @@ export async function getBrainConfig(_req: Request, res: Response) {
         agent_name: 'JARVIS',
         provider: 'groq',
         model: 'openai/gpt-oss-20b',
-        api_key: getEnvKeyForProvider('groq'),
+        api_key: maskSecretForResponse(getEnvKeyForProvider('groq')),
+        has_api_key: Boolean(getEnvKeyForProvider('groq')),
         base_url: KNOWN_ENDPOINTS.groq,
         temperature: 0.2,
         server_base_url: `http://localhost:${activePort}`,
@@ -565,6 +567,7 @@ export async function validateLLMConnection(req: Request, res: Response) {
     if (apiKey && normalizedProvider !== 'ollama') headers['Authorization'] = 'Bearer ' + apiKey;
   if (normalizedProvider === 'openrouter') { headers['HTTP-Referer'] = 'https://jarvis.local'; headers['X-Title'] = 'JARVIS Neural Core'; }
 
+    assertSafeOutboundUrl(`${baseURL}/chat/completions`);
     const response = await fetch(`${baseURL}/chat/completions`, {
       method: 'POST',
       headers,

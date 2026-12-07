@@ -40,6 +40,7 @@ JARVIS_PORT = read_env_var(["PORT"], "3333")
 JARVIS_BASE_URL = f"http://127.0.0.1:{JARVIS_PORT}"
 JARVIS_VISION_URL = f"{JARVIS_BASE_URL}/api/v1/vision/analyze-and-learn"
 JARVIS_SIGNATURES_URL = f"{JARVIS_BASE_URL}/api/v1/vision/known-signatures"
+JARVIS_INTERNAL_KEY = read_env_var(["INTERNAL_API_KEY"], "")
 
 WATCH_INTERVAL_SEC = 1.1
 PERSON_COOLDOWN_SEC = 14.0
@@ -212,7 +213,7 @@ def get_known_profiles() -> list:
     if now - KNOWN_PROFILES_CACHE["ts"] < 25.0:
         return KNOWN_PROFILES_CACHE["profiles"]
     try:
-        req = urllib.request.Request(JARVIS_SIGNATURES_URL, method="GET")
+        req = urllib.request.Request(JARVIS_SIGNATURES_URL, headers={"x-api-key": JARVIS_INTERNAL_KEY}, method="GET")
         with urllib.request.urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if isinstance(data.get("profiles"), list):
@@ -482,7 +483,7 @@ def dispatch_to_jarvis(entry: dict, img, pessoas: list, active_vehicles: list, i
             req = urllib.request.Request(
                 JARVIS_VISION_URL,
                 data=data,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-api-key": JARVIS_INTERNAL_KEY},
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=22) as resp:

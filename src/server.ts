@@ -16,7 +16,7 @@ import { handleWebMcpJsonRpc } from "./services/webMcpService.js";
 import crypto from 'crypto';
 // src/server.ts
 import dotenv from 'dotenv';
-dotenv.config();
+dotenv.config({ override: true });
 
 import http from 'http';
 import path from 'path';
@@ -31,7 +31,9 @@ import {
   requireJwtAuth,
   requireDeviceOrJwtAuth,
   createRateLimiter,
-  validateWebhookIngress
+  validateWebhookIngress,
+  requireWebhookAuth,
+  requireDownloadAuth
 } from './middlewares/securityMiddleware.js';
 
 import { pool, testConnection } from './config/database.js';
@@ -139,16 +141,50 @@ app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3333);
 const IS_SANDBOX_MODE = process.env.SANDBOX_MODE === 'true';
 
-app.use(cors());
-app.use(express.json({ limit: '50mb' }));
+// Headers de segurança HTTP (equivalente leve ao Helmet)
+app.disable('x-powered-by');
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), payment=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+const EXTRA_ORIGINS = new Set(
+  String(process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)
+);
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin) return cb(null, true); // App nativo Android, curl, WebView local
+    if (
+      EXTRA_ORIGINS.has(origin) ||
+      /^https?:\/\/(localhost|127\.0\.0\.1|163\.176\.111\.18|100\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$/i.test(origin) ||
+      /^https?:\/\/163\.176\.111\.18\.sslip\.io(:\d+)?$/i.test(origin) ||
+      origin === 'capacitor://localhost'
+    ) {
+      return cb(null, true);
+    }
+    return cb(new Error('Origem bloqueada pela política CORS.'));
+  },
+  credentials: true
+}));
+
+const heavyJson = express.json({ limit: '50mb' });
+const standardJson = express.json({ limit: '2mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const isHeavy = /\/(audio|voice|vision|sensory|webhook|meetings|rag\/upload|device\/gallery-upload|device\/sync-context)/i.test(req.path);
+  return (isHeavy ? heavyJson : standardJson)(req, res, next);
+});
 registerDeviceMeshRoutes(app, typeof pool !== "undefined" ? pool : undefined);
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 // 1. Módulos Principais de Rotas API
 
-app.get('/download/jarvis-tv.apk', (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis-tv.apk', 'jarvis-tv.apk'));
-app.get('/download/jarvis.apk', (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis.apk', 'jarvis.apk'));
-app.get('/download/jarvis-watch.apk', (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis-watch.apk', 'jarvis-watch.apk'));
+app.get('/download/jarvis-tv.apk', requireDownloadAuth, (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis-tv.apk', 'jarvis-tv.apk'));
+app.get('/download/jarvis.apk', requireDownloadAuth, (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis.apk', 'jarvis.apk'));
+app.get('/download/jarvis-watch.apk', requireDownloadAuth, (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis-watch.apk', 'jarvis-watch.apk'));
 const authRateLimiter = createRateLimiter(15, 60 * 1000);
 const webhookRateLimiter = createRateLimiter(120, 60 * 1000);
 
@@ -198,53 +234,48 @@ if (typeof (connectorController as any).deleteExternalConnector === 'function') 
   app.delete('/api/v1/connectors/:key', requireJwtAuth, (connectorController as any).deleteExternalConnector);
 }
 
-// ROTA DE CONSULTA DIRETA AO BANCO PARA A ABA DE MEMÓRIA (MÉDIO E LONGO PRAZO)
-app.post('/api/v1/connectors/query-db', requireJwtAuth, async (req: Request, res: Response) => {
+// ROTAS REST TIPADAS PARA MEMÓRIA EPISÓDICA (substitui o antigo SQL cru query-db)
+app.get('/api/v1/memory/episodic', requireJwtAuth, async (_req: Request, res: Response) => {
   try {
-    const { query, params } = req.body || {};
-    const BLOCKED_SQL_PATTERNS = /\b(identities|external_connectors|contatos_agenda|family_voice_profiles|jarvis_devices|system_configs|ai_agents|api_key|auth_token|information_schema|pg_catalog|password|password_hash|secret|token|pg_shadow|pg_authid|drop|truncate|alter|grant|revoke|create|copy|execute)\b/i;
-    if (!query || BLOCKED_SQL_PATTERNS.test(String(query))) {
-      return res.status(403).json({ success: false, error: "Acesso negado: consulta bloqueada pela política de proteção de senhas." });
-    }
-    if (!query || typeof query !== 'string') {
-      return res.status(400).json({ success: false, error: 'Query SQL obrigatória.' });
-    }
-    const cleanSql = query.trim();
-    if (/;\s*\S/.test(cleanSql)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Operação bloqueada: apenas uma instrução SQL por chamada é permitida.'
-      });
-    }
-    if (/\b(DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|EXECUTE)\b/i.test(cleanSql)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Comandos DDL/administrativos não são permitidos nesta rota.'
-      });
-    }
-    if (/\b(system_configs|identities|pg_shadow|pg_authid)\b/i.test(cleanSql)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Acesso negado a tabelas protegidas de credenciais.'
-      });
-    }
-    const isSelect = /^SELECT\s+/i.test(cleanSql);
-    const isSafeMemoryMutation =
-      /^(INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+(jarvis_episodic_memory|vector_documents)\b/i.test(cleanSql);
+    const r = await pool.query(
+      `SELECT id, titulo, categoria, conteudo, created_at, expires_at
+       FROM jarvis_episodic_memory
+       WHERE expires_at IS NULL OR expires_at > NOW()
+       ORDER BY created_at DESC LIMIT 50;`
+    );
+    return res.status(200).json({ success: true, data: r.rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
 
-    if (!isSelect && !isSafeMemoryMutation) {
-      return res.status(403).json({
-        success: false,
-        error: 'Escrita permitida apenas nas tabelas de memória episódica e vetorial.'
-      });
+app.post('/api/v1/memory/episodic', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const { categoria = 'contexto_semanal', titulo, conteudo, dias = 21 } = req.body || {};
+    if (!String(titulo || '').trim() || !String(conteudo || '').trim()) {
+      return res.status(400).json({ success: false, error: 'Título e conteúdo são obrigatórios.' });
     }
-    const result = await pool.query(cleanSql, Array.isArray(params) ? params : []);
-    return res.status(200).json({
-      success: true,
-      rows: result.rows,
-      data: result.rows,
-      rowCount: result.rowCount
-    });
+    const safeDays = Math.min(Math.max(Number(dias) || 21, 1), 365);
+    const r = await pool.query(
+      `INSERT INTO jarvis_episodic_memory (categoria, titulo, conteudo, expires_at)
+       VALUES ($1, $2, $3, NOW() + ($4 || ' days')::interval)
+       RETURNING id, titulo, categoria, conteudo, created_at, expires_at;`,
+      [String(categoria).slice(0, 60), String(titulo).trim().slice(0, 200), String(conteudo).trim(), safeDays]
+    );
+    return res.status(201).json({ success: true, data: r.rows[0] });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/v1/memory/episodic/:id', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'ID inválido.' });
+    }
+    await pool.query('DELETE FROM jarvis_episodic_memory WHERE id = $1;', [id]);
+    return res.status(200).json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -397,7 +428,7 @@ app.delete('/api/v1/voice-profiles/:id', requireJwtAuth, async (req: Request, re
 // 6. Áudio & Voz do JARVIS
 // Gravação de áudio de referência para voz
 
-app.get('/api/v1/audio/voice-settings', async (_req: Request, res: Response) => {
+app.get('/api/v1/audio/voice-settings', requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   const d = { voice: 'pt-BR-AntonioNeural', rate: '+8%', pitch: '-4Hz', mode: 'edge' };
   try {
     const cp = path.join(process.cwd(), 'assets', 'voices', 'voice_config.json');
@@ -418,7 +449,7 @@ app.post('/api/v1/audio/voice-settings', requireJwtAuth, async (req: Request, re
   } catch (err: any) { return res.status(500).json({ success: false, error: err.message }); }
 });
 
-app.get('/api/v1/audio/voice-sample', (_req: Request, res: Response) => {
+app.get('/api/v1/audio/voice-sample', requireDeviceOrJwtAuth, (_req: Request, res: Response) => {
   const samplePath = path.join(process.cwd(), 'assets', 'voices', 'jarvis_reference.wav');
   if (!fs.existsSync(samplePath)) {
     return res.status(404).json({ success: false, error: 'Nenhuma amostra gravada ainda.' });
@@ -605,6 +636,7 @@ async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ tex
   }
   const whisperModel = process.env.WHISPER_MODEL_SIZE || 'base';
   const trJson = await transcribeWithLocalWhisper(audioBase64, whisperModel);
+  if (!trJson?.text && trJson?.error) console.warn('⚠️ [VoiceTurn/Whisper]:', trJson.error);
   return { text: String(trJson?.text || '').trim(), engine: trJson?.engine || 'faster-whisper-local' };
 }
 
@@ -618,7 +650,8 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '' });
     }
     const rawWavBuf = Buffer.from(String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, ''), 'base64');
-    if (rawWavBuf.length < 6000) return res.json({ success: true, woke: false, transcript: '', reply: '' });
+    const isRawWav = rawWavBuf.length >= 4 && rawWavBuf.toString('utf8', 0, 4) === 'RIFF';
+    if (rawWavBuf.length < (isRawWav ? 6000 : 1200)) return res.json({ success: true, woke: false, transcript: '', reply: '' });
     const tr = await transcribeFastWithGroqOrLocal(String(audioBase64));
     const transcript = tr.text;
     const normCheck = transcript.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -690,7 +723,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
         const timerTts = setTimeout(() => ctrlTts.abort(), 18000);
         const spResp = await fetch(`${localBase}/api/v1/audio/speak`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.INTERNAL_API_KEY || '' },
           body: JSON.stringify({ text: reply }),
           signal: ctrlTts.signal
         });
@@ -710,7 +743,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
   }
 });
 
-app.get('/api/v1/preferences', async (_req: Request, res: Response) => {
+app.get('/api/v1/preferences', requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   try {
     const prefPath = path.join(process.cwd(), 'assets', 'user_preferences.json');
     const saved = fs.existsSync(prefPath) ? JSON.parse(fs.readFileSync(prefPath, 'utf8')) : {};
@@ -767,10 +800,10 @@ app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
 
 app.post('/api/v1/webhook/ingress', webhookRateLimiter, requireDeviceOrJwtAuth, validateWebhookIngress, handleWebhookIngress);
 app.post('/api/v1/audio/transcribe', requireDeviceOrJwtAuth, handleLocalAudioTranscribe);
-app.all('/api/v1/webhook/agents/:slug', handleAgentProductionWebhook);
-app.all('/api/v1/webhook-test/agents/:slug', handleAgentTestWebhook);
-app.all('/api/v1/webhook/global/:key', handleGlobalWebhookTrigger);
-app.all('/api/v1/webhook-test/global/:key', handleGlobalWebhookTrigger);
+app.all('/api/v1/webhook/agents/:slug', webhookRateLimiter, requireWebhookAuth, handleAgentProductionWebhook);
+app.all('/api/v1/webhook-test/agents/:slug', webhookRateLimiter, requireWebhookAuth, handleAgentTestWebhook);
+app.all('/api/v1/webhook/global/:key', webhookRateLimiter, requireWebhookAuth, handleGlobalWebhookTrigger);
+app.all('/api/v1/webhook-test/global/:key', webhookRateLimiter, requireWebhookAuth, handleGlobalWebhookTrigger);
 
 // 9. Health Check
 app.post(["/api/v1/webmcp", "/api/v1/webmcp/mcp"], requireJwtAuth, handleWebMcpJsonRpc);
@@ -779,7 +812,7 @@ app.use("/api/v1", knowledgeCacheRoutes);
 
 
 // Co-Piloto de Rotina: Reuniões/Consultas (Whisper Local Longo) + Rotinas Compostas
-app.post('/api/v1/meetings/transcribe', async (req: Request, res: Response) => {
+app.post('/api/v1/meetings/transcribe', requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const { audioBase64, titulo, ext } = req.body || {};
     const out = await transcribeLongMeetingAudio(String(audioBase64 || ''), String(titulo || 'Reunião / Consulta'), String(ext || 'm4a'));
@@ -789,7 +822,7 @@ app.post('/api/v1/meetings/transcribe', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/meetings', async (_req: Request, res: Response) => {
+app.get('/api/v1/meetings', requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   try {
     const r = await pool.query('SELECT id, titulo, duracao_segundos, resumo_executivo, decisoes, prazos, notion_url, created_at FROM reunioes_atas ORDER BY id DESC LIMIT 30;');
     return res.json({ success: true, data: r.rows });
@@ -798,7 +831,7 @@ app.get('/api/v1/meetings', async (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/routines', async (_req: Request, res: Response) => {
+app.get('/api/v1/routines', requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   try {
     const r = await pool.query('SELECT * FROM jarvis_routines ORDER BY id ASC;');
     return res.json({ success: true, data: r.rows });
@@ -891,7 +924,7 @@ app.post('/api/v1/queue/enqueue', requireJwtAuth, async (req, res) => {
 
 startQueueWorker().catch(console.error);
 
-server.listen(PORT, IS_SANDBOX_MODE ? '127.0.0.1' : '0.0.0.0', async () => {
+server.listen(PORT, '127.0.0.1', async () => {
   console.log(`🚀 Servidor backend e WebSocket Neural rodando na porta ${PORT} (Sandbox: ${IS_SANDBOX_MODE})`);
   try {
     await testConnection();

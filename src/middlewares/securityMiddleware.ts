@@ -6,6 +6,14 @@ import { validateAuthorizedDevice } from '../services/deviceRegistryService.js';
 const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 const getJwtSecret = () => process.env.JWT_SECRET || RUNTIME_FALLBACK_SECRET;
 
+export function timingSafeEqualStr(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function signJwtToken(payload: object, expiresInHours = 24): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + expiresInHours * 3600;
@@ -32,11 +40,7 @@ export function verifyJwtToken(token: string): any | null {
       .update(`${header}.${body}`)
       .digest('base64url');
 
-    const sigBuf = Buffer.from(signature);
-    const expectedBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-      return null;
-    }
+    if (!timingSafeEqualStr(signature, expectedSig)) return null;
 
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (payload.exp) {
@@ -49,28 +53,18 @@ export function verifyJwtToken(token: string): any | null {
   }
 }
 
-function isDirectLoopbackRequest(req: Request): boolean {
-  const forwardedFor = req.headers['x-forwarded-for'];
-  const realIp = req.headers['x-real-ip'];
-  const remoteAddr = req.socket?.remoteAddress || '';
-  return (
-    !forwardedFor &&
-    !realIp &&
-    (remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1')
-  );
+function hasValidInternalKey(req: Request): boolean {
+  const internalKey = (process.env.INTERNAL_API_KEY || '').trim();
+  const headerKey = String(req.headers['x-api-key'] || '').trim();
+  return Boolean(internalKey && headerKey && timingSafeEqualStr(headerKey, internalKey));
 }
 
 export function requireJwtAuth(req: Request, res: Response, next: NextFunction) {
+  if (hasValidInternalKey(req)) return next();
+
   const authHeader = req.headers.authorization;
-  const apiKeyHeader = req.headers['x-api-key'] as string;
-
-  if (process.env.INTERNAL_API_KEY && apiKeyHeader === process.env.INTERNAL_API_KEY) {
-    return next();
-  }
-
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split(' ')[1];
-    const decoded = verifyJwtToken(token);
+    const decoded = verifyJwtToken(authHeader.slice(7).trim());
     if (!decoded) {
       return res.status(401).json({
         success: false,
@@ -81,10 +75,6 @@ export function requireJwtAuth(req: Request, res: Response, next: NextFunction) 
     return next();
   }
 
-  if (isDirectLoopbackRequest(req)) {
-    return next();
-  }
-
   return res.status(401).json({
     success: false,
     error: 'Acesso negado: Token JWT obrigatório para esta rota.'
@@ -92,24 +82,15 @@ export function requireJwtAuth(req: Request, res: Response, next: NextFunction) 
 }
 
 export async function requireDeviceOrJwtAuth(req: Request, res: Response, next: NextFunction) {
+  if (hasValidInternalKey(req)) return next();
+
   const authHeader = req.headers.authorization;
-  const apiKeyHeader = req.headers['x-api-key'] as string;
-
-  if (process.env.INTERNAL_API_KEY && apiKeyHeader === process.env.INTERNAL_API_KEY) {
-    return next();
-  }
-
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split(' ')[1];
-    const decoded = verifyJwtToken(token);
+    const decoded = verifyJwtToken(authHeader.slice(7).trim());
     if (decoded) {
       (req as any).user = decoded;
       return next();
     }
-  }
-
-  if (isDirectLoopbackRequest(req)) {
-    return next();
   }
 
   const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
@@ -129,6 +110,65 @@ export async function requireDeviceOrJwtAuth(req: Request, res: Response, next: 
   });
 }
 
+export function requireWebhookAuth(req: Request, res: Response, next: NextFunction) {
+  if (hasValidInternalKey(req)) return next();
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const decoded = verifyJwtToken(authHeader.slice(7).trim());
+    if (decoded) {
+      (req as any).user = decoded;
+      return next();
+    }
+  }
+
+  const webhookSecret = (process.env.WEBHOOK_HMAC_SECRET || '').trim();
+  if (!webhookSecret) {
+    return res.status(500).json({ success: false, error: 'WEBHOOK_HMAC_SECRET não configurado.' });
+  }
+
+  const directSecret = String(req.headers['x-webhook-secret'] || req.query?.secret || '').trim();
+  if (directSecret && timingSafeEqualStr(directSecret, webhookSecret)) {
+    return next();
+  }
+
+  const hmacSig = String(req.headers['x-hmac-signature'] || '').trim();
+  if (hmacSig) {
+    const expectedHmac = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(JSON.stringify(req.body || {}))
+      .digest('hex');
+    if (timingSafeEqualStr(hmacSig, expectedHmac)) return next();
+    return res.status(403).json({ success: false, error: 'Assinatura HMAC inválida.' });
+  }
+
+  return res.status(401).json({
+    success: false,
+    error: 'Webhook bloqueado: informe x-hmac-signature, x-webhook-secret ou Bearer JWT.'
+  });
+}
+
+export function requireDownloadAuth(req: Request, res: Response, next: NextFunction) {
+  if (hasValidInternalKey(req)) return next();
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    if (verifyJwtToken(authHeader.slice(7).trim())) return next();
+  }
+
+  const qToken = String(req.query?.token || req.headers['x-download-token'] || '').trim();
+  const envDownloadToken = (process.env.DOWNLOAD_TOKEN || '').trim();
+  if (qToken) {
+    if (envDownloadToken && timingSafeEqualStr(qToken, envDownloadToken)) return next();
+    if (verifyJwtToken(qToken)) return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    error: 'Download protegido. Use ?token=<DOWNLOAD_TOKEN> ou Authorization Bearer.'
+  });
+}
+
 interface RateEntry {
   count: number;
   resetAt: number;
@@ -144,13 +184,7 @@ setInterval(() => {
 
 export function createRateLimiter(maxRequests: number, windowMs: number) {
   return async (req: Request, res: Response, next: NextFunction) => {
-    const ip = (
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0] ||
-      req.ip ||
-      req.socket.remoteAddress ||
-      'unknown'
-    ).trim();
-
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown').trim();
     const key = `${ip}:${req.baseUrl || req.path}`;
     const now = Date.now();
 
@@ -164,8 +198,7 @@ export function createRateLimiter(maxRequests: number, windowMs: number) {
     if (current.count > maxRequests) {
       try {
         const brainSocket = await import('../services/brainSocketService.js').catch(() => null);
-        const emitFn =
-          brainSocket?.emitNeuroPulse || (brainSocket as any)?.emitBrainLinkEvent;
+        const emitFn = brainSocket?.emitNeuroPulse || (brainSocket as any)?.emitBrainLinkEvent;
         if (typeof emitFn === 'function') {
           emitFn({
             axon_id: 'security_firewall',
@@ -185,7 +218,6 @@ export function createRateLimiter(maxRequests: number, windowMs: number) {
         error: 'Limite de requisições excedido (GABA Rate Limit ativo). Aguarde alguns instantes.'
       });
     }
-
     next();
   };
 }
@@ -251,7 +283,7 @@ export function validateWebhookIngress(req: Request, res: Response, next: NextFu
     req.body.prompt = sanitizeString(req.body.prompt);
   }
 
-  const hmacSignature = req.headers['x-hmac-signature'] as string;
+  const hmacSignature = String(req.headers['x-hmac-signature'] || '').trim();
   if (hmacSignature) {
     if (!process.env.WEBHOOK_HMAC_SECRET) {
       return res.status(500).json({ success: false, error: 'WEBHOOK_HMAC_SECRET não configurado.' });
@@ -261,10 +293,7 @@ export function validateWebhookIngress(req: Request, res: Response, next: NextFu
       .update(JSON.stringify(req.body))
       .digest('hex');
 
-    const hmacBuf = Buffer.from(hmacSignature);
-    const expectedBuf = Buffer.from(expectedHmac);
-
-    if (hmacBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(hmacBuf, expectedBuf)) {
+    if (!timingSafeEqualStr(hmacSignature, expectedHmac)) {
       return res.status(403).json({
         success: false,
         error: 'Assinatura HMAC inválida. Possível tentativa de Spoofing bloqueada.'
