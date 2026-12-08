@@ -1,3 +1,5 @@
+import { verifyJwtToken, timingSafeEqualStr } from '../middlewares/securityMiddleware.js';
+import { validateAuthorizedDevice } from './deviceRegistryService.js';
 import { attachDeviceMeshWebSocket } from './deviceMeshService.js';
 import { bindWebMcpWss, handleWebMcpSocketMessage, unregisterWebMcpClient } from "./webMcpService.js";
 // src/services/brainSocketService.ts
@@ -55,24 +57,62 @@ export function initBrainWebSocketServer(server: HttpServer): WebSocketServer {
   bindWebMcpWss(wss);
 
   attachDeviceMeshWebSocket(wss);
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: any) => {
+    let authed = false;
+    try {
+      const reqUrl = new URL(req?.url || '/ws', 'http://localhost');
+      const qTok = String(reqUrl.searchParams.get('token') || '').trim();
+      const authHdr = String(req?.headers?.authorization || '').trim();
+      const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+      const apiKey = String(req?.headers?.['x-api-key'] || '').trim();
+      const internalKey = (process.env.INTERNAL_API_KEY || '').trim();
+
+      if ((internalKey && apiKey && timingSafeEqualStr(apiKey, internalKey)) ||
+          (qTok && verifyJwtToken(qTok)) ||
+          (bearer && verifyJwtToken(bearer))) {
+        authed = true;
+      }
+    } catch {}
+
+    const promoteAuth = () => {
+      if (!authed) {
+        authed = true;
+      }
+      (ws as any).__wsAuth = true;
+      clients.add(ws);
+    };
+
+    if (authed) {
+      promoteAuth();
+      console.log(`🔌 [BrainWebSocket] Nó autenticado conectado. Total: ${clients.size}`);
+    }
+
     // [WEBMCP_WS_HOOK]
-    ws.on("message", (rawWebMcpMsg: any) => {
+    ws.on('message', async (rawWebMcpMsg: any) => {
       try {
         const parsedWebMcp = JSON.parse(rawWebMcpMsg.toString());
-        handleWebMcpSocketMessage(ws, parsedWebMcp);
+        if (!authed) {
+          if (parsedWebMcp?.token && verifyJwtToken(String(parsedWebMcp.token))) {
+            promoteAuth();
+          } else if (parsedWebMcp?.type === 'register_device' && parsedWebMcp.deviceId && parsedWebMcp.deviceToken) {
+            const dev = await validateAuthorizedDevice(String(parsedWebMcp.deviceId), String(parsedWebMcp.deviceToken)).catch(() => null);
+            if (dev) promoteAuth();
+          }
+        }
+        if ((ws as any).__wsAuth) {
+          handleWebMcpSocketMessage(ws, parsedWebMcp);
+        }
       } catch {}
     });
-    ws.on("close", () => unregisterWebMcpClient(ws));
-    clients.add(ws);
-    console.log(`🔌 [BrainWebSocket] Nó conectado. Total de conexões: ${clients.size}`);
 
     ws.on('close', () => {
+      unregisterWebMcpClient(ws);
       clients.delete(ws);
     });
 
     ws.on('error', (err: any) => {
       console.warn('⚠️ [BrainWebSocket] Erro de socket:', err?.message || err);
+      unregisterWebMcpClient(ws);
       clients.delete(ws);
     });
   });

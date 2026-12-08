@@ -1,3 +1,4 @@
+import { callMcpServer, listMcpServerTools } from './mcpClientService.js';
 // src/services/mcpHfService.ts
 
 export interface HuggingFaceRequestPayload {
@@ -73,95 +74,10 @@ export async function queryHuggingFaceModel({
   return typeof result === 'string' ? result.trim() : JSON.stringify(result);
 }
 
-/**
- * Executa chamadas de ferramentas e comandos em servidores Model Context Protocol (MCP)
- */
-export async function executeMcpToolCall({
-  serverUrl,
-  toolName,
-  method = 'tools/call',
-  params = {},
-  headers = {},
-  timeoutMs = 30000
-}: McpServerRequestPayload): Promise<any> {
-  // Monta o payload conforme a especificação JSON-RPC 2.0 do MCP
-  const mcpRpcPayload: Record<string, any> = {
-    jsonrpc: '2.0',
-    id: Date.now(),
-    method: method
-  };
-
-  if (method === 'tools/call') {
-    mcpRpcPayload.params = {
-      name: toolName,
-      arguments: params
-    };
-  } else if (Object.keys(params).length > 0) {
-    mcpRpcPayload.params = params;
-  }
-
-  const response = await fetch(serverUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...headers
-    },
-    body: JSON.stringify(mcpRpcPayload),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`[MCP Server Error] Status ${response.status}: ${errText}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(`[MCP RPC Error]: ${data.error.message || JSON.stringify(data.error)}`);
-  }
-
-  const result = data.result;
-
-  // Unifica e extrai automaticamente o texto retornado no formato padrão do MCP ({ content: [{ type: 'text', text }] })
-  if (result && Array.isArray(result.content)) {
-    const textPieces = result.content
-      .filter((item: any) => item.type === 'text' && item.text)
-      .map((item: any) => item.text);
-
-    if (textPieces.length > 0) {
-      return textPieces.join('\n');
-    }
-  }
-
-  return result !== undefined ? result : data;
+export async function executeMcpToolCall(payload: McpServerRequestPayload): Promise<any> {
+  return await callMcpServer(payload);
 }
 
-/**
- * Consulta as ferramentas disponíveis em um servidor MCP
- */
 export async function listMcpTools(serverUrl: string, headers: Record<string, string> = {}): Promise<any[]> {
-  const payload = {
-    jsonrpc: '2.0',
-    id: Date.now(),
-    method: 'tools/list',
-    params: {}
-  };
-
-  const response = await fetch(serverUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...headers
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10000)
-  });
-
-  if (!response.ok) {
-    throw new Error(`[MCP tools/list Error]: Status ${response.status}`);
-  }
-
-  const data = await response.json();
-  return data.result?.tools || [];
+  return await listMcpServerTools(serverUrl, headers, 10000);
 }

@@ -18,7 +18,8 @@ export async function dispatchQueueJob(job: QueueJob): Promise<any> {
     const method = (payload.method || 'POST').toUpperCase();
     const res = await fetch(`http://127.0.0.1:${port}${payload.path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(process.env.INTERNAL_API_KEY ? { 'x-api-key': process.env.INTERNAL_API_KEY } : {}) },
+      signal: AbortSignal.timeout(60000),
       body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(payload.body || {})
     });
     const text = await res.text();
@@ -29,7 +30,8 @@ export async function dispatchQueueJob(job: QueueJob): Promise<any> {
   if (job_type === 'agent_prompt') {
     const res = await fetch(`http://127.0.0.1:${port}/api/v1/webhook/ingress`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(process.env.INTERNAL_API_KEY ? { 'x-api-key': process.env.INTERNAL_API_KEY } : {}) },
+      signal: AbortSignal.timeout(60000),
       body: JSON.stringify({
         identityToken: payload.identityToken || 'Matheus-Admin',
         sessionId: payload.sessionId || `queue_${job.id}`,

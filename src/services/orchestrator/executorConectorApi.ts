@@ -19,7 +19,7 @@ function normalizarChamadaMcp(
     toolArgs = {
       url: rawUrl,
       max_length: Number(toolArgs?.max_length || argsObj?.max_length || 4500),
-      raw: true
+      raw: false
     };
   }
   return { toolName, toolArgs };
@@ -29,6 +29,8 @@ function normalizarChamadaMcp(
 import { pool } from '../../config/database.js';
 import { limparMascaraChave } from './motorInferencaLLM.js';
 import { obterTokenAcessoGoogle } from '../integrationService.js';
+import { callMcpServer, listMcpServerTools } from '../mcpClientService.js';
+import { assertSafeOutboundUrl } from '../ssrfGuard.js';
 
 export async function executarConectorApiUniversal(
   connectorSlugOrAgent: string | Record<string, any>,
@@ -49,14 +51,14 @@ export async function executarConectorApiUniversal(
       let tavilyKey = limparMascaraChave(_c.api_key || _c.auth_token || _cf.api_key || _cf.auth_token || process.env.TAVILY_API_KEY || '');
       if (!tavilyKey) {
         const kr = await pool.query(
-          "SELECT config, api_key FROM external_connectors WHERE LOWER(provider_key) IN ('tavily', 'mcp_busca_web_tavily') ORDER BY updated_at DESC LIMIT 2;"
+          "SELECT config FROM external_connectors WHERE LOWER(provider_key) IN ('tavily', 'mcp_busca_web_tavily') ORDER BY updated_at DESC LIMIT 2;"
         ).catch(() => ({ rows: [] as any[] }));
         for (const row of kr.rows) {
           let cfgRow: any = {};
           try {
             cfgRow = typeof row.config === 'string' ? JSON.parse(row.config || '{}') : (row.config || {});
           } catch { cfgRow = {}; }
-          tavilyKey = limparMascaraChave(cfgRow.api_key || cfgRow.auth_token || row.api_key || '');
+          tavilyKey = limparMascaraChave(cfgRow.api_key || cfgRow.auth_token || '');
           if (tavilyKey) break;
         }
       }
@@ -133,58 +135,57 @@ export async function executarConectorApiUniversal(
     const _ctx = typeof _arg0 === "object" && _arg0 !== null ? _arg0 : { slug: _arg0, payload: _arg1 };
     const _slug = String(_ctx.slug || _ctx.toolKey || _ctx.connectorKey || _ctx.provider_key || "").toLowerCase();
     const _cfg = (_ctx.config && typeof _ctx.config === "object") ? _ctx.config : {};
-    const _url = String(_ctx.endpointUrl || _ctx.endpoint_url || _ctx.url || _cfg.endpoint_url || _cfg.url || "").trim();
-    const _token = String(_ctx.authToken || _ctx.auth_token || _ctx.apiKey || _ctx.api_key || "").trim();
+    let _url = String(_ctx.endpointUrl || _ctx.endpoint_url || _ctx.url || _cfg.endpoint_url || _cfg.url || "").trim();
+    let _token = String(_ctx.authToken || _ctx.auth_token || _ctx.apiKey || _ctx.api_key || _cfg.auth_token || _cfg.api_key || "").trim();
 
     if (_slug.includes("mcp") || _url.toLowerCase().includes("/mcp") || _url.toLowerCase().includes("/rpc")) {
-      const targetUrl = _url || "http://localhost:8010/mcp";
-      const mcpHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream"
-      };
-      if (_token && !_token.includes("••")) {
-        mcpHeaders["Authorization"] = _token.startsWith("Bearer ") ? _token : `Bearer ${_token}`;
+      if (!_url && _slug && !_slug.includes("webmcp")) {
+        const dbConn = await pool
+          .query("SELECT config FROM external_connectors WHERE LOWER(provider_key) = $1 LIMIT 1;", [_slug])
+          .catch(() => ({ rows: [] as any[] }));
+        if (dbConn.rows.length > 0) {
+          const c = typeof dbConn.rows[0].config === "string" ? JSON.parse(dbConn.rows[0].config || "{}") : (dbConn.rows[0].config || {});
+          _url = String(c.endpoint_url || c.url || c.base_url || "").trim();
+          if (!_token) _token = String(c.auth_token || c.api_key || "").trim();
+        } else {
+          const dbAg = await pool
+            .query("SELECT endpoint_url, auth_token, api_key FROM ai_agents WHERE LOWER(slug) = $1 LIMIT 1;", [_slug])
+            .catch(() => ({ rows: [] as any[] }));
+          if (dbAg.rows.length > 0) {
+            _url = String(dbAg.rows[0].endpoint_url || "").trim();
+            if (!_token) _token = String(dbAg.rows[0].auth_token || dbAg.rows[0].api_key || "").trim();
+          }
+        }
       }
 
-      const parseMcpResponse = async (res: Response) => {
-        const rawText = await res.text();
-        const sseLine = rawText.split("\n").find(l => l.startsWith("data: "))?.replace(/^data:\s*/, "") || rawText;
-        try {
-          return JSON.parse(sseLine);
-        } catch {
-          return { raw: rawText };
-        }
-      };
+      const targetUrl = _url || (_slug.includes("webmcp") ? "http://localhost:3333/api/v1/webmcp/mcp" : "");
+      if (!targetUrl) {
+        return { connector: _slug || "mcp", ok: false, error: `Endpoint MCP não encontrado no banco para "${_slug}".` };
+      }
+
+      const mcpHeaders: Record<string, string> = {};
+      const cleanTok = limparMascaraChave(_token);
+      if (cleanTok) {
+        mcpHeaders["Authorization"] = cleanTok.startsWith("Bearer ") ? cleanTok : `Bearer ${cleanTok}`;
+      }
 
       const rawPayload = _ctx.payload || _ctx.args || _ctx.params || _arg1 || {};
       const argsObj = typeof rawPayload === "object" && rawPayload !== null ? rawPayload : { query: String(rawPayload || "") };
-
       let toolName = argsObj.tool_name || argsObj.tool || argsObj.method || "";
       let toolArgs = argsObj.arguments || argsObj.params || null;
 
-      // Auto-descoberta dinâmica via tools/list para qualquer servidor MCP
-      if (!toolName || !toolArgs) {
-        try {
-          const listRes = await fetch(targetUrl, {
-            method: "POST",
-            headers: mcpHeaders,
-            body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/list", params: {} }),
-            signal: AbortSignal.timeout(8000)
-          });
-          const listData = await parseMcpResponse(listRes);
-          const availableTools = listData?.result?.tools || [];
-
+      try {
+        if (!toolName || !toolArgs) {
+          const availableTools = await listMcpServerTools(targetUrl, mcpHeaders, 8000, _slug);
           if (!toolName && availableTools.length > 0) {
-            const preferred = availableTools.find((t: any) => ["query", "list_directory", "search", "get"].includes(t.name)) || availableTools[0];
+            const preferred = availableTools.find((t: any) => ["query", "list_directory", "search", "get", "fetch"].includes(t.name)) || availableTools[0];
             toolName = preferred.name;
           }
-
           if (!toolArgs) {
             const matchedTool = availableTools.find((t: any) => t.name === toolName);
             const props = matchedTool?.inputSchema?.properties || {};
             const requiredKeys = matchedTool?.inputSchema?.required || Object.keys(props);
             const primaryParam = requiredKeys[0];
-
             const { tool_name, tool, method, arguments: _a, params: _p, ...cleanRest } = argsObj;
             if (Object.keys(cleanRest).length > 0 && (!primaryParam || cleanRest[primaryParam] !== undefined)) {
               toolArgs = cleanRest;
@@ -195,33 +196,21 @@ export async function executarConectorApiUniversal(
               toolArgs = cleanRest;
             }
           }
-        } catch {
-          toolName = toolName || "list_directory";
-          toolArgs = toolArgs || {};
         }
+
+        const normMcp = normalizarChamadaMcp(_slug, targetUrl, argsObj, toolName, toolArgs || {});
+        const mcpOut = await callMcpServer({
+          serverUrl: targetUrl,
+          toolName: normMcp.toolName,
+          params: normMcp.toolArgs,
+          headers: mcpHeaders,
+          timeoutMs: 15000,
+          slug: _slug
+        });
+        return { connector: _slug || "mcp", ok: true, tool: normMcp.toolName, data: mcpOut };
+      } catch (err: any) {
+        return { connector: _slug || "mcp", ok: false, error: err?.message || String(err) };
       }
-
-      const normMcp = normalizarChamadaMcp(_slug, targetUrl, argsObj, toolName, toolArgs || {});
-      toolName = normMcp.toolName;
-      toolArgs = normMcp.toolArgs;
-
-      const mcpRes = await fetch(targetUrl, {
-        method: "POST",
-        headers: mcpHeaders,
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: Date.now(),
-          method: "tools/call",
-          params: {
-            name: toolName,
-            arguments: toolArgs
-          }
-        }),
-        signal: AbortSignal.timeout(15000)
-      });
-
-      const parsed = await parseMcpResponse(mcpRes);
-      return parsed?.result || parsed;
     }
   }
   // [MCP_EXEC_BRIDGE_END]
@@ -440,6 +429,7 @@ export async function executarConectorApiUniversal(
   }
 
   try {
+    assertSafeOutboundUrl(urlFinal);
     const resposta = await fetch(urlFinal, {
       method: httpMethod,
       headers,

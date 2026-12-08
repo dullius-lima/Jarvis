@@ -8,6 +8,45 @@ import * as biometricService from '../services/biometricService.js';
 import { transcribeWithLocalWhisper } from '../services/whisperLocalService.js';
 import { captureActiveScreenBase64 } from '../services/visionCaptureService.js';
 import * as brainSocketService from '../services/brainSocketService.js';
+import { synthesizeWithRamTtsWorker } from '../services/ttsWorkerService.js';
+
+
+function inferWebOriginDevice(req: Request, body: any, sensorData: any) {
+  const authDev = (req as any).device;
+  if (authDev) {
+    return {
+      deviceId: authDev.device_id,
+      customName: authDev.custom_name,
+      deviceType: authDev.device_type || 'phone',
+      platform: authDev.platform || 'android',
+      modelInfo: authDev.model_info || '',
+      ownerProfile: authDev.owner_profile || 'Matheus-Admin',
+      isPrimary: Boolean(authDev.is_primary),
+      verified: true,
+      sourceChannel: String(sensorData?.inputSource || body?.inputSource || 'device_app')
+    };
+  }
+  const ua = String(req.headers['user-agent'] || '');
+  const hdrName = String(req.headers['x-client-device-name'] || body?.deviceName || sensorData?.deviceName || '').trim();
+  const hdrType = String(req.headers['x-client-device-type'] || body?.deviceType || sensorData?.deviceType || '').trim();
+  const hdrPlat = String(req.headers['x-client-platform'] || body?.platform || sensorData?.platform || '').trim();
+
+  const inferredType = hdrType || (/Android TV|BRAVIA|TCL|TV/i.test(ua) ? 'tv' : /Watch|Wear/i.test(ua) ? 'watch' : /iPad|Tablet/i.test(ua) ? 'tablet' : /Android|iPhone|Mobile/i.test(ua) ? 'phone' : 'pc');
+  const inferredPlat = hdrPlat || (/Windows/i.test(ua) ? 'windows' : /Android/i.test(ua) ? 'android' : /iPhone|iPad|Mac OS/i.test(ua) ? 'apple' : /Linux/i.test(ua) ? 'linux' : 'web');
+  const inferredName = hdrName || (inferredPlat === 'windows' ? 'Navegador Web (PC Windows)' : inferredPlat === 'android' ? 'Navegador Web (Android)' : inferredPlat === 'apple' ? 'Navegador Web (Apple)' : 'Navegador Web');
+
+  return {
+    deviceId: String(sensorData?.deviceId || body?.deviceId || `web_${inferredType}`).trim(),
+    customName: inferredName,
+    deviceType: inferredType,
+    platform: inferredPlat,
+    modelInfo: ua.slice(0, 110),
+    ownerProfile: String((req as any).user?.name || body?.identityToken || 'Matheus-Admin'),
+    isPrimary: Boolean((req as any).user?.role === 'admin'),
+    verified: Boolean((req as any).user),
+    sourceChannel: 'web_panel'
+  };
+}
 
 function safeEmit(eventPayload: any) {
   try {
@@ -57,7 +96,13 @@ export async function handleWebhookIngress(req: Request, res: Response) {
   try {
     const body = req.body || {};
     const sensorData = body.sensorData || {};
-    const devId = String(sensorData.deviceId || body.deviceId || (req as any).device?.device_id || "").trim();
+    const originDevice = inferWebOriginDevice(req, body, sensorData);
+    const devId = originDevice.deviceId;
+    const devToken = String(req.headers['x-device-token'] || body.deviceToken || sensorData.deviceToken || '').trim();
+    sensorData.deviceId = devId;
+    if (devToken) sensorData.deviceToken = devToken;
+    sensorData.originDevice = originDevice;
+    console.log(`📡 [WebhookIngress] Origem: "${originDevice.customName}" (${originDevice.deviceId} | ${originDevice.deviceType}/${originDevice.platform})`);
     const authUser = (req as any).user;
     const authDev = (req as any).device;
     const identityToken: string = authUser?.name || authDev?.owner_profile || body.identityToken || sensorData.faceBadge || "Convidado";
@@ -119,9 +164,8 @@ export async function handleWebhookIngress(req: Request, res: Response) {
     };
 
     const isCriticalCommand =
-      /deletar|apagar|formatar|transferir|pix|senha|servidor|deploy|banco|drop/i.test(
-        textPrompt
-      );
+      /\b(deletar|formatar|transferir|pix|senha|deploy|drop\s+table)\b/i.test(textPrompt) ||
+      (/\bapagar\b/i.test(textPrompt) && !/\b(luz|luzes|lampada|lâmpada|abajur|led|ar|tv|som|ventilador|tomada|quarto|sala|cozinha)\b/i.test(textPrompt));
 
     if (webcamFrame || requireBiometrics || isCriticalCommand) {
       console.log('📷 [Biometria] Validando Crachá Biométrico para:', identityToken);
@@ -231,6 +275,9 @@ export async function handleWebhookIngress(req: Request, res: Response) {
         textPrompt,
         sessionId,
         {
+          deviceId: devId,
+          deviceToken: devToken,
+          originDevice,
           screenFrame,
           webcamFrame,
           biometricVerified: biometricStatus.verified,
@@ -246,8 +293,18 @@ export async function handleWebhookIngress(req: Request, res: Response) {
       });
     }
 
+    const finalReplyText = String(executionResult?.response || executionResult?.textoFinal || '');
+    const wantAudio = Boolean(body.wantAudio || sensorData.wantAudio);
+    let replyAudioBase64 = '';
+    if (wantAudio && finalReplyText.trim()) {
+      const ttsRes = await synthesizeWithRamTtsWorker(finalReplyText).catch(() => ({ success: false, audioBase64: '' }));
+      if (ttsRes?.success && ttsRes?.audioBase64) replyAudioBase64 = String(ttsRes.audioBase64);
+    }
+
     // Resposta desestruturada na raiz para consumo imediato do front-end e composables 3D
     return res.status(200).json({
+      originDevice,
+      audioBase64: replyAudioBase64 || undefined,
       success: executionResult?.success ?? true,
       triggeredSuccess: executionResult?.triggeredSuccess ?? true,
       agent: executionResult?.agent || 'JARVIS',

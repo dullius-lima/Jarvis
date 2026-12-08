@@ -82,6 +82,16 @@ export function requireJwtAuth(req: Request, res: Response, next: NextFunction) 
 }
 
 export async function requireDeviceOrJwtAuth(req: Request, res: Response, next: NextFunction) {
+  const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || req.body?.sensorData?.deviceId || '').trim();
+  const deviceToken = String(req.headers['x-device-token'] || req.body?.deviceToken || req.body?.sensorData?.deviceToken || '').trim();
+
+  if (deviceId && deviceToken) {
+    const authDev = await validateAuthorizedDevice(deviceId, deviceToken).catch(() => null);
+    if (authDev) {
+      (req as any).device = authDev;
+    }
+  }
+
   if (hasValidInternalKey(req)) return next();
 
   const authHeader = req.headers.authorization;
@@ -93,15 +103,8 @@ export async function requireDeviceOrJwtAuth(req: Request, res: Response, next: 
     }
   }
 
-  const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
-  const deviceToken = String(req.headers['x-device-token'] || req.body?.deviceToken || '').trim();
-
-  if (deviceId && deviceToken) {
-    const authDev = await validateAuthorizedDevice(deviceId, deviceToken).catch(() => null);
-    if (authDev) {
-      (req as any).device = authDev;
-      return next();
-    }
+  if ((req as any).device) {
+    return next();
   }
 
   return res.status(401).json({
@@ -132,13 +135,11 @@ export function requireWebhookAuth(req: Request, res: Response, next: NextFuncti
     return next();
   }
 
-  const hmacSig = String(req.headers['x-hmac-signature'] || '').trim();
-  if (hmacSig) {
-    const expectedHmac = crypto
-      .createHmac('sha256', webhookSecret)
-      .update(JSON.stringify(req.body || {}))
-      .digest('hex');
-    if (timingSafeEqualStr(hmacSig, expectedHmac)) return next();
+  const rawHmacSig = String(req.headers['x-hmac-signature'] || '').trim().replace(/^sha256=/i, '');
+  if (rawHmacSig) {
+    const rawPayload = (req as any).rawBody || JSON.stringify(req.body || {});
+    const expectedHmac = crypto.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+    if (timingSafeEqualStr(rawHmacSig, expectedHmac)) return next();
     return res.status(403).json({ success: false, error: 'Assinatura HMAC inválida.' });
   }
 
@@ -266,7 +267,41 @@ const WebhookIngressSchema = z
   })
   .passthrough();
 
+const webhookIdempotencyCache = new Map<string, number>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, exp] of webhookIdempotencyCache.entries()) if (now > exp) webhookIdempotencyCache.delete(k);
+}, 5 * 60 * 1000).unref();
+
 export function validateWebhookIngress(req: Request, res: Response, next: NextFunction) {
+  const hmacSignature = String(req.headers['x-hmac-signature'] || '').trim().replace(/^sha256=/i, '');
+  if (hmacSignature) {
+    if (!process.env.WEBHOOK_HMAC_SECRET) {
+      return res.status(500).json({ success: false, error: 'WEBHOOK_HMAC_SECRET não configurado.' });
+    }
+    const rawPayload = (req as any).rawBody || JSON.stringify(req.body || {});
+    const expectedHmac = crypto
+      .createHmac('sha256', process.env.WEBHOOK_HMAC_SECRET)
+      .update(rawPayload)
+      .digest('hex');
+
+    if (!timingSafeEqualStr(hmacSignature, expectedHmac)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Assinatura HMAC inválida. Possível tentativa de Spoofing bloqueada.'
+      });
+    }
+  }
+
+  const idempKey = String(req.headers['x-idempotency-key'] || req.body?.eventId || '').trim();
+  if (idempKey) {
+    const exp = webhookIdempotencyCache.get(idempKey);
+    if (exp && Date.now() < exp) {
+      return res.status(200).json({ success: true, deduplicated: true, eventId: idempKey });
+    }
+    webhookIdempotencyCache.set(idempKey, Date.now() + 10 * 60 * 1000);
+  }
+
   const parsed = WebhookIngressSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -281,24 +316,6 @@ export function validateWebhookIngress(req: Request, res: Response, next: NextFu
   }
   if (typeof req.body?.prompt === 'string') {
     req.body.prompt = sanitizeString(req.body.prompt);
-  }
-
-  const hmacSignature = String(req.headers['x-hmac-signature'] || '').trim();
-  if (hmacSignature) {
-    if (!process.env.WEBHOOK_HMAC_SECRET) {
-      return res.status(500).json({ success: false, error: 'WEBHOOK_HMAC_SECRET não configurado.' });
-    }
-    const expectedHmac = crypto
-      .createHmac('sha256', process.env.WEBHOOK_HMAC_SECRET)
-      .update(JSON.stringify(req.body))
-      .digest('hex');
-
-    if (!timingSafeEqualStr(hmacSignature, expectedHmac)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Assinatura HMAC inválida. Possível tentativa de Spoofing bloqueada.'
-      });
-    }
   }
 
   next();

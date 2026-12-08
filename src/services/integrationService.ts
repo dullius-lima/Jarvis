@@ -89,6 +89,7 @@ function extrairDataHoraCampoGrande(parametros: any, promptFallback = ''): { sta
 import { pool } from '../config/database.js';
 import { isSelfWhatsAppNumber, deliverToJarvisChat } from './proactiveChatService.js';
 import { executeMcpToolCall } from './mcpHfService.js';
+import { assertSafeOutboundUrl } from './ssrfGuard.js';
 
 export interface CargaRequisicaoIntegracao {
   providerKey: string;
@@ -167,7 +168,15 @@ export async function obterConfiguracaoConector(chaveProvedor: string): Promise<
 /**
  * Renovador automático de Access Token OAuth2 para o Ecossistema Google
  */
+let _googleTokenCache: { token: string; expiresAt: number } | null = null;
+let _googleTokenInflight: Promise<string> | null = null;
+
 export async function obterTokenAcessoGoogle(): Promise<string> {
+  if (_googleTokenCache && Date.now() < _googleTokenCache.expiresAt) {
+    return _googleTokenCache.token;
+  }
+  if (_googleTokenInflight) return _googleTokenInflight;
+
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
   const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
@@ -176,23 +185,34 @@ export async function obterTokenAcessoGoogle(): Promise<string> {
     throw new Error('Credenciais Google OAuth2 não configuradas no arquivo .env');
   }
 
-  const resposta = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-      grant_type: 'refresh_token'
-    })
-  });
+  _googleTokenInflight = (async () => {
+    try {
+      const resposta = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token'
+        }),
+        signal: AbortSignal.timeout(10000)
+      });
 
-  const dados: any = await resposta.json().catch(() => ({}));
-  if (!resposta.ok || !dados.access_token) {
-    throw new Error(dados.error_description || dados.error || 'Falha ao renovar o Access Token do Google.');
-  }
+      const dados: any = await resposta.json().catch(() => ({}));
+      if (!resposta.ok || !dados.access_token) {
+        throw new Error(dados.error_description || dados.error || 'Falha ao renovar o Access Token do Google.');
+      }
 
-  return dados.access_token;
+      const ttlMs = Math.max((Number(dados.expires_in) || 3600) - 300, 60) * 1000;
+      _googleTokenCache = { token: dados.access_token, expiresAt: Date.now() + ttlMs };
+      return dados.access_token;
+    } finally {
+      _googleTokenInflight = null;
+    }
+  })();
+
+  return _googleTokenInflight;
 }
 
 /**
@@ -331,7 +351,7 @@ export async function executarConectorExterno({
           body: JSON.stringify(bodyObj),
           signal: AbortSignal.timeout(12000)
         });
-        const data = await res.json().catch(async () => ({ raw: await res.text() }));
+        const _rawHa1 = await res.text(); let data: any; try { data = JSON.parse(_rawHa1); } catch { data = { raw: _rawHa1 }; }
         if (!res.ok) {
           throw new Error(`Home Assistant retornou HTTP ${res.status}: ${JSON.stringify(data)}`);
         }
@@ -353,7 +373,7 @@ export async function executarConectorExterno({
         headers,
         signal: AbortSignal.timeout(12000)
       });
-      const data: any = await res.json().catch(async () => ({ raw: await res.text() }));
+      const _rawHa2 = await res.text(); let data: any; try { data = JSON.parse(_rawHa2); } catch { data = { raw: _rawHa2 }; }
       if (!res.ok) {
         throw new Error(`Falha ao consultar Home Assistant (HTTP ${res.status}) em ${stateUrl}`);
       }
@@ -406,7 +426,7 @@ export async function executarConectorExterno({
         config.api_key ||
         config.auth_token ||
         process.env.EVOLUTION_API_KEY ||
-        'jarvis-evolution-secret-2026';
+        '';
 
       const instance =
         payload.instance ||
@@ -525,8 +545,7 @@ export async function executarConectorExterno({
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ raw: rawEmail })
-        });
+          body: JSON.stringify({ raw: rawEmail }), signal: AbortSignal.timeout(15000) });
 
         const sendData: any = await sendRes.json().catch(() => ({}));
         if (!sendRes.ok) {
@@ -544,8 +563,7 @@ export async function executarConectorExterno({
 
         const trashRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}/trash`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` }
-        });
+          headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
         const trashData: any = await trashRes.json().catch(() => ({}));
         if (!trashRes.ok) {
           throw new Error(trashData.error?.message || `Erro HTTP ${trashRes.status} ao mover e-mail para a lixeira.`);
@@ -562,8 +580,7 @@ export async function executarConectorExterno({
       }`;
 
       const listRes = await fetch(listUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` }
-      });
+        headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
       const listData: any = await listRes.json().catch(() => ({}));
       if (!listRes.ok) {
         throw new Error(listData.error?.message || `Erro HTTP ${listRes.status} ao listar mensagens do Gmail.`);
@@ -576,7 +593,7 @@ export async function executarConectorExterno({
         try {
           const msgRes = await fetch(
             `https://gmail.googleapis.com/gmail/v1/users/me/messages/${msg.id}?format=full`,
-            { headers: { Authorization: `Bearer ${accessToken}` } }
+            { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) }
           );
           const fullMsg: any = await msgRes.json();
           const headers = fullMsg.payload?.headers || [];
@@ -811,7 +828,7 @@ export async function executarConectorExterno({
           const termo = tituloEvento || String(parametros.query || parametros.busca || parametros.task_details || '').trim();
           if (termo) {
             const buscaUrl = `${calendarBase}?q=${encodeURIComponent(termo)}&maxResults=10&singleEvents=true`;
-            const buscaRes = await fetch(buscaUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+            const buscaRes = await fetch(buscaUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
             const buscaData: any = await buscaRes.json().catch(() => ({}));
             if (buscaData.items && buscaData.items.length > 0) {
               eventId = buscaData.items[0].id;
@@ -826,8 +843,7 @@ export async function executarConectorExterno({
 
         const delRes = await fetch(`${calendarBase}/${eventId}`, {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${accessToken}` }
-        });
+          headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
 
         if (!delRes.ok && delRes.status !== 204) {
           const errData: any = await delRes.json().catch(() => ({}));
@@ -861,7 +877,7 @@ export async function executarConectorExterno({
 
         if (!eventId && termoBusca) {
           const buscaUrl = `${calendarBase}?q=${encodeURIComponent(termoBusca)}&maxResults=5&singleEvents=true`;
-          const buscaRes = await fetch(buscaUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+          const buscaRes = await fetch(buscaUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
           const buscaData: any = await buscaRes.json().catch(() => ({}));
           if (buscaData.items && buscaData.items.length > 0) {
             eventId = buscaData.items[0].id;
@@ -907,8 +923,7 @@ export async function executarConectorExterno({
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify(corpoPatch)
-        });
+          body: JSON.stringify(corpoPatch), signal: AbortSignal.timeout(15000) });
 
         const patchData: any = await patchRes.json().catch(() => ({}));
         if (!patchRes.ok) {
@@ -992,15 +1007,14 @@ export async function executarConectorExterno({
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify(corpoEvento)
-        });
+          body: JSON.stringify(corpoEvento), signal: AbortSignal.timeout(15000) });
 
         const dadosRetorno: any = await respostaEvento.json().catch(() => ({}));
         if (!respostaEvento.ok) {
           throw new Error(dadosRetorno.error?.message || `Erro HTTP ${respostaEvento.status} no Google Calendar.`);
         }
 
-        const dataFormatada = `${dia}/${mes}/${ano} às ${hora}:${minuto}`;
+        const dataFormatada = parsedCg.dataFormatada;
 
         return {
           success: true,
@@ -1011,7 +1025,7 @@ export async function executarConectorExterno({
           start: dadosRetorno.start?.dateTime || startIso,
           end: dadosRetorno.end?.dateTime || endIso,
           htmlLink: dadosRetorno.htmlLink,
-          message: `📅 Compromisso **"${titulo}"** agendado para **${dataFormatada}** (horário de Campo Grande).`
+          message: `📅 Compromisso **"${tituloLimpo}"** agendado para **${dataFormatada}** (horário de Campo Grande).`
         };
       }
 
@@ -1028,8 +1042,7 @@ export async function executarConectorExterno({
       }
 
       const res = await fetch(urlListagem, {
-        headers: { Authorization: `Bearer ${accessToken}` }
-      });
+        headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error?.message || `Erro HTTP ${res.status} ao listar agenda.`);
@@ -1133,8 +1146,7 @@ export async function executarConectorExterno({
 
         const trashRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${accessToken}` }
-        });
+          headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
 
         if (!trashRes.ok && trashRes.status !== 204) {
           const errData: any = await trashRes.json().catch(() => ({}));
@@ -1153,7 +1165,7 @@ export async function executarConectorExterno({
 
       const listRes = await fetch(
         `https://www.googleapis.com/drive/v3/files?pageSize=${pageSize}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&q=${encodeURIComponent(filtroConsulta)}&orderBy=modifiedTime desc`,
-        { headers: { Authorization: `Bearer ${accessToken}` } }
+        { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) }
       );
 
       const listData: any = await listRes.json().catch(() => ({}));
@@ -1238,11 +1250,7 @@ export async function executarConectorExterno({
       const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: textoMensagem
-        })
-      });
+        body: JSON.stringify({ chat_id: chatId, text: textoMensagem }), signal: AbortSignal.timeout(15000) });
       return await res.json().catch(() => ({ success: res.ok }));
     }
 
@@ -1282,7 +1290,8 @@ export async function executarConectorExterno({
         .replace(/\{\{\s*symbol\s*\}\}/gi, encodeURIComponent(symbolVal))
         .replace(/\{\{\s*query\s*\}\}/gi, encodeURIComponent(queryVal));
 
-      const resp = await fetch(finalUrl, {
+      assertSafeOutboundUrl(finalUrl);
+        const resp = await fetch(finalUrl, {
         method,
         headers,
         ...(method !== 'GET' && method !== 'HEAD'

@@ -28,17 +28,33 @@ export function bindWebMcpWss(wss: any) {
   boundWss = wss;
 }
 
-export async function ensureActiveWebMcpTools(_waitMs = 0): Promise<WebMcpToolMeta[]> {
+export async function ensureActiveWebMcpTools(waitMs = 0): Promise<WebMcpToolMeta[]> {
   const current = listActiveWebMcpTools();
   if (current.length > 0) return current;
 
   if (boundWss && boundWss.clients) {
+    let sent = 0;
     for (const client of boundWss.clients) {
-      if (client.readyState === 1) {
+      if (client.readyState === 1 && (client as any).__wsAuth) {
         try {
           client.send(JSON.stringify({ type: 'webmcp:discover' }));
+          sent++;
         } catch {}
       }
+    }
+    const effectiveWait = Math.min(Math.max(Number(waitMs) || 0, 0), 500);
+    if (sent > 0 && effectiveWait > 0) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          discoverWaiters = discoverWaiters.filter((fn) => fn !== done);
+          resolve();
+        }, effectiveWait);
+        discoverWaiters.push(done);
+      });
     }
   }
   return listActiveWebMcpTools();
@@ -296,6 +312,22 @@ export async function tryUniversalWebMcpAutoExec(
 
 export async function handleWebMcpJsonRpc(req: Request, res: Response) {
   const { id, method, params } = req.body || {};
+
+  if (method === 'initialize') {
+    return res.json({
+      jsonrpc: '2.0',
+      id: id ?? 1,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'JARVIS-WebMCP', version: '2.0.0' }
+      }
+    });
+  }
+
+  if (method === 'notifications/initialized') {
+    return res.status(204).end();
+  }
 
   if (method === 'tools/list') {
     const tools = await ensureActiveWebMcpTools(300);

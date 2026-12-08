@@ -10,15 +10,32 @@ let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let listenersBound = false;
 
+function getStoredJwt(): string {
+  try {
+    const keys = ['jarvis_token', 'jarvis_jwt', 'auth_token', 'token'];
+    for (const k of keys) {
+      const v = String(localStorage.getItem(k) || '').trim();
+      if (v && v.split('.').length === 3) return v;
+    }
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const v = String(localStorage.getItem(k) || '').trim();
+      if (v.startsWith('eyJ') && v.split('.').length === 3) return v;
+    }
+  } catch {}
+  return '';
+}
+
 function getWsUrl(): string {
   const isCapacitor =
     window.location.protocol === 'capacitor:' ||
     (window.location.hostname === 'localhost' && !window.location.port);
-  if (isCapacitor) {
-    return 'wss://163.176.111.18/ws';
-  }
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws`;
+  const base = isCapacitor
+    ? 'wss://163.176.111.18.sslip.io/ws'
+    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+  const jwt = getStoredJwt();
+  return jwt ? `${base}?token=${encodeURIComponent(jwt)}` : base;
 }
 
 function syncToolsWithBackend() {
@@ -28,8 +45,10 @@ function syncToolsWithBackend() {
     description,
     inputSchema
   }));
+  const jwt = getStoredJwt();
   socket.send(JSON.stringify({
     type: 'webmcp:register',
+    token: jwt || undefined,
     visible: document.visibilityState === 'visible',
     url: window.location.pathname,
     tools
@@ -82,22 +101,30 @@ function connectBridgeSocket() {
             return;
           }
 
-          const result = await tool.execute(msg.arguments || {});
-          socket?.send(JSON.stringify({
-            type: 'webmcp:result',
-            callId: msg.callId,
-            result
-          }));
+          try {
+            const result = await tool.execute(msg.arguments || {});
+            socket?.send(JSON.stringify({
+              type: 'webmcp:result',
+              callId: msg.callId,
+              result
+            }));
+          } catch (execErr: any) {
+            socket?.send(JSON.stringify({
+              type: 'webmcp:result',
+              callId: msg.callId,
+              error: execErr?.message || String(execErr)
+            }));
+          }
         }
       } catch (err: any) {
-        console.error('[WebMCP] Falha na execução:', err);
+        console.error('[WebMCP] Falha ao processar mensagem:', err);
       }
     };
 
     socket.onclose = () => {
       socket = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connectBridgeSocket, 2000);
+      reconnectTimer = setTimeout(connectBridgeSocket, 2500);
     };
   } catch (err) {
     console.warn('[WebMCP] Erro ao abrir WebSocket:', err);

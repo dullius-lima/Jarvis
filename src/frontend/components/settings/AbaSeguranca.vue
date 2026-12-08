@@ -111,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { reactive, ref, onMounted } from 'vue';
 
 const formularioSeguranca = reactive({
   currentEmail: localStorage.getItem('jarvis_authenticated_email') || 'matheus_dulius@hotmail.com',

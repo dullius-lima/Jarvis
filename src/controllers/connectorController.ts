@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import { pool } from '../config/database.js';
 import { executeExternalConnector } from '../services/integrationService.js';
 import { assertSafeOutboundUrl } from '../services/ssrfGuard.js';
+import { listMcpServerTools } from '../services/mcpClientService.js';
 
 export const DEFAULT_CONNECTORS = [
   {
@@ -548,7 +549,8 @@ export async function testExternalConnector(req: Request, res: Response) {
         signal: AbortSignal.timeout(10000)
       });
 
-      const haData: any = await haRes.json().catch(async () => ({ raw: await haRes.text() }));
+      const haRaw = await haRes.text();
+      let haData: any; try { haData = JSON.parse(haRaw); } catch { haData = { raw: haRaw }; }
       if (!haRes.ok) {
         return res.status(200).json({
           success: false,
@@ -606,7 +608,7 @@ export async function testExternalConnector(req: Request, res: Response) {
         cfg.api_key ||
         cfg.auth_token ||
         process.env.EVOLUTION_API_KEY ||
-        'jarvis-evolution-secret-2026'
+        ''
       ).trim();
 
       // Dispara o POST diretamente para a rota /message/sendText/{instancia}
@@ -662,52 +664,23 @@ export async function testExternalConnector(req: Request, res: Response) {
       const targetMcpUrl = String(b.endpoint_url || b.url || b.base_url || cfg.endpoint_url || cfg.url || cfg.base_url || "").trim();
 
       if (pKey.includes("mcp") || targetMcpUrl.toLowerCase().includes("/mcp")) {
-        const finalUrl = targetMcpUrl || "http://localhost:8010/mcp";
-        const mcpHeaders: Record<string, string> = {
-          "Content-Type": "application/json",
-          "Accept": "application/json, text/event-stream"
-        };
+        const finalUrl = targetMcpUrl || (pKey.includes("webmcp") ? "http://localhost:3333/api/v1/webmcp/mcp" : "http://localhost:8010/mcp");
+        const mcpHeaders: Record<string, string> = {};
         const tokenVal = cleanIncomingConnectorSecret(b.auth_token || b.api_key || b.token || "") || apiKey;
         if (tokenVal && !tokenVal.includes("••")) {
           mcpHeaders["Authorization"] = tokenVal.startsWith("Bearer ") ? tokenVal : `Bearer ${tokenVal}`;
         }
-
-        assertSafeOutboundUrl(finalUrl);
-        const mcpRes = await fetch(finalUrl, {
-          method: "POST",
-          headers: mcpHeaders,
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: Date.now(),
-            method: "tools/list",
-            params: {}
-          }),
-          signal: AbortSignal.timeout(10000)
-        });
-
-        const rawBody = await mcpRes.text();
-        let parsed: any = null;
-        try {
-          const sseLine = rawBody.split("\n").find(l => l.startsWith("data: "))?.replace(/^data:\s*/, "") || rawBody;
-          parsed = JSON.parse(sseLine);
-        } catch {
-          parsed = { raw: rawBody };
-        }
-
-        if (!mcpRes.ok || parsed?.error) {
-          return res.status(200).json({
-            success: false,
-            error: `Erro MCP (HTTP ${mcpRes.status}): ${parsed?.error?.message || rawBody.slice(0, 180)}`
-          });
-        }
-
-        const tools = parsed?.result?.tools || [];
+        const tools = await listMcpServerTools(finalUrl, mcpHeaders, 10000, pKey, true);
         const toolNames = tools.map((t: any) => t.name).join(", ");
+        if (providerKey) {
+          await pool.query("UPDATE external_connectors SET last_tested_at = NOW() WHERE LOWER(provider_key) = $1;", [providerKey]).catch(() => {});
+        }
         return res.status(200).json({
           success: true,
-          status: mcpRes.status,
+          status: 200,
+          latencyMs: Date.now() - startTime,
           message: `🟢 Servidor MCP online! ${tools.length} tool(s) detectada(s)${toolNames ? ": " + toolNames : "."}`,
-          data: parsed?.result || parsed
+          data: { tools }
         });
       }
     }
@@ -757,7 +730,8 @@ export async function testExternalConnector(req: Request, res: Response) {
 
     assertSafeOutboundUrl(finalUrl);
     const response = await fetch(finalUrl, fetchOptions);
-    const data = await response.json().catch(async () => ({ text: await response.text() }));
+    const respRaw = await response.text();
+    let data: any; try { data = JSON.parse(respRaw); } catch { data = { text: respRaw }; }
 
     if (providerKey) {
       await pool

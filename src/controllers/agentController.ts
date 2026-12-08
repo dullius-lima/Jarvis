@@ -1,3 +1,4 @@
+import { assertSafeOutboundUrl } from '../services/ssrfGuard.js';
 import { executeDeterministicCode } from '../services/agents/codeRuntimeSdk.js';
 // src/controllers/agentController.ts
 import { Request, Response } from 'express';
@@ -196,9 +197,11 @@ export async function executeSingleAgentLogic(
       customHeaders['Authorization'] = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
     }
 
+    assertSafeOutboundUrl(resolvedUrl);
     const fetchOptions: RequestInit = {
       method,
-      headers: customHeaders
+      headers: customHeaders,
+      signal: AbortSignal.timeout(15000)
     };
 
     if (method !== 'GET' && method !== 'HEAD') {
@@ -900,7 +903,7 @@ export async function handleGlobalWebhookTrigger(req: Request, res: Response) {
 
     const execucoes = await Promise.allSettled(
       agentsRes.rows.map((agent: any) =>
-        executeSingleAgentLogic(agent, payload, 'production')
+        runAgentPipelineWithWaitSupport(agent, payload, 'production', 'webhook_global')
       )
     );
 
@@ -910,7 +913,7 @@ export async function handleGlobalWebhookTrigger(req: Request, res: Response) {
         agent: agent.name,
         slug: agent.slug,
         status: exec.status === 'fulfilled' ? 'SUCCESS' : 'FAILED',
-        output: exec.status === 'fulfilled' ? exec.value.output : (exec as PromiseRejectedResult).reason?.message
+        output: exec.status === 'fulfilled' ? (exec.value.finalOutput ?? exec.value.waitState ?? exec.value) : (exec as PromiseRejectedResult).reason?.message
       };
     });
 

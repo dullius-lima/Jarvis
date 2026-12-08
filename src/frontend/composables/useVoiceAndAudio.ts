@@ -52,6 +52,20 @@ export function useVoiceAndAudio(
   let userPrefs: JarvisAudioPrefs = { ...DEFAULT_PREFS };
   let activeTranscriptCallback: ((text: string) => void) | null = null;
 
+
+  function buildClientAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    const h: Record<string, string> = { ...extra };
+    try {
+      const jwt = localStorage.getItem('jarvis_auth_jwt_token') || localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '';
+      if (jwt) h['Authorization'] = `Bearer ${jwt}`;
+      const devId = localStorage.getItem('jarvis_paired_device_id') || '';
+      const devTok = localStorage.getItem('jarvis_paired_device_token') || '';
+      if (devId) h['x-device-id'] = devId;
+      if (devTok) h['x-device-token'] = devTok;
+    } catch {}
+    return h;
+  }
+
   function loadCachedPrefs() {
     try {
       const raw = localStorage.getItem('jarvis_user_prefs');
@@ -83,7 +97,7 @@ export function useVoiceAndAudio(
   async function syncFrontendAudioPrefs() {
     loadCachedPrefs();
     try {
-      const res = await fetch('/api/v1/preferences');
+      const res = await fetch('/api/v1/preferences', { headers: buildClientAuthHeaders() });
       const data = await res.json();
       if (data?.success && data?.data) {
         userPrefs = { ...DEFAULT_PREFS, ...data.data };
@@ -109,23 +123,33 @@ export function useVoiceAndAudio(
 
   function ensureAudioUnlocked() {
     if (audioUnlocked) return;
-    audioUnlocked = true;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
         const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') ctx.resume();
-        setTimeout(() => ctx.close().catch(() => {}), 200);
+        const finish = () => {
+          if (ctx.state === 'running') audioUnlocked = true;
+          if (ctx.state !== 'closed') ctx.close().catch(() => {});
+        };
+        if (ctx.state === 'suspended') {
+          ctx.resume().then(finish).catch(() => {
+            if (ctx.state !== 'closed') ctx.close().catch(() => {});
+          });
+        } else {
+          finish();
+        }
+      } else {
+        audioUnlocked = true;
       }
       if ('speechSynthesis' in window) window.speechSynthesis.resume();
     } catch {}
   }
 
   function setupAudioUnlockListener() {
-    ensureAudioUnlocked();
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', ensureAudioUnlocked, { once: true });
       window.addEventListener('touchstart', ensureAudioUnlocked, { once: true });
+      window.addEventListener('keydown', ensureAudioUnlocked, { once: true });
     }
   }
 
@@ -266,11 +290,72 @@ export function useVoiceAndAudio(
     playNextStreamChunk();
   }
 
-  function initVoiceStreamSocket() {
-    if (typeof window === 'undefined' || voiceStreamWs) return;
+  let voiceStreamReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let isVoiceStreamDisposed = false;
+
+  function getStoredVoiceJwt(): string {
     try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      voiceStreamWs = new WebSocket(`${proto}//${window.location.host}`);
+      const keys = ['jarvis_auth_jwt_token', 'jarvis_jwt_token', 'jarvis_auth_token', 'jarvis_token', 'token'];
+      for (const k of keys) {
+        const v = String(localStorage.getItem(k) || '').trim();
+        if (v && v.split('.').length === 3) return v;
+      }
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = String(localStorage.getItem(k) || '').trim();
+        if (v.startsWith('eyJ') && v.split('.').length === 3) return v;
+      }
+    } catch {}
+    return '';
+  }
+
+  function buildVoiceWsUrl(jwt: string): string {
+    const isCapacitor =
+      window.location.protocol === 'capacitor:' ||
+      (window.location.hostname === 'localhost' && !window.location.port);
+    const base = isCapacitor
+      ? 'wss://163.176.111.18.sslip.io/ws'
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+    return `${base}?token=${encodeURIComponent(jwt)}`;
+  }
+
+  function closeVoiceStreamSocket() {
+    if (voiceStreamReconnectTimer) {
+      clearTimeout(voiceStreamReconnectTimer);
+      voiceStreamReconnectTimer = null;
+    }
+    if (voiceStreamWs) {
+      try {
+        voiceStreamWs.onclose = null;
+        voiceStreamWs.close();
+      } catch {}
+      voiceStreamWs = null;
+    }
+  }
+
+  function initVoiceStreamSocket() {
+    if (typeof window === 'undefined' || isVoiceStreamDisposed) return;
+    if (voiceStreamWs && (voiceStreamWs.readyState === WebSocket.OPEN || voiceStreamWs.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    const jwt = getStoredVoiceJwt();
+    if (!jwt) {
+      if (voiceStreamReconnectTimer) clearTimeout(voiceStreamReconnectTimer);
+      voiceStreamReconnectTimer = setTimeout(initVoiceStreamSocket, 2500);
+      return;
+    }
+
+    try {
+      voiceStreamWs = new WebSocket(buildVoiceWsUrl(jwt));
+
+      voiceStreamWs.onopen = () => {
+        try {
+          voiceStreamWs?.send(JSON.stringify({ type: 'auth', token: jwt }));
+        } catch {}
+      };
+
       voiceStreamWs.onmessage = (ev) => {
         try {
           const parsed = JSON.parse(ev.data);
@@ -280,11 +365,17 @@ export function useVoiceAndAudio(
           }
         } catch {}
       };
+
       voiceStreamWs.onclose = () => {
         voiceStreamWs = null;
-        setTimeout(initVoiceStreamSocket, 4000);
+        if (!isVoiceStreamDisposed) {
+          if (voiceStreamReconnectTimer) clearTimeout(voiceStreamReconnectTimer);
+          voiceStreamReconnectTimer = setTimeout(initVoiceStreamSocket, 3500);
+        }
       };
-    } catch {}
+    } catch {
+      voiceStreamWs = null;
+    }
   }
   initVoiceStreamSocket();
 
@@ -329,7 +420,7 @@ export function useVoiceAndAudio(
     try {
       const res = await fetch('/api/v1/audio/speak', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildClientAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text: cleanText, mode: 'auto' })
       });
       const data = await res.json();
@@ -520,6 +611,8 @@ export function useVoiceAndAudio(
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('jarvis-prefs-updated', handlePrefsEvent);
     window.addEventListener('storage', loadCachedPrefs);
+    window.addEventListener('storage', initVoiceStreamSocket);
+    window.addEventListener('focus', initVoiceStreamSocket);
     syncFrontendAudioPrefs().finally(() => {
       if (!userPrefs.push_to_talk_only) {
         setTimeout(() => startContinuousVigilance(false), 350);
@@ -530,7 +623,11 @@ export function useVoiceAndAudio(
   onUnmounted(() => {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('jarvis-prefs-updated', handlePrefsEvent);
+    isVoiceStreamDisposed = true;
+    closeVoiceStreamSocket();
     window.removeEventListener('storage', loadCachedPrefs);
+    window.removeEventListener('storage', initVoiceStreamSocket);
+    window.removeEventListener('focus', initVoiceStreamSocket);
     stopContinuousVigilance();
   });
 

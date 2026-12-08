@@ -35,7 +35,8 @@ import {
   createRateLimiter,
   validateWebhookIngress,
   requireWebhookAuth,
-  requireDownloadAuth
+  requireDownloadAuth,
+  timingSafeEqualStr
 } from './middlewares/securityMiddleware.js';
 
 import { pool, testConnection } from './config/database.js';
@@ -173,8 +174,8 @@ app.use(cors({
   credentials: true
 }));
 
-const heavyJson = express.json({ limit: '50mb' });
-const standardJson = express.json({ limit: '2mb' });
+const heavyJson = express.json({ limit: '50mb', verify: (req: any, _res, buf) => { req.rawBody = buf; } });
+const standardJson = express.json({ limit: '2mb', verify: (req: any, _res, buf) => { req.rawBody = buf; } });
 app.use((req: Request, res: Response, next: NextFunction) => {
   const isHeavy = /\/(audio|voice|vision|sensory|webhook|meetings|rag\/upload|device\/gallery-upload|device\/sync-context)/i.test(req.path);
   return (isHeavy ? heavyJson : standardJson)(req, res, next);
@@ -888,11 +889,89 @@ app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
 });
 
 app.post('/api/v1/webhook/ingress', webhookRateLimiter, requireDeviceOrJwtAuth, validateWebhookIngress, handleWebhookIngress);
+
+const waWebhookSeenIds = new Map<string, number>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, exp] of waWebhookSeenIds.entries()) if (now > exp) waWebhookSeenIds.delete(k);
+}, 5 * 60 * 1000).unref();
+
+app.post('/api/v1/webhook/whatsapp', webhookRateLimiter, async (req: Request, res: Response) => {
+  try {
+    let expectedKey = (process.env.EVOLUTION_API_KEY || '').trim();
+    if (!expectedKey) {
+      const r = await pool.query("SELECT config FROM external_connectors WHERE LOWER(provider_key) = 'whatsapp' LIMIT 1;").catch(() => ({ rows: [] as any[] }));
+      const cfg = r.rows[0]?.config || {};
+      expectedKey = String(cfg.api_key || cfg.auth_token || '').trim();
+    }
+    const providedKey = String(req.headers['apikey'] || req.headers['x-api-key'] || req.body?.apikey || '').trim();
+    if (!expectedKey || !providedKey || !timingSafeEqualStr(providedKey, expectedKey)) {
+      return res.status(401).json({ success: false, error: 'Chave Evolution API inválida.' });
+    }
+
+    const eventName = String(req.body?.event || '').toLowerCase();
+    if (eventName && eventName !== 'messages.upsert' && eventName !== 'messages_upsert') {
+      return res.status(200).json({ success: true, ignored: true, reason: 'event_ignored' });
+    }
+
+    const data = req.body?.data || {};
+    const key = data.key || {};
+    const remoteJid = String(key.remoteJid || '');
+    if (key.fromMe === true || !remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') {
+      return res.status(200).json({ success: true, ignored: true });
+    }
+
+    const msgId = String(key.id || '');
+    if (msgId) {
+      if (waWebhookSeenIds.has(msgId)) return res.status(200).json({ success: true, deduplicated: true });
+      waWebhookSeenIds.set(msgId, Date.now() + 5 * 60 * 1000);
+    }
+
+    const msgObj = data.message || {};
+    const text = String(
+      msgObj.conversation ||
+      msgObj.extendedTextMessage?.text ||
+      msgObj.imageMessage?.caption ||
+      ''
+    ).trim();
+    if (!text) return res.status(200).json({ success: true, ignored: true, reason: 'empty_text' });
+
+    const senderNumber = remoteJid.split('@')[0].replace(/\D/g, '');
+    const pushName = String(data.pushName || senderNumber || 'WhatsApp').trim();
+    res.status(200).json({ success: true, accepted: true });
+
+    (async () => {
+      try {
+        const out: any = await processarExecucaoWorkflow(pushName, text, `wa_${senderNumber}`, {
+          type: 'whatsapp_webhook',
+          inputSource: 'evolution_api',
+          senderNumber,
+          prompt: text,
+          textPrompt: text
+        });
+        const reply = String(out?.data?.response || out?.response || '').trim();
+        if (reply && senderNumber) {
+          const { executeExternalConnector } = await import('./services/integrationService.js');
+          await executeExternalConnector({
+            providerKey: 'whatsapp',
+            action: 'send_message',
+            payload: { number: senderNumber, text: reply }
+          });
+        }
+      } catch (err: any) {
+        console.error('[Webhook WhatsApp] Falha no processamento:', err?.message || err);
+      }
+    })();
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro interno' });
+  }
+});
+
 app.post('/api/v1/audio/transcribe', requireDeviceOrJwtAuth, handleLocalAudioTranscribe);
-app.all('/api/v1/webhook/agents/:slug', webhookRateLimiter, requireWebhookAuth, handleAgentProductionWebhook);
-app.all('/api/v1/webhook-test/agents/:slug', webhookRateLimiter, requireWebhookAuth, handleAgentTestWebhook);
-app.all('/api/v1/webhook/global/:key', webhookRateLimiter, requireWebhookAuth, handleGlobalWebhookTrigger);
-app.all('/api/v1/webhook-test/global/:key', webhookRateLimiter, requireWebhookAuth, handleGlobalWebhookTrigger);
+app.all('/api/v1/webhook/agents/:slug', webhookRateLimiter, requireWebhookAuth, asyncWebhookQueueMiddleware, handleAgentProductionWebhook);
+app.all('/api/v1/webhook-test/agents/:slug', webhookRateLimiter, requireWebhookAuth, asyncWebhookQueueMiddleware, handleAgentTestWebhook);
+app.all('/api/v1/webhook/global/:key', webhookRateLimiter, requireWebhookAuth, asyncWebhookQueueMiddleware, handleGlobalWebhookTrigger);
+app.all('/api/v1/webhook-test/global/:key', webhookRateLimiter, requireWebhookAuth, asyncWebhookQueueMiddleware, handleGlobalWebhookTrigger);
 
 // 9. Health Check
 app.post(["/api/v1/webmcp", "/api/v1/webmcp/mcp"], requireJwtAuth, handleWebMcpJsonRpc);
@@ -1001,7 +1080,6 @@ initBrainWebSocketServer(server);
 
 app.use('/api/v1/queue', requireJwtAuth, queueRouter);
 app.use("/api/v1/vision", requireDeviceOrJwtAuth, visionAccessRoutes);
-app.use("/api/v1/webhook", asyncWebhookQueueMiddleware);
 app.post('/api/v1/queue/enqueue', requireJwtAuth, async (req, res) => {
   try {
     const { jobType, payload, priority, delaySeconds } = req.body || {};
