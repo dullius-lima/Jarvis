@@ -350,6 +350,33 @@ export async function initializeDatabaseSchema() {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_conduct_active ON jarvis_conduct_lessons(is_active, outcome_type);
+  ALTER TABLE knowledge_nodes ADD COLUMN IF NOT EXISTS embedding ${embeddingColumnType};
+  CREATE TABLE IF NOT EXISTS jarvis_chat_archive (
+    id SERIAL PRIMARY KEY,
+    original_id BIGINT UNIQUE,
+    session_id VARCHAR(120) NOT NULL,
+    role VARCHAR(30) NOT NULL,
+    content TEXT NOT NULL,
+    original_created_at TIMESTAMPTZ,
+    archived_at TIMESTAMPTZ DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_chat_archive_session ON jarvis_chat_archive(session_id, original_created_at);
+  CREATE TABLE IF NOT EXISTS training_dataset_pairs (
+    id SERIAL PRIMARY KEY,
+    session_id VARCHAR(120) NOT NULL,
+    domain VARCHAR(60) DEFAULT 'geral',
+    user_prompt TEXT NOT NULL,
+    assistant_response TEXT NOT NULL,
+    rejected_response TEXT,
+    executed_tools JSONB DEFAULT '[]'::jsonb,
+    agent_slug VARCHAR(120) DEFAULT 'jarvis_core',
+    rota_completa TEXT DEFAULT '',
+    quality_score SMALLINT DEFAULT 0,
+    feedback_type VARCHAR(20) DEFAULT 'neutral',
+    trainable BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_training_pairs_trainable ON training_dataset_pairs(trainable, domain, created_at DESC);
     `);
 
     // Índice vetorial HNSW para busca semântica rápida (O(log N))
@@ -449,11 +476,8 @@ export async function salvarMemoriaClassificada(params: {
   }
 
   if (tipo_memoria === 'longo_prazo') {
-    await pool.query(
-      `INSERT INTO vector_documents (title, content, category)
-       VALUES ($1, $2, 'permanente');`,
-      [titulo, conteudo]
-    );
+    const { ingestDocumentToRag } = await import('../services/ragService.js');
+    await ingestDocumentToRag(conteudo, { title: titulo, category: 'permanente', source: 'salvarMemoriaClassificada' });
     return { sucesso: true, mensagem: `Fato consolidado permanentemente na memória de longo prazo: "${titulo}"` };
   }
 

@@ -1,3 +1,4 @@
+import { inferDomainFromText } from "../trainingDatasetService.js";
 import { getSessionSummary } from "../organicMemoryService.js";
 import { toolDelegarCriacaoSubagente, toolGerenciarPropostasHacker, toolGerenciarMemoria, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
 import { queryRelevantSubgraph } from "../knowledgeGraphService.js";
@@ -65,7 +66,7 @@ export async function montarContextoEConexoes(
       )
       .catch(() => ({ rows: [] as any[] })),
     pool.query(`SELECT * FROM ai_agents ORDER BY is_active DESC, id ASC;`).catch(() => ({ rows: [] as any[] })),
-    getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE ORDER BY outcome_type DESC, hit_count DESC LIMIT 10;").catch(() => ({ rows: [] as any[] }))
+    getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE AND (LOWER(COALESCE(domain, 'geral')) IN ('geral', LOWER($1))) ORDER BY CASE WHEN outcome_type='erro' THEN 0 ELSE 1 END, hit_count DESC LIMIT 12;", [inferDomainFromText(userPrompt)]).catch(() => ({ rows: [] as any[] }))
   , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] })), pool.query(`SELECT content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND content LIKE '[ALERTA%' ORDER BY id DESC LIMIT 3;`, [sessionId]).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
@@ -133,7 +134,7 @@ export async function montarContextoEConexoes(
 
   const listaRag = Array.isArray(linhasRag) ? linhasRag : (linhasRag as any)?.matches || [];
   for (const m of listaRag) {
-    if ((m.similarity ?? 1) <= 0.12) continue;
+    if ((m.similarity ?? 1) <= 0.34) continue;
     const txt = String(m.content || '').trim();
     if (txt && !seenRag.has(txt)) {
       seenRag.add(txt);
@@ -429,6 +430,62 @@ ${contextoMemoriaCompleto}`;
   tools.length = 0;
   tools.push(...toolsUnicas);
 
+  const _normQ = String(userPrompt || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const _qWords = _normQ.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  const _matchPrompt = (txt: string) => {
+    const low = String(txt || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return _qWords.some((w) => low.includes(w));
+  };
+
+  const memoryTrace: any[] = [];
+  if (historicoCronologico.length > 0) {
+    memoryTrace.push({
+      id: 'cp_sess', kind: 'memory', action: 'read', layer: 'curto_prazo',
+      layerLabel: 'Curto Prazo', color: '#38bdf8',
+      title: `Sessão (${historicoCronologico.length} msgs)`
+    });
+  }
+  const _epHits = episodicaRes.rows.filter((e: any) => _matchPrompt(`${e.titulo} ${e.conteudo}`)).slice(0, 3);
+  for (const e of _epHits) {
+    memoryTrace.push({
+      id: `mp_${e.id}`, kind: 'memory', action: 'read', layer: 'medio_prazo',
+      layerLabel: 'Médio Prazo', color: '#f59e0b',
+      title: String(e.titulo || 'Episódica').slice(0, 40)
+    });
+  }
+  const _ctHits = contatosRes.rows.filter((c: any) => _matchPrompt(`${c.nome} ${(c.apelidos || []).join(' ')}`)).slice(0, 2);
+  for (const c of _ctHits) {
+    memoryTrace.push({
+      id: `lp_ct_${c.nome}`, kind: 'memory', action: 'read', layer: 'longo_prazo',
+      layerLabel: 'Agenda (Longo Prazo)', color: '#10b981',
+      title: `Contato: ${String(c.nome).slice(0, 32)}`
+    });
+  }
+  const _ragHits = listaRag.filter((m: any) => (m.similarity ?? 0) > 0.22).slice(0, 2);
+  for (const m of _ragHits) {
+    memoryTrace.push({
+      id: `lp_${m.id || 'rag'}`, kind: 'memory', action: 'read', layer: 'longo_prazo',
+      layerLabel: 'RAG (Longo Prazo)', color: '#10b981',
+      title: String(m.title || m.content || 'Documento RAG').slice(0, 40)
+    });
+  }
+  if (subgrafoRel && String(subgrafoRel).trim().length > 0) {
+    const firstLine = String(subgrafoRel).split('\n').find((l) => l.trim().length > 2) || 'Subgrafo Relacional';
+    memoryTrace.push({
+      id: 'gr_subgrafo', kind: 'memory', action: 'read', layer: 'grafo',
+      layerLabel: 'Grafo Relacional', color: '#a855f7',
+      title: firstLine.replace(/^[-*•\s]+/, '').slice(0, 42)
+    });
+  }
+  const _condHits = licoesRes.rows.filter((l: any) => _matchPrompt(`${l.domain} ${l.conduct_rule}`)).slice(0, 1);
+  for (const l of _condHits) {
+    memoryTrace.push({
+      id: `cd_${l.domain}`, kind: 'memory', action: 'read', layer: 'conduta',
+      layerLabel: 'Conduta', color: '#eab308',
+      title: String(l.conduct_rule || 'Regra de Conduta').slice(0, 40)
+    });
+  }
+
   return {
     configuracaoCerebro,
     contextoTemporal,
@@ -440,6 +497,7 @@ ${contextoMemoriaCompleto}`;
     connectorsMap,
     validToolSlugs,
     tools,
-    promptSistemaCompleto
+    promptSistemaCompleto,
+    memoryTrace
   };
 }

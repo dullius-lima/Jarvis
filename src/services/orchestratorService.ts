@@ -1,5 +1,6 @@
 import { tryHandlePersonalAssistantFastPath, getDrivingModeInstruction } from "./personalAssistantService.js";
 import { extractOrganicMemoryPostTurn, maybeRefreshSessionSummary } from "./organicMemoryService.js";
+import { recordTrainingTurn } from "./trainingDatasetService.js";
 import { lookupSemanticRoute, learnSemanticRoute, invalidateSemanticRouteCache } from "./semanticRouteCacheService.js";
 import { validateAuthorizedDevice } from './deviceRegistryService.js';
 import { tryHandleUiControlCommand, executeDeviceUiAction } from './uiControlService.js';
@@ -1020,6 +1021,14 @@ export async function processarExecucaoWorkflow(
       brainConfig: dadosContexto.configuracaoCerebro
     }).catch(() => {});
     maybeRefreshSessionSummary(sessionId, dadosContexto.configuracaoCerebro).catch(() => {});
+  recordTrainingTurn({
+    sessionId,
+    userPrompt: userPromptOriginal,
+    assistantResponse: textoRespostaFinal,
+    executedTools,
+    agentSlug: triggeredAgentId,
+    rotaCompleta: rotaCompletaTexto
+  }).catch(() => {});
 
     emitBrainLinkEvent({
       axon_id: 'response_output',

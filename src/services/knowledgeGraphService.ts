@@ -1,4 +1,5 @@
 import { pool } from '../config/database.js';
+import { generateEmbedding, cosineSimilarity } from './ragService.js';
 
 export function normalizeEntityKey(raw: string): string {
   return String(raw || '')
@@ -84,6 +85,18 @@ export async function upsertKnowledgeTriplet(input: UpsertTripletInput) {
     [sourceKey, relationKey, targetKey, JSON.stringify(input.metadata || {})]
   );
 
+  // Vetorização assíncrona dos nós para busca semântica por sinônimos (0 ms de bloqueio)
+  Promise.allSettled([
+    (async () => {
+      const v = await generateEmbedding(`${input.source} ${input.sourceType || ''} ${JSON.stringify(input.sourceProps || {})}`, 'RETRIEVAL_DOCUMENT');
+      await pool.query(`UPDATE knowledge_nodes SET embedding = $1 WHERE entity_key = $2;`, [`[${v.join(',')}]`, sourceKey]).catch(() => {});
+    })(),
+    (async () => {
+      const v = await generateEmbedding(`${input.target} ${input.targetType || ''} ${JSON.stringify(input.targetProps || {})}`, 'RETRIEVAL_DOCUMENT');
+      await pool.query(`UPDATE knowledge_nodes SET embedding = $1 WHERE entity_key = $2;`, [`[${v.join(',')}]`, targetKey]).catch(() => {});
+    })()
+  ]).catch(() => {});
+
   return {
     success: true,
     sourceAction: existingSet.has(sourceKey) ? 'UPDATED' : 'CREATED',
@@ -104,6 +117,20 @@ export async function queryRelevantSubgraph(userPrompt: string, limit = 15): Pro
   const e1 = await pool.query(`${sel} WHERE e.source_key ILIKE ANY($1) OR e.target_key ILIKE ANY($1) OR e.relation ILIKE ANY($1) OR ${tr('s.label')} LIKE ANY($1) OR ${tr('t.label')} LIKE ANY($1) ORDER BY e.weight DESC LIMIT $2;`, [pats, limit]).catch(() => ({ rows: [] as any[] }));
   const n1 = await pool.query(`SELECT entity_key,label,entity_type,properties FROM knowledge_nodes WHERE entity_key ILIKE ANY($1) OR ${tr('label')} LIKE ANY($1) OR ${tr('properties::text')} LIKE ANY($1) ORDER BY mention_count DESC LIMIT $2;`, [pats, limit]).catch(() => ({ rows: [] as any[] }));
   const sd = new Set<string>([...e1.rows.flatMap((r: any) => [r.source_key, r.target_key]), ...n1.rows.map((n: any) => n.entity_key)]);
+  try {
+    const qVec = await generateEmbedding(userPrompt, 'RETRIEVAL_QUERY');
+    const semNodes = await pool.query(
+      `SELECT entity_key, label, entity_type, properties, embedding FROM knowledge_nodes WHERE embedding IS NOT NULL ORDER BY mention_count DESC LIMIT 120;`
+    ).catch(() => ({ rows: [] as any[] }));
+    for (const sn of semNodes.rows) {
+      let nv: number[] = [];
+      try { nv = typeof sn.embedding === 'string' && sn.embedding.startsWith('[') ? JSON.parse(sn.embedding) : []; } catch {}
+      if (nv.length === qVec.length && cosineSimilarity(qVec, nv) >= 0.56) {
+        sd.add(sn.entity_key);
+        if (!n1.rows.some((x: any) => x.entity_key === sn.entity_key)) n1.rows.push(sn);
+      }
+    }
+  } catch {}
   const e2 = sd.size ? (await pool.query(`${sel} WHERE e.source_key=ANY($1) OR e.target_key=ANY($1) ORDER BY e.weight DESC LIMIT $2;`, [[...sd].slice(0, 20), limit]).catch(() => ({ rows: [] as any[] }))).rows : [];
   const fp = (o: any) => (o && Object.keys(o).length ? ' ' + JSON.stringify(o) : '');
   return Array.from(new Set([...[...e1.rows, ...e2].map((r: any) => `- (${r.st}) ${r.sl}${fp(r.sp)} --[${r.relation}]--> (${r.tt}) ${r.tl}${fp(r.tp)}`), ...n1.rows.map((n: any) => `- (${n.entity_type}) ${n.label}${fp(n.properties)}`)])).slice(0, limit * 2).join('\n');

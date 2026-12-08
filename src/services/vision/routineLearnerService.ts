@@ -213,6 +213,15 @@ export async function mineRoutinesFromAccessEvents(options?: {
 
     await pool
       .query(
+        `INSERT INTO knowledge_nodes (entity_key, label, entity_type, properties)
+         VALUES ($1, $2, $3, '{}'::jsonb)
+         ON CONFLICT (entity_key) DO NOTHING;`,
+        [b.entityKey, b.entityLabel, b.category || 'entidade']
+      )
+      .catch(() => {});
+
+    await pool
+      .query(
         `INSERT INTO knowledge_edges (source_key, relation, target_key, weight)
          VALUES ($1, 'rotina_habitual', $2, $3)
          ON CONFLICT (source_key, relation, target_key) DO UPDATE SET

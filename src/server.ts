@@ -2,6 +2,7 @@ import { synthesizeWithRamTtsWorker, warmUpTtsWorker } from './services/ttsWorke
 import { transcribeLongMeetingAudio } from './services/meetingTranscriberService.js';
 import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
+import { getTrainingDatasetStats, saveExplicitFeedback, buildTrainingDatasetZip, listKnowledgeVaultFiles } from "./services/trainingDatasetService.js";
 import { streamTextSentencesToWs } from './services/voiceStreamService.js';
 import visionAccessRoutes from "./routes/visionAccessRoutes.js";
 import networkDiscoveryRoutes from './routes/networkDiscoveryRoutes.js';
@@ -25,7 +26,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import observabilityRoutes from './routes/observabilityRoutes.js';
 import { transcribeWithLocalWhisper } from './services/whisperLocalService.js';
-import { processarExecucaoWorkflow } from './services/orchestratorService.js';
+import { processarExecucaoWorkflow, processarExecucaoWorkflowComCache } from './services/orchestratorService.js';
 
 import {
   requireJwtAuth,
@@ -290,6 +291,32 @@ app.delete('/api/v1/memory/sessions/:sessionId', requireJwtAuth, clearSessionMem
 app.post('/api/v1/memory/promote', requireJwtAuth, async (req: Request, res: Response) => { const { ingestDocumentToRag } = await import('./services/ragService.js'); await ingestDocumentToRag(`[${req.body?.titulo || 'Permanente'}] ${req.body?.conteudo || ''}`, { category: 'permanente', source: 'painel_memoria' }); return res.json({ success: true }); });
 app.delete('/api/v1/memory/conduct/:id', requireJwtAuth, async (req: Request, res: Response) => { await pool.query('DELETE FROM jarvis_conduct_lessons WHERE id = $1;', [Number(req.params.id)]); return res.json({ success: true }); });
 app.post('/api/v1/memory/janitor/run', requireJwtAuth, async (_req: Request, res: Response) => res.json(await runMemoryJanitor()));
+app.get('/api/v1/memory/training-stats', requireJwtAuth, async (_req: Request, res: Response) => {
+  try {
+    return res.json({ success: true, data: await getTrainingDatasetStats() });
+  } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
+});
+app.post('/api/v1/memory/feedback', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const { pairId, sessionId, rating, correctedResponse } = req.body || {};
+    if (rating !== 'up' && rating !== 'down') return res.status(400).json({ success: false, error: 'rating deve ser up ou down.' });
+    return res.json(await saveExplicitFeedback({ pairId, sessionId, rating, correctedResponse }));
+  } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
+});
+app.get('/api/v1/memory/export-dataset', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const includeRaw = String(req.query.includeRawFiles || 'false') === 'true';
+    const { buffer, fileName } = await buildTrainingDatasetZip(includeRaw);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    return res.status(200).send(buffer);
+  } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
+});
+app.get('/api/v1/docs-ssh/vault/files', requireJwtAuth, async (_req: Request, res: Response) => {
+  try {
+    return res.json({ success: true, data: listKnowledgeVaultFiles() });
+  } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
+});
 app.get('/api/v1/memory/conduct', requireJwtAuth, async (_req: Request, res: Response) => { const r = await pool.query('SELECT * FROM jarvis_conduct_lessons ORDER BY outcome_type, hit_count DESC LIMIT 50;').catch(() => ({ rows: [] as any[] })); return res.json({ success: true, data: r.rows }); });
 app.get('/api/v1/memory/consolidation/candidates', requireJwtAuth, async (_req: Request, res: Response) => {
   try {
@@ -593,15 +620,53 @@ const DEFAULT_USER_PREFS = {
   mic_sensitivity: 'balanced'
 };
 
+let _cachedGroqKey = '';
+let _cachedGroqKeyAt = 0;
+
+async function getGroqApiKeyCached(): Promise<string> {
+  const envKey = (process.env.GROQ_API_KEY || '').trim();
+  if (envKey) return envKey;
+  if (_cachedGroqKey && (Date.now() - _cachedGroqKeyAt) < 300000) return _cachedGroqKey;
+  try {
+    const rKey = await pool.query("SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;");
+    const sk = rKey.rows[0]?.value?.saved_keys || {};
+    if (typeof sk.groq === 'string' && sk.groq.startsWith('gsk_')) {
+      _cachedGroqKey = sk.groq.trim();
+      _cachedGroqKeyAt = Date.now();
+      return _cachedGroqKey;
+    }
+  } catch {}
+  return '';
+}
+
+const TS_WAKE_FIX_RE = /\b(j[aá]\s*vi[su]?|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|carvis|garvis|jaires|jairbis|jarlb[iy]s?|j[aá]bi|jaips|gerbis|javascript)\b/gi;
+const TS_HALLUCINATION_RE = /^(o que [eé] o problema\??|o que [eé] isso\??|[eé],?\s*[eé]\.?|ah,?\s*ah\!?|n[aã]o [eé]\??|obrigad[oa]\.?|legendas.*|amara\.org.*|inscreva-se.*|tchau\.?|sil[eê]ncio\.?|you\.?|thank you\.?|bye\.?|am[eé]m\.?|t[aá]\.?|[.\s!?,-]+)$/i;
+
+function postCleanTranscript(raw: string): string {
+  const txt = String(raw || '').trim();
+  if (!txt) return '';
+  const words = txt.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length > 6 && new Set(words).size <= 2) return '';
+  if (TS_HALLUCINATION_RE.test(txt)) return '';
+  return txt.replace(TS_WAKE_FIX_RE, 'Jarvis').trim();
+}
+
+const _lastReplyByDevice = new Map<string, { text: string; at: number }>();
+
+function isLikelyAcousticEcho(devKey: string, heardText: string): boolean {
+  const last = _lastReplyByDevice.get(devKey);
+  if (!last || (Date.now() - last.at) > 18000) return false;
+  const clean = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ');
+  const hWords = clean(heardText).split(/\s+/).filter((w) => w.length >= 3);
+  if (hWords.length < 2) return false;
+  const rSet = new Set(clean(last.text).split(/\s+/).filter((w) => w.length >= 3));
+  let hits = 0;
+  for (const w of hWords) if (rSet.has(w)) hits++;
+  return (hits / hWords.length) >= 0.55;
+}
+
 async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ text: string; engine: string }> {
-  let groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (!groqKey) {
-    try {
-      const rKey = await pool.query("SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;");
-      const sk = rKey.rows[0]?.value?.saved_keys || {};
-      if (typeof sk.groq === 'string' && sk.groq.startsWith('gsk_')) groqKey = sk.groq.trim();
-    } catch {}
-  }
+  const groqKey = await getGroqApiKeyCached();
   if (groqKey) {
     try {
       const cleanB64 = audioBase64.replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
@@ -628,7 +693,7 @@ async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ tex
         clearTimeout(t);
         if (r.ok) {
           const j: any = await r.json();
-          const txt = String(j?.text || '').trim();
+          const txt = postCleanTranscript(String(j?.text || ''));
           if (txt) return { text: txt, engine: 'groq-whisper-large-v3-turbo' };
         }
       }
@@ -637,106 +702,122 @@ async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ tex
   const whisperModel = process.env.WHISPER_MODEL_SIZE || 'base';
   const trJson = await transcribeWithLocalWhisper(audioBase64, whisperModel);
   if (!trJson?.text && trJson?.error) console.warn('⚠️ [VoiceTurn/Whisper]:', trJson.error);
-  return { text: String(trJson?.text || '').trim(), engine: trJson?.engine || 'faster-whisper-local' };
+  return { text: postCleanTranscript(String(trJson?.text || '')), engine: trJson?.engine || 'faster-whisper-local' };
 }
 
 app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
   try {
-    const { audioBase64, requireWakeWord, identityToken, sessionId, deviceId, deviceToken } = req.body || {};
+    const { audioBase64, requireWakeWord, identityToken, sessionId, deviceId, deviceToken, deviceName, deviceType, modelInfo } = req.body || {};
     if (!audioBase64) return res.status(400).json({ success: false, error: 'audioBase64 ausente' });
 
-    const isAdminDev = Boolean((req as any).device?.is_primary || String((req as any).device?.owner_profile || '').toLowerCase().includes('admin'));
-    if (requireWakeWord !== false && isOllamaBusy()) {
-      return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '' });
+    const authDev = (req as any).device;
+    const originDevice = authDev ? {
+      deviceId: authDev.device_id,
+      customName: authDev.custom_name,
+      deviceType: authDev.device_type || deviceType || 'phone',
+      platform: authDev.platform || 'android',
+      modelInfo: authDev.model_info || modelInfo || '',
+      ownerProfile: authDev.owner_profile || identityToken || 'Matheus-Admin',
+      isPrimary: Boolean(authDev.is_primary),
+      verified: true,
+      sourceChannel: 'android_voice_service'
+    } : {
+      deviceId: String(deviceId || 'unknown_voice_device'),
+      customName: String(deviceName || deviceId || 'Dispositivo de Voz'),
+      deviceType: String(deviceType || 'phone'),
+      platform: 'android',
+      modelInfo: String(modelInfo || ''),
+      ownerProfile: String(identityToken || 'Matheus-Admin'),
+      isPrimary: Boolean((req as any).user?.role === 'admin'),
+      verified: Boolean((req as any).user),
+      sourceChannel: 'voice_turn'
+    };
+
+    const isAdminDev = Boolean(originDevice.isPrimary || String(originDevice.ownerProfile || '').toLowerCase().includes('admin'));
+    const hasGroq = Boolean(await getGroqApiKeyCached());
+    if (requireWakeWord !== false && !hasGroq && isOllamaBusy()) {
+      return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '', originDevice });
     }
+
     const rawWavBuf = Buffer.from(String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, ''), 'base64');
     const isRawWav = rawWavBuf.length >= 4 && rawWavBuf.toString('utf8', 0, 4) === 'RIFF';
-    if (rawWavBuf.length < (isRawWav ? 6000 : 1200)) return res.json({ success: true, woke: false, transcript: '', reply: '' });
+    if (rawWavBuf.length < (isRawWav ? 6000 : 1200)) return res.json({ success: true, woke: false, transcript: '', reply: '', originDevice });
+
     const tr = await transcribeFastWithGroqOrLocal(String(audioBase64));
     const transcript = tr.text;
     const normCheck = transcript.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const quickWake = /\b(jarvis|javis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|jar\s*vis|ja\s*vis)\b/.test(normCheck);
+    const quickWake = /\b(jarvis|javis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|carvis|garvis|jar\s*vis|ja\s*vis)\b/.test(normCheck);
+
     let bio: any = null;
     if (transcript && (requireWakeWord === false || quickWake)) {
-      bio = await runCpuBoundTask('bio', () => identifySpeaker(String(audioBase64), {
-        trustedAdminChannel: isAdminDev,
-        hasWakeWord: quickWake
-      })).catch(() => null);
-    }
-    console.log(`[VoiceTurn | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'skip'})`);
-
-    const __ultFala = (globalThis as any).__ultimaFalaJarvis;
-    const __txtOuvido = String(transcript || '').trim();
-    const __ignorarEcoJarvis = __ultFala && (Date.now() - __ultFala.at < 15000) && __txtOuvido.length > 8 && (
-      __ultFala.text.toLowerCase().includes(__txtOuvido.toLowerCase().slice(0, 28)) ||
-      __txtOuvido.toLowerCase().includes(__ultFala.text.toLowerCase().slice(0, 28))
-    );
-    if (__ignorarEcoJarvis) {
-      console.log('🔇 [VoiceTurn] Eco da própria fala do JARVIS descartado.');
-      return res.status(200).json({ success: true, ignored: true, reason: 'acoustic_echo' });
+      bio = await Promise.race([
+        runCpuBoundTask('bio', () => identifySpeaker(String(audioBase64), {
+          trustedAdminChannel: isAdminDev,
+          hasWakeWord: quickWake
+        })).catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), 700))
+      ]);
     }
 
+    console.log(`[VoiceTurn | ${originDevice.customName} (${originDevice.deviceType}) | ${tr.engine}] Ouviu: "${transcript}" (Bio: ${bio ? `${bio.name}:${bio.confidence}` : 'fast-skip'})`);
 
-    if (!transcript) return res.json({ success: true, woke: false, transcript: '', reply: '' });
-
-    const norm = transcript.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const hasWake = /\b(jarvis|javis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|jar\s*vis|ja\s*vis)\b/.test(norm);
-    if (requireWakeWord !== false && !hasWake) {
-      return res.json({ success: true, woke: false, transcript, reply: '' });
+    const echoKey = originDevice.deviceId || sessionId || 'global';
+    if (transcript && isLikelyAcousticEcho(echoKey, transcript)) {
+      console.log(`🔇 [VoiceTurn | ${originDevice.customName}] Eco acústico descartado.`);
+      return res.status(200).json({ success: true, ignored: true, reason: 'acoustic_echo', originDevice });
     }
 
-    // Modo aberto: responde a todos, apenas identifica o locutor cadastrado);
-        const cleanPrompt = transcript
-      .replace(/^(oi|olá|ola|ei|hey|ok|fala|e\s*a[ií])?[,\s.-]*(jarvis|j[aá]vis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|j\.a\.r\.v\.i\.s\.?)\s*[,\s.:!?-]*/i, '')
+    if (!transcript) return res.json({ success: true, woke: false, transcript: '', reply: '', originDevice });
+
+    if (requireWakeWord !== false && !quickWake) {
+      return res.json({ success: true, woke: false, transcript, reply: '', originDevice });
+    }
+
+    const cleanPrompt = transcript
+      .replace(/^(oi|olá|ola|ei|e|hey|ok|fala|e\s*a[ií])?[,\s.-]*(jarvis|j[aá]vis|jarves|jaives|javes|iarvis|yarvis|djarvis|jarbas|carvis|garvis|j\.a\.r\.v\.i\.s\.?)\s*[,\s:!?-]*/i, '')
       .trim();
     if (!cleanPrompt) {
-      return res.json({ success: true, woke: true, transcript, reply: '' });
+      return res.json({ success: true, woke: true, transcript, reply: '', originDevice });
     }
 
     const resolvedIdentity =
       bio && bio.identified
         ? (bio.role === 'admin' ? `${bio.name}-Admin` : bio.name)
-        : ((req as any).device?.owner_profile || identityToken || 'Matheus-Admin');
+        : (originDevice.ownerProfile || identityToken || 'Matheus-Admin');
 
-    const ingJson: any = await processarExecucaoWorkflow(
+    const ingJson: any = await processarExecucaoWorkflowComCache(
       resolvedIdentity,
       cleanPrompt,
       sessionId || 'sess_main_admin',
       {
         type: 'voice_or_text',
         inputSource: 'android_voice_service',
-        deviceId: (req as any).device?.device_id || deviceId || '',
+        deviceId: originDevice.deviceId,
         deviceToken: deviceToken || '',
+        originDevice,
         speakerName: bio?.identified ? bio.name : undefined,
         prompt: cleanPrompt,
         textPrompt: cleanPrompt
       }
     );
+
     const reply = String(ingJson?.data?.response || ingJson?.response || 'Pronto.').trim();
-    if (reply) (globalThis as any).__ultimaFalaJarvis = { text: reply, at: Date.now() };
+    if (reply) _lastReplyByDevice.set(echoKey, { text: reply, at: Date.now() });
 
     let replyAudioB64 = '';
     if (reply) {
       try {
-        const localBase = `http://127.0.0.1:${PORT}`;
-        const ctrlTts = new AbortController();
-        const timerTts = setTimeout(() => ctrlTts.abort(), 18000);
-        const spResp = await fetch(`${localBase}/api/v1/audio/speak`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.INTERNAL_API_KEY || '' },
-          body: JSON.stringify({ text: reply }),
-          signal: ctrlTts.signal
-        });
-        clearTimeout(timerTts);
-        const spJson: any = await spResp.json().catch(() => ({}));
-        replyAudioB64 = String(spJson?.audioBase64 || '');
+        const ttsOut = await synthesizeWithRamTtsWorker(reply);
+        if (ttsOut?.success && ttsOut?.audioBase64) {
+          replyAudioB64 = String(ttsOut.audioBase64);
+        }
       } catch (ttsErr: any) {
-        console.warn('[VoiceTurn] Falha/timeout no TTS da VM (usará fallback Android):', ttsErr?.message || ttsErr);
+        console.warn('[VoiceTurn] Falha no TTS em RAM (usará fallback Android):', ttsErr?.message || ttsErr);
       }
     }
 
-    console.log(`[VoiceTurn] Respondendo (${reply.length} chars | MP3: ${replyAudioB64.length} b64): "${reply.slice(0, 120)}"`);
-    return res.json({ success: true, woke: true, transcript, reply, audioBase64: replyAudioB64 });
+    console.log(`[VoiceTurn | ${originDevice.customName}] Respondendo (${reply.length} chars | MP3: ${replyAudioB64.length} b64): "${reply.slice(0, 120)}"`);
+    return res.json({ success: true, woke: true, transcript, reply, audioBase64: replyAudioB64, originDevice });
   } catch (e: any) {
     console.error('[VoiceTurn] Erro:', e?.message || e);
     return res.status(500).json({ success: false, error: e?.message || 'Erro interno' });

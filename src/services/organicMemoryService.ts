@@ -3,6 +3,7 @@ import { getCentralBrainConfig } from './orchestrator/brainConfigAndUtils.js';
 import { callOpenAICompatibleLLM } from './orchestrator/llmAndPipelineRunner.js';
 import { executarGerenciamentoMemoria } from './orchestrator/brainMetaTools.js';
 import { upsertKnowledgeTriplet } from './knowledgeGraphService.js';
+import { recordConductLesson } from './conductMemoryService.js';
 
 let schemaEnsured = false;
 const lastExtractAtBySession = new Map<string, number>();
@@ -37,7 +38,8 @@ export async function getSessionSummary(sessionId: string): Promise<string> {
 
 function shouldRunOrganicExtraction(userPrompt: string, executedTools: string[]): boolean {
   const txt = String(userPrompt || '').trim();
-  if (txt.length < 22 || txt.length > 1500) return false;
+  const ehCorrecaoCurta = /\b(n[aã]o me chame|prefiro que|errou|errado|corrigindo|n[aã]o fa[cç]a|nunca fa[cç]a|sempre responda|seja mais|fale mais|mais direto|mais resumido)\b/i.test(txt);
+  if ((txt.length < 22 && !ehCorrecaoCurta) || txt.length < 10 || txt.length > 1500) return false;
 
   // Se o turno já chamou qualquer ferramenta de memória/grafo/persona, não duplica
   const memTools = new Set([
@@ -56,7 +58,7 @@ function shouldRunOrganicExtraction(userPrompt: string, executedTools: string[])
 
   // Sinais orgânicos de médio prazo (projetos, compras, pendências, hábitos) ou grafo (pessoas/locais/vínculos)
   const sinalOrganico = /\b(vou|vamos|preciso|tenho que|estou fazendo|estou planejando|projeto|reforma|viagem|or[cç]amento|comprar|lista de compras|consulta|exame|m[eé]dic[oa]|dentista|cl[ií]nica|hospital|escola|trabalho|empresa|escrit[oó]rio|minha esposa|meu filho|minha filha|minha m[aã]e|meu pai|meu irm[aã]o|minha irm[aã]|alergia|rotina|h[aá]bito|treino|toda semana|todo dia|prefiro|gosto de|moro em|endere[cç]o|carro|im[oó]vel|apartamento|casa nova)\b/i.test(txt);
-  return sinalOrganico;
+  return ehCorrecaoCurta || sinalOrganico;
 }
 
 function extractFirstJsonObject(raw: string): any | null {
@@ -104,7 +106,7 @@ export async function extractOrganicMemoryPostTurn(params: {
           role: 'system',
           content: `Você é o extrator silencioso de memória do JARVIS. Analise APENAS o que o USUÁRIO afirmou de fato.
 Retorne SOMENTE JSON válido no formato:
-{"episodic":[{"titulo":"...","conteudo":"...","categoria":"contexto_semanal|tarefa_ativa|projeto|habito","dias_validade":21}],"graph":[{"source":"...","sourceType":"pessoa|empresa|ativo|imovel|dispositivo|saude|conceito","relation":"RELACAO_EM_MAIUSCULO","target":"...","targetType":"pessoa|empresa|ativo|imovel|dispositivo|saude|conceito"}]}
+{"episodic":[{"titulo":"...","conteudo":"...","categoria":"contexto_semanal|tarefa_ativa|projeto|habito","dias_validade":21}],"graph":[{"source":"...","sourceType":"pessoa|empresa|ativo|imovel|dispositivo|saude|conceito","relation":"RELACAO_EM_MAIUSCULO","target":"...","targetType":"pessoa|empresa|ativo|imovel|dispositivo|saude|conceito"}],"conduct":[{"outcome_type":"erro|acerto","domain":"geral|financas|casa|agenda|comunicacao|saude|sistema","conduct_rule":"regra clara e permanente"}]}
 
 REGRAS ESTRITAS:
 - Na dúvida, retorne listas vazias {"episodic":[],"graph":[]}.
@@ -154,6 +156,19 @@ REGRAS ESTRITAS:
         metadata: { origem: 'organic_post_turn', sessionId }
       }).catch(() => {});
       console.log(`🕸️ [Memória Orgânica] Grafo atualizado: ${source} -[${relation}]-> ${target}`);
+    }
+
+    const conductList = Array.isArray(parsed.conduct) ? parsed.conduct.slice(0, 1) : [];
+    for (const c of conductList) {
+      const regra = String(c?.conduct_rule || '').trim();
+      if (regra.length < 8) continue;
+      await recordConductLesson({
+        outcome_type: c?.outcome_type === 'acerto' ? 'acerto' : 'erro',
+        domain: String(c?.domain || 'geral'),
+        trigger_context: userPrompt.slice(0, 140),
+        conduct_rule: regra.slice(0, 300)
+      }).catch(() => {});
+      console.log(`🎓 [Memória Orgânica] Conduta aprendida (${c?.outcome_type || 'erro'}): "${regra.slice(0, 80)}"`);
     }
   } catch (err: any) {
     console.warn('⚠️ [Memória Orgânica] Aviso silencioso:', err?.message || err);
@@ -245,6 +260,10 @@ export async function maybeRefreshSessionSummary(
       [sessionId, newSummary, newestSummarizedId]
     );
     console.log(`📜 [Resumo Rolante] Sessão ${sessionId} compactada (+${pendingRes.rows.length} msgs, até ID ${newestSummarizedId}).`);
+    if (force && pendingRes.rows.length >= 30) {
+      summaryInFlight.delete(sessionId);
+      await maybeRefreshSessionSummary(sessionId, cfg, true).catch(() => {});
+    }
     return true;
   } catch (err: any) {
     console.warn('⚠️ [Resumo Rolante] Aviso:', err?.message || err);

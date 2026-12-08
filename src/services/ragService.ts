@@ -277,13 +277,14 @@ export async function ingestDocument(
 export async function searchVectorDocuments(
   queryOrOptions:
     | string
-    | { queryText?: string; queryEmbedding?: number[]; matchThreshold?: number; matchCount?: number },
+    | { queryText?: string; queryEmbedding?: number[]; matchThreshold?: number; matchCount?: number; category?: string },
   limitArg: number = 5
 ): Promise<any[]> {
   const isObj = typeof queryOrOptions === 'object' && queryOrOptions !== null;
   const queryText = isObj ? String(queryOrOptions.queryText || '') : String(queryOrOptions || '');
   const limit = isObj ? Number(queryOrOptions.matchCount || limitArg) : Number(limitArg || 5);
-  const threshold = isObj ? Number(queryOrOptions.matchThreshold ?? 0.08) : 0.08;
+  const threshold = isObj ? Number(queryOrOptions.matchThreshold ?? 0.36) : 0.36;
+  const categoryFilter = isObj && queryOrOptions.category ? String(queryOrOptions.category).trim() : '';
   const customEmb = isObj ? queryOrOptions.queryEmbedding : undefined;
 
   const queryEmbedding = await resolveTextEmbedding(queryText, customEmb, 'RETRIEVAL_QUERY');
@@ -295,12 +296,18 @@ export async function searchVectorDocuments(
     try {
       const vectorLiteral = `[${queryEmbedding.join(',')}]`;
       const res = await pool.query(
-        `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
-         FROM vector_documents
-         WHERE embedding IS NOT NULL
-         ORDER BY embedding <=> $1::vector
-         LIMIT $2;`,
-        [vectorLiteral, limit * 2]
+        categoryFilter
+          ? `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
+             FROM vector_documents
+             WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) = LOWER($3)
+             ORDER BY embedding <=> $1::vector
+             LIMIT $2;`
+          : `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
+             FROM vector_documents
+             WHERE embedding IS NOT NULL
+             ORDER BY embedding <=> $1::vector
+             LIMIT $2;`,
+        categoryFilter ? [vectorLiteral, limit * 2, categoryFilter] : [vectorLiteral, limit * 2]
       );
       for (const r of res.rows) {
         merged.set(String(r.id), { ...r, similarity: Number(r.similarity || 0) });
@@ -378,7 +385,7 @@ export async function searchVectorDocuments(
   }
 
   return Array.from(merged.values())
-    .filter((item) => item.similarity >= threshold)
+    .filter((item) => (!categoryFilter || String(item.category || '').toLowerCase() === categoryFilter.toLowerCase()) && (item.similarity >= (item.metadata?.embedding_model === 'fnv1a_fallback' ? 0.14 : threshold)))
     .sort((a, b) => b.similarity - a.similarity)
     .slice(0, limit);
 }

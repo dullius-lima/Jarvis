@@ -1,5 +1,9 @@
 // src/services/documentLoaderService.ts
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import zlib from 'zlib';
+import { KNOWLEDGE_VAULT_DIR } from './trainingDatasetService.js';
 import { ingestDocument } from './ragService.js';
 import { pool } from '../config/database.js';
 
@@ -28,6 +32,44 @@ function decodeXmlEntities(text: string): string {
 /**
  * Divide um texto longo em blocos menores (chunks) com sobreposição (overlap)
  */
+
+function sanitizeVaultSlug(raw: string): string {
+  return String(raw || 'geral')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80) || 'geral';
+}
+
+function saveDocumentToVault(fileName: string, category: string, rawBuf: Buffer, cleanText: string) {
+  const safeCat = sanitizeVaultSlug(category || 'geral');
+  const safeName = sanitizeVaultSlug(fileName || 'documento.txt');
+  const catDir = path.join(KNOWLEDGE_VAULT_DIR, safeCat);
+  fs.mkdirSync(catDir, { recursive: true });
+  const sha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+  const rawPath = path.join(catDir, safeName);
+  const cleanPath = path.join(catDir, `${safeName}.clean.md`);
+  fs.writeFileSync(rawPath, rawBuf);
+  fs.writeFileSync(cleanPath, `# ${fileName}\nCategoria: ${category}\nSHA256: ${sha256}\n\n${cleanText}`, 'utf8');
+  return {
+    sha256,
+    vaultRawPath: `${safeCat}/${safeName}`,
+    vaultCleanPath: `${safeCat}/${safeName}.clean.md`
+  };
+}
+
+function detectSectionHeading(chunk: string, fallback: string): string {
+  const lines = String(chunk || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const line of lines.slice(0, 4)) {
+    if (/^#{1,4}\s+.{3,90}$/.test(line)) return line.replace(/^#+\s*/, '').trim();
+    if (/^(cap[ií]tulo|se[cç][aã]o|parte|m[oó]dulo|unidade|\d+\.\s+[A-ZÀ-Ý]).{2,90}$/i.test(line)) return line.slice(0, 90);
+    if (line.length >= 4 && line.length <= 75 && line === line.toUpperCase() && /[A-ZÀ-Ý]{3,}/.test(line) && !/^[\d\W]+$/.test(line)) return line;
+  }
+  return fallback;
+}
+
 export function splitTextIntoChunks(
   text: string,
   chunkSize = 1000,
@@ -346,13 +388,20 @@ export async function processAndIngestDocument(payload: DocumentUploadPayload) {
     replacedChunks = delRes.rowCount || 0;
   }
 
+  const rawVaultBuf = contentBase64
+    ? Buffer.from(contentBase64.replace(/^data:.*?;base64,/, ''), 'base64')
+    : Buffer.from(rawText || extractedText, 'utf8');
+  const vaultMeta = saveDocumentToVault(fileName, category, rawVaultBuf, extractedText);
+
   const chunks = splitTextIntoChunks(extractedText, chunkSize, chunkOverlap);
   const ingestedIds: number[] = [];
   let storageMode = 'pgvector';
   let embeddingModel = 'unknown';
+  let currentSection = 'Início';
 
   for (let i = 0; i < chunks.length; i++) {
-    const chunkContent = `[Documento: ${fileName} | Parte ${i + 1}/${chunks.length}]\n${chunks[i]}`;
+    currentSection = detectSectionHeading(chunks[i], currentSection);
+    const chunkContent = `[Documento: ${fileName} | Seção: ${currentSection} | Parte ${i + 1}/${chunks.length}]\n${chunks[i]}`;
     const result: any = await ingestDocument({
       content: chunkContent,
       metadata: {
@@ -361,6 +410,10 @@ export async function processAndIngestDocument(payload: DocumentUploadPayload) {
         fileName,
         fileType: ext,
         category,
+        section: currentSection,
+        sha256: vaultMeta.sha256,
+        vaultRawPath: vaultMeta.vaultRawPath,
+        vaultCleanPath: vaultMeta.vaultCleanPath,
         chunkIndex: i + 1,
         totalChunks: chunks.length,
         uploadedAt: new Date().toISOString()

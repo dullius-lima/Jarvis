@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/database.js';
 import { ingestDocumentToRag } from './ragService.js';
+import { ensureTrainingTables } from './trainingDatasetService.js';
 
 const SNAP_DIRS = [
   path.resolve(process.cwd(), 'data', 'vision_snapshots'),
@@ -22,7 +23,17 @@ export async function runMemoryJanitor() {
     photosDel: 0
   };
 
-  // 1. Limpeza de Curto Prazo (sessões descartáveis > 48h + recorte das sessões principais em 120 msgs)
+  await ensureTrainingTables().catch(() => {});
+  // 1. Arquivo Frio antes da Limpeza de Curto Prazo (nenhuma conversa é perdida para futuro treino)
+  await pool.query(`
+    INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
+    SELECT id, session_id, role, content, created_at
+    FROM jarvis_chat_memory
+    WHERE session_id LIKE 'sess_%'
+      AND session_id NOT IN ('sess_main_admin', 'main_neural_session')
+      AND created_at < NOW() - INTERVAL '48 hours'
+    ON CONFLICT (original_id) DO NOTHING;
+  `).catch(() => {});
   const r1 = await pool
     .query(`
       DELETE FROM jarvis_chat_memory
@@ -36,6 +47,19 @@ export async function runMemoryJanitor() {
   await maybeRefreshSessionSummary('sess_main_admin', undefined, true).catch(() => {});
   await maybeRefreshSessionSummary('main_neural_session', undefined, true).catch(() => {});
 
+  await pool.query(`
+    INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
+    SELECT id, session_id, role, content, created_at
+    FROM jarvis_chat_memory
+    WHERE session_id IN ('sess_main_admin', 'main_neural_session')
+      AND id NOT IN (
+        SELECT id FROM jarvis_chat_memory
+        WHERE session_id IN ('sess_main_admin', 'main_neural_session')
+        ORDER BY id DESC
+        LIMIT 120
+      )
+    ON CONFLICT (original_id) DO NOTHING;
+  `).catch(() => {});
   const rTrim = await pool
     .query(`
       DELETE FROM jarvis_chat_memory
