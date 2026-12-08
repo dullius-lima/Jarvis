@@ -109,6 +109,7 @@ export async function processarExecucaoWorkflow(
   let pipelineBranchesFinal: any[] = [];
   let passosRotaFinal: any[] = [];
   let rotaCompletaTexto = '🧠 JARVIS';
+  const memoryTraceWrites: any[] = [];
   const inicioExecucao = Date.now();
 
   try {
@@ -168,6 +169,7 @@ export async function processarExecucaoWorkflow(
         memoryStored: false,
         memoryCount: 0,
         identity: activeSpeakerName,
+        originDevice: originDev,
         sessionId,
         response: `Agora são ${_hora}, ${activeSpeakerName}.`,
         executionTimeMs: Date.now() - inicioExecucao,
@@ -205,27 +207,41 @@ export async function processarExecucaoWorkflow(
     // 2. Visão Multimodal
     const userPromptOriginal = userPrompt;
     const metadadosTurno: string[] = [];
-    const originDev = String(sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim();
-  const originToken = String(sensoryInput?.deviceToken || sensoryInput?.sensorData?.deviceToken || '').trim();
-  if (originDev) {
-    const authDev = await validateAuthorizedDevice(originDev, originToken).catch(() => null);
-    if (!authDev) {
-      
-  return {
-        success: true,
-        triggeredSuccess: true,
-        agent: 'JARVIS (Segurança de Dispositivos)',
-        agentId: 'jarvis_device_guard',
-        nodeType: 'core',
-        executedTools: [],
-        response: 'Dispositivo não autorizado. Abra o JARVIS neste aparelho e insira o Código de Acesso gerado na aba Dispositivos da conta principal.',
-        executionTimeMs: Date.now() - inicioExecucao,
-        data: null as any
+    let originDeviceMeta: any = sensoryInput?.originDevice || sensoryInput?.sensorData?.originDevice || null;
+    const originDev = String(originDeviceMeta?.deviceId || sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim();
+    const originToken = String(sensoryInput?.deviceToken || sensoryInput?.sensorData?.deviceToken || '').trim();
+    if (originDeviceMeta?.verified) {
+      metadadosTurno.push(`[ORIGEM DO CONTATO]: Dispositivo "${originDeviceMeta.customName}" (ID: ${originDeviceMeta.deviceId} | Tipo: ${originDeviceMeta.deviceType} | Plataforma: ${originDeviceMeta.platform || 'desconhecida'} | Modelo: ${originDeviceMeta.modelInfo || 'n/d'} | Perfil: ${originDeviceMeta.ownerProfile || activeSpeakerName}${originDeviceMeta.isPrimary ? ' | CONTA PRINCIPAL' : ''}).`);
+    } else if (originDev && !originDev.startsWith('web_')) {
+      const authDev = await validateAuthorizedDevice(originDev, originToken).catch(() => null);
+      if (!authDev) {
+        return {
+          success: true,
+          triggeredSuccess: true,
+          agent: 'JARVIS (Segurança de Dispositivos)',
+          agentId: 'jarvis_device_guard',
+          nodeType: 'core',
+          executedTools: [],
+          response: 'Dispositivo não autorizado. Abra o JARVIS neste aparelho e insira o Código de Acesso gerado na aba Dispositivos da conta principal.',
+          executionTimeMs: Date.now() - inicioExecucao,
+          data: null as any
+        };
+      }
+      originDeviceMeta = {
+        deviceId: authDev.device_id,
+        customName: authDev.custom_name,
+        deviceType: authDev.device_type,
+        platform: authDev.platform,
+        modelInfo: authDev.model_info,
+        ownerProfile: authDev.owner_profile,
+        isPrimary: authDev.is_primary,
+        verified: true
       };
+      metadadosTurno.push(`[ORIGEM DO CONTATO]: Dispositivo "${authDev.custom_name}" (ID: ${authDev.device_id} | Tipo: ${authDev.device_type} | Plataforma: ${authDev.platform} | Modelo: ${authDev.model_info || 'n/d'} | Perfil: ${authDev.owner_profile}${authDev.is_primary ? ' | CONTA PRINCIPAL' : ''}).`);
+    } else if (originDeviceMeta) {
+      metadadosTurno.push(`[ORIGEM DO CONTATO]: Dispositivo "${originDeviceMeta.customName}" (ID: ${originDeviceMeta.deviceId} | Tipo: ${originDeviceMeta.deviceType} | Plataforma: ${originDeviceMeta.platform || 'web'}).`);
     }
-    metadadosTurno.push(`[ORIGEM DO CONTATO]: Dispositivo "${authDev.custom_name}" (ID: ${authDev.device_id} | Tipo: ${authDev.device_type} | Perfil: ${authDev.owner_profile}${authDev.is_primary ? ' | CONTA PRINCIPAL' : ''}).`);
-  }
-  const famMatch = userPrompt.match(/^(?:jarvis[,\s]+)?(?:esse|essa|este|esta)\s+[eé]\s+(?:o\s+|a\s+|meu\s+irm[aã]o\s+|minha\s+irm[aã]\s+|meu\s+pai\s+|minha\s+m[aã]e\s+|minha\s+esposa\s+|meu\s+filho\s+|minha\s+filha\s+)?([a-zA-ZÀ-ÿ ]{2,40})$/i);
+    const famMatch = userPrompt.match(/^(?:jarvis[,\s]+)?(?:esse|essa|este|esta)\s+[eé]\s+(?:o\s+|a\s+|meu\s+irm[aã]o\s+|minha\s+irm[aã]\s+|meu\s+pai\s+|minha\s+m[aã]e\s+|minha\s+esposa\s+|meu\s+filho\s+|minha\s+filha\s+)?([a-zA-ZÀ-ÿ ]{2,40})$/i);
   if (famMatch && !/quem|que|isso|aquilo/i.test(famMatch[1])) {
     const msgFam = await promoteLastCaptureToFamiliar(famMatch[1]);
     return { success: true, triggeredSuccess: true, agent: 'JARVIS (Biometria Visual 512D)', agentId: 'jarvis_visual_bio', nodeType: 'core', executedTools: ['jarvis_visual_memory'], response: msgFam, executionTimeMs: Date.now() - inicioExecucao, data: null as any };
@@ -406,7 +422,8 @@ export async function processarExecucaoWorkflow(
 [DIRETRIZES DE DELEGAÇÃO E APRENDIZADO DO JARVIS]:
 1. DELEGAÇÃO INTELIGENTE: Em conversas naturais, continuidade de assunto ou dúvidas gerais, responda diretamente como JARVIS de forma fluida. Acione um Agente Especialista SOMENTE quando o pedido exigir ação externa real (casa, WhatsApp, e-mail, Drive, agenda, cotação ou banco) e nunca invente dados.
 2. APRENDIZADO ATIVO: Sempre que o usuário disser como deseja ser tratado, estilo de resposta (ex: "seja mais direto", "responda em tópicos") ou pedir para memorizar algo ("guarde na sua memória", "lembre-se disso"), invoque "gerenciar_memoria_cognitiva" (para fatos/tarefas/regras) ou "update_persona_and_behavior" (para tom de voz/estilo).
-3. HUMANIZAÇÃO: Fale de forma inteligente, polida, empática e objetiva em português. NUNCA gere mensagens em branco nem responda com comandos técnicos soltos.`;
+3. HUMANIZAÇÃO: Fale de forma inteligente, polida, empática e objetiva em português. NUNCA gere mensagens em branco nem responda com comandos técnicos soltos.
+4. CONSCIÊNCIA DO DISPOSITIVO DE ORIGEM: Consulte sempre [ORIGEM DO CONTATO] para saber exatamente em qual aparelho o usuário está falando agora (celular, TV, relógio, PC ou navegador). Se o usuário perguntar qual dispositivo está usando ou de onde está falando, informe o nome exato do aparelho. Para ações locais ('aqui', 'neste aparelho', 'nesta tela'), use o dispositivo de origem como alvo padrão.`;
 
     const mensagensBase = [
       { role: 'system', content: promptSistemaBlindado },
@@ -561,7 +578,7 @@ export async function processarExecucaoWorkflow(
             for (const tc of currentCalls) {
               let a: any = {};
               try { a = JSON.parse(tc.function?.arguments || '{}'); } catch {}
-              const dev = a.dispositivo || originDev || 'galaxy_s25';
+              const dev = a.dispositivo || (originDev && !originDev.startsWith('web_') ? originDev : 'galaxy_s25');
               const act = String(a.acao || 'read_screen');
               const val = String(a.valor || '');
               const pld: Record<string, any> =
@@ -659,7 +676,8 @@ export async function processarExecucaoWorkflow(
           userPrompt,
           mensagensBase
         });
-      if (Array.isArray(resultadoDespacho?.executionTrace) && resultadoDespacho.executionTrace.length > 0) {
+      if (Array.isArray((resultadoDespacho as any)?.memoryTrace)) { memoryTraceWrites.push(...(resultadoDespacho as any).memoryTrace); }
+    if (Array.isArray(resultadoDespacho?.executionTrace) && resultadoDespacho.executionTrace.length > 0) {
         for (const st of resultadoDespacho.executionTrace) {
           trilhaGlobalTurno.push({ ...st, step: trilhaGlobalTurno.length + 1 });
         }
@@ -765,6 +783,7 @@ export async function processarExecucaoWorkflow(
       triggeredAgentId = resXml.triggeredAgentId;
       triggeredNodeType = resXml.triggeredNodeType;
       executedTools = resXml.executedTools || [];
+      if (Array.isArray((resXml as any)?.memoryTrace)) { memoryTraceWrites.push(...(resXml as any).memoryTrace); }
       if (Array.isArray(resXml.executionTrace)) {
         for (const st of resXml.executionTrace) {
           trilhaGlobalTurno.push({
@@ -971,6 +990,7 @@ export async function processarExecucaoWorkflow(
     rotaCompletaTexto = pipelineBranchesFinal.length > 1
       ? '🧠 JARVIS ➔ ' + pipelineBranchesFinal.map((b: any, idx: number) => `[${idx + 1}: ${b.subRequest}] 🤖 ${b.agentName}${b.executedTools?.length ? ' ➔ 🔧 ' + b.executedTools.join(', ') : ''}`).join('  |  ')
       : ['🧠 JARVIS', ...passosRotaFinal.map((p: any) => `${p.kind === 'tool' ? '🔧' : '🤖'} ${p.name || p.slug}`)].join(' ➔ ');
+    const _memoryTraceFinal: any[] = [...(Array.isArray((dadosContexto as any)?.memoryTrace) ? (dadosContexto as any).memoryTrace : []), ...memoryTraceWrites];
     console.log('[ROTA COMPLETA]', rotaCompletaTexto);
     Promise.allSettled([
       pool.query(
@@ -983,8 +1003,8 @@ export async function processarExecucaoWorkflow(
         [
           sessionId,
           triggeredAgentName,
-          JSON.stringify({ prompt: userPrompt, identityToken: activeSpeakerName, speakerRole }),
-          JSON.stringify({ response: textoRespostaFinal, rota_completa: rotaCompletaTexto, executionTrace: passosRotaFinal,
+          JSON.stringify({ prompt: userPrompt, identityToken: activeSpeakerName, speakerRole, originDevice: originDeviceMeta }),
+          JSON.stringify({ response: textoRespostaFinal, rota_completa: rotaCompletaTexto, executionTrace: passosRotaFinal, memoryTrace: _memoryTraceFinal,
       rotaCompleta: rotaCompletaTexto}),
           tempoExecucaoMs
         ]
@@ -1019,7 +1039,7 @@ export async function processarExecucaoWorkflow(
       agentId: triggeredAgentId,
       nodeType: triggeredNodeType,
       executedTools: Array.from(new Set(executedTools)),
-      executionTrace: passosRotaFinal,
+      executionTrace: passosRotaFinal, memoryTrace: _memoryTraceFinal,
       rotaCompleta: rotaCompletaTexto,
       pipelineBranches: pipelineBranchesFinal,
       memoryStored: true,
@@ -1122,7 +1142,7 @@ export async function processarExecucaoWorkflowComCache(
     lastCacheHitBySession.delete(sessionId);
     console.log(`🧹 [Cache Semântico] Rota invalidada por feedback negativo: ${_lastHit.slug}`);
   }
-  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela)\b/i.test(userPrompt);
+  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela|qual\s+dispositivo|qual\s+aparelho|de\s+onde|neste\s+aparelho|nesse\s+aparelho|aqui)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
 
   const ehComandoComposto = /(?:,|;|\be\b|\btamb[eé]m\b|\bdepois\b)/i.test(userPrompt) && (userPrompt.match(/\b(ver|veja|olh[ae]|apag[au]|lig[au]|deslig[au]|agend[ae]|mand[ae]|envi[ae]|l[eê]|busc[au]|consult[ae]|abr[ae]|cri[ae])\w*\b/gi) || []).length >= 2;
