@@ -48,7 +48,7 @@ public class DeviceCommandExecutor {
 
     private static final String TAG = "JARVIS-MESH";
     private static final String VM_HOST = "163.176.111.18";
-    private static final String HTTP_BASE = "http://163.176.111.18";
+    private static final String HTTP_BASE = "https://163.176.111.18";
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();

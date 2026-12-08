@@ -18,7 +18,7 @@ import java.util.Scanner;
 import java.util.UUID;
 
 public class JarvisDeviceIdentity {
-    private static final String BASE_URL = "http://163.176.111.18";
+    private static final String BASE_URL = "https://163.176.111.18";
 
     public static String getDeviceType(Context ctx) {
         try {

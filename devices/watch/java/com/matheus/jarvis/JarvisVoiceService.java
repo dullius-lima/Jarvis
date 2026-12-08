@@ -24,7 +24,7 @@ import java.util.*;
 
 public class JarvisVoiceService extends Service {
     public static volatile JarvisVoiceService instance;
-    private static final String BASE = "http://163.176.111.18";
+    private static final String BASE = "https://163.176.111.18";
     private Handler mainHandler;
     private WindowManager wm;
     private EdgeGlowView glowView;
@@ -42,7 +42,7 @@ public class JarvisVoiceService extends Service {
     private volatile boolean prefSilent = false;
     private volatile boolean prefChime = true;
     private volatile int prefContinuousSec = 15;
-    private volatile float prefGain = 6.5f;
+    private volatile float prefGain = 1.8f;
 
     public static void wakeNow() {
         if (instance != null) {
@@ -131,7 +131,10 @@ public class JarvisVoiceService extends Service {
     private void prefsLoop() {
         while (running) {
             try {
+                if (!JarvisDeviceIdentity.isPaired(this)) { Thread.sleep(5000L); continue; }
                 HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/v1/preferences").openConnection();
+                c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(this));
+                c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(this));
                 c.setConnectTimeout(2500);
                 c.setReadTimeout(2500);
                 Scanner sc = new Scanner(c.getInputStream()).useDelimiter("\\A");
@@ -145,9 +148,9 @@ public class JarvisVoiceService extends Service {
                 prefChime = d.optBoolean("chime_enabled", true);
                 prefContinuousSec = d.optInt("continuous_chat_seconds", 15);
                 double sens = d.optDouble("mic_sensitivity", 1.3);
-                prefGain = 6.5f;
+                prefGain = 1.8f;
             } catch (Exception ignored) {}
-            try { Thread.sleep(3500L); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(60000L); } catch (InterruptedException ignored) {}
         }
     }
 
@@ -269,12 +272,19 @@ public class JarvisVoiceService extends Service {
             body.put("requireWakeWord", requireWake);
             body.put("identityToken", "Matheus-Admin");
             body.put("sessionId", "sess_main_admin");
+            body.put("deviceId", JarvisDeviceIdentity.getDeviceId(this));
+            body.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(this));
+            body.put("deviceName", JarvisDeviceIdentity.getCustomName(this));
+            body.put("deviceType", "watch");
+            body.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
 
             HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/v1/voice/turn").openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(this));
+            c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(this));
             c.setConnectTimeout(5000);
-            c.setReadTimeout(22000);
+            c.setReadTimeout(45000);
             c.setDoOutput(true);
             c.getOutputStream().write(body.toString().getBytes("UTF-8"));
 

@@ -37,6 +37,7 @@ public class JarvisVoiceService extends Service {
     private volatile boolean isSpeaking = false;
     private final java.util.concurrent.atomic.AtomicInteger speakSeq = new java.util.concurrent.atomic.AtomicInteger(0);
     private volatile android.media.MediaPlayer activeBargeInPlayer = null;
+    private final java.util.concurrent.ExecutorService voiceNetPool = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     public void stopSpeakingNow() {
         speakSeq.incrementAndGet();
@@ -222,7 +223,7 @@ public class JarvisVoiceService extends Service {
                     else if ("noisy".equals(sMode)) prefSensitivity = 0.9f;
                     else prefSensitivity = 1.4f;
                 }
-                prefGain = Math.max(0.75f, Math.min(1.05f, 0.72f + (prefSensitivity * 0.14f)));
+                prefGain = Math.max(1.05f, Math.min(1.75f, 0.95f + (prefSensitivity * 0.30f)));
             } catch (Exception ignored) {}
             try { Thread.sleep(30000L); } catch (InterruptedException ignored) {}
         }
@@ -267,11 +268,11 @@ public class JarvisVoiceService extends Service {
 
             try {
                 if (rec == null) {
-                    rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sr,
+                    rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
                     if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = null; Thread.sleep(400L); continue; }
                     try {
-                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(false);
+                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.getAudioSessionId()).setEnabled(true);
                         if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.getAudioSessionId()).setEnabled(true);
                         if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.getAudioSessionId()).setEnabled(true);
                     } catch (Exception ignored) {}
@@ -325,7 +326,8 @@ public class JarvisVoiceService extends Service {
                 if (rms >= threshold) consecutiveSpeechChunks++;
                 else consecutiveSpeechChunks = 0;
 
-                boolean sustainedSpeech = (consecutiveSpeechChunks >= 2);
+                boolean owwOnline = (owwDetector != null && owwDetector.isReady());
+                boolean sustainedSpeech = owwOnline ? (consecutiveSpeechChunks >= 4 && rms >= threshold * 1.45) : (consecutiveSpeechChunks >= 2);
 
                 if (!forced && !localWakeHit && !sustainedSpeech) {
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
@@ -348,7 +350,7 @@ public class JarvisVoiceService extends Service {
                 if (forced) JarvisFloatingOrbManager.setOrbState("active");
                 long startSpeak = System.currentTimeMillis();
                 long lastVoice = startSpeak;
-                long silenceCutoffMs = localWakeHit ? 1300L : 1050L;
+                long silenceCutoffMs = localWakeHit ? 800L : 650L;
 
                 while (running && canListenNow() && (System.currentTimeMillis() - startSpeak < 9500L)) {
                     int r = rec.read(chunk, 0, chunk.length);
@@ -357,10 +359,12 @@ public class JarvisVoiceService extends Service {
                     byte[] b2 = new byte[r * 2];
                     for (int i = 0; i < r; i++) {
                         double x = chunk[i];
-                        double hp = 0.95 * (hpPrevOut + x - hpPrevIn);
+                        double hp = 0.94 * (hpPrevOut + x - hpPrevIn);
                         hpPrevIn = x; hpPrevOut = hp;
-                        s2 += (long) (hp * hp);
-                        int a = Math.max(-32768, Math.min(32767, (int) (hp * prefGain)));
+                        double bp = lpPrevOut + 0.85 * (hp - lpPrevOut);
+                        lpPrevOut = bp;
+                        s2 += (long) (bp * bp);
+                        int a = Math.max(-32768, Math.min(32767, (int) (bp * prefGain)));
                         b2[i * 2] = (byte) (a & 0xFF);
                         b2[i * 2 + 1] = (byte) ((a >> 8) & 0xFF);
                     }
@@ -381,7 +385,9 @@ public class JarvisVoiceService extends Service {
                 if (fullPcm.length < 12800) { JarvisFloatingOrbManager.setOrbState("idle"); continue; }
 
                 JarvisFloatingOrbManager.setOrbState("active");
-                sendAudioTurn(fullPcm, sr, !forced && !localWakeHit);
+                final byte[] pcmCopy = fullPcm;
+                final boolean reqWake = (!forced && !localWakeHit);
+                voiceNetPool.execute(() -> sendAudioTurn(pcmCopy, sr, reqWake));
             } catch (Exception e) {
                 if (rec != null) { try { rec.stop(); rec.release(); } catch (Exception ignored) {} rec = null; }
                 try { Thread.sleep(400L); } catch (InterruptedException ignored) {}
@@ -406,6 +412,8 @@ public class JarvisVoiceService extends Service {
             body.put("requireWakeWord", requireWake);
             body.put("sessionId", "sess_main_admin");
             body.put("deviceId", devId);
+            body.put("deviceName", JarvisDeviceIdentity.getCustomName(this));
+            body.put("deviceType", JarvisDeviceIdentity.getDeviceType(this));
             body.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
             body.put("deviceToken", devTok);
 

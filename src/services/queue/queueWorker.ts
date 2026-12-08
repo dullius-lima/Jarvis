@@ -24,7 +24,16 @@ async function processNext(): Promise<void> {
 
 export async function startQueueWorker(): Promise<void> {
   if (running) return;
-  await ensureQueueTable();
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    try {
+      await ensureQueueTable();
+      break;
+    } catch (err: any) {
+      if (attempt === 10) throw err;
+      console.warn(`⏳ [Queue] Aguardando PostgreSQL (${attempt}/10): ${err?.message || err}`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
   const recovered = await recoverStaleJobs(3);
   if (recovered > 0) console.log(`♻️ [Queue] ${recovered} job(s) recuperado(s)`);
   await purgeOldJobs(7, 30).catch(() => {});

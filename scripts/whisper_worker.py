@@ -6,7 +6,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 WAKE_FIX_RE = re.compile(
-    r"\b(j[aá]\s*vi[su]?|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|jaires|jairbis|jarlb[iy]s?|j[aá]bi|jaips|j[aá]\s*arv[eê]s|de\s*[aá]rvores|de\s*arvies|j[aá]\s*a?\s*vez|j[aá]\s*abris[oa]?|gerbis|e-avis|javascript)\b",
+    r"\b(j[aá]\s*vi[su]?|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|carvis|garvis|jaires|jairbis|jarlb[iy]s?|j[aá]bi|jaips|j[aá]\s*arv[eê]s|de\s*[aá]rvores|de\s*arvies|j[aá]\s*a?\s*vez|j[aá]\s*abris[oa]?|gerbis|e-avis|javascript)\b",
     re.IGNORECASE
 )
 
@@ -67,7 +67,7 @@ def load_audio_16k_float32(file_path: str) -> np.ndarray:
 
     cmd = [
         "ffmpeg", "-nostdin", "-threads", "1", "-i", file_path,
-        "-af", "highpass=f=110,lowpass=f=6800,afftdn=nf=-22",
+        "-af", ("highpass=f=90,lowpass=f=7200" if file_path.lower().endswith(".m4a") else "highpass=f=110,lowpass=f=6800,afftdn=nf=-22"),
         "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", "16000", "-"
     ]
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)

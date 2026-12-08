@@ -6,7 +6,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
-const SERVER_HTTP = process.env.JARVIS_SERVER_URL || 'http://163.176.111.18';
+const SERVER_HTTP = process.env.JARVIS_SERVER_URL || 'https://163.176.111.18';
 const SERVER_WS = SERVER_HTTP.replace(/^http/i, 'ws') + '/ws';
 const CONFIG_PATH = path.join(os.homedir(), '.jarvis-pc-device.json');
 

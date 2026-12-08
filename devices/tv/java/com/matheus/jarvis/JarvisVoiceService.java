@@ -43,7 +43,7 @@ import java.util.concurrent.Executors;
 
 public class JarvisVoiceService extends Service {
     public static volatile JarvisVoiceService instance;
-    private static final String BASE_URL = "http://163.176.111.18";
+    private static final String BASE_URL = "https://163.176.111.18";
     private static final String CHANNEL_ID = "jarvis_tv_mesh";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -317,7 +317,7 @@ public class JarvisVoiceService extends Service {
                     if (n <= 0) continue;
                     double sum = 0;
                     for (int i = 0; i < n; i++) {
-                        int v = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 5.0f)));
+                        int v = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 2.2f)));
                         sum += v * v;
                         pcm.write(v & 0xFF);
                         pcm.write((v >> 8) & 0xFF);
@@ -336,6 +336,7 @@ public class JarvisVoiceService extends Service {
                 HttpURLConnection c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/audio/transcribe").openConnection();
                 c.setRequestMethod("POST");
                 c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(this));
                 c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(this));
                 c.setConnectTimeout(6000);
                 c.setReadTimeout(20000);
@@ -375,9 +376,9 @@ public class JarvisVoiceService extends Service {
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
             String token = JarvisDeviceIdentity.getDeviceToken(this);
-            if (token != null && !token.isEmpty()) {
-                c.setRequestProperty("x-device-token", token);
-            }
+            String devIdHdr = JarvisDeviceIdentity.getDeviceId(this);
+            if (devIdHdr != null && !devIdHdr.isEmpty()) c.setRequestProperty("x-device-id", devIdHdr);
+            if (token != null && !token.isEmpty()) c.setRequestProperty("x-device-token", token);
             c.setConnectTimeout(6000);
             c.setReadTimeout(25000);
             c.setDoOutput(true);
@@ -388,6 +389,11 @@ public class JarvisVoiceService extends Service {
             body.put("identityToken", "Matheus-Admin");
             body.put("sessionId", "sess_main_admin");
             body.put("deviceId", JarvisDeviceIdentity.getDeviceId(this));
+            body.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(this));
+            body.put("deviceName", JarvisDeviceIdentity.getCustomName(this));
+            body.put("deviceType", "tv");
+            body.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
+            body.put("wantAudio", true);
 
             try (OutputStream os = c.getOutputStream()) {
                 os.write(body.toString().getBytes(StandardCharsets.UTF_8));
@@ -418,21 +424,33 @@ public class JarvisVoiceService extends Service {
         }
 
         if (audioB64 != null && audioB64.length() > 100) {
-            try {
-                byte[] bytes = Base64.decode(audioB64, Base64.DEFAULT);
-                File tmp = File.createTempFile("jtv_", ".mp3", getCacheDir());
-                try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(bytes); }
-                MediaPlayer mp = new MediaPlayer();
-                mp.setDataSource(tmp.getAbsolutePath());
-                mp.setOnCompletionListener(p -> {
-                    try { p.release(); } catch (Exception ignored) {}
-                    tmp.delete();
-                    JarvisTvOverlayBar.hideDelayed(2000L);
-                });
-                mp.prepare();
-                mp.start();
-                return;
-            } catch (Exception ignored) {}
+            mainHandler.post(() -> {
+                try {
+                    byte[] bytes = Base64.decode(audioB64, Base64.DEFAULT);
+                    File tmp = File.createTempFile("jtv_", ".mp3", getCacheDir());
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(bytes); }
+                    MediaPlayer mp = new MediaPlayer();
+                    mp.setDataSource(tmp.getAbsolutePath());
+                    mp.setOnCompletionListener(p -> {
+                        try { p.release(); } catch (Exception ignored) {}
+                        tmp.delete();
+                        JarvisTvOverlayBar.hideDelayed(2000L);
+                    });
+                    mp.setOnErrorListener((p, w, e) -> {
+                        try { p.release(); } catch (Exception ignored) {}
+                        tmp.delete();
+                        if (ttsReady && tts != null) tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString());
+                        else JarvisTvOverlayBar.hideDelayed(2000L);
+                        return true;
+                    });
+                    mp.prepare();
+                    mp.start();
+                } catch (Exception ignored) {
+                    if (ttsReady && tts != null) tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString());
+                    else JarvisTvOverlayBar.hideDelayed(2500L);
+                }
+            });
+            return;
         }
 
         if (ttsReady && tts != null) {

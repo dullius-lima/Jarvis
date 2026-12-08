@@ -1,5 +1,5 @@
 import { ref, Ref } from 'vue';
-import { liveTrace3D } from './useMemoryOrbs';
+import { liveTrace3D, liveMemoryTrace3D, storedCognitiveMemories, showMemories3D } from './useMemoryOrbs';
 
 interface CanvasOptions {
   neuralCanvas: Ref<HTMLCanvasElement | null>;
@@ -63,6 +63,17 @@ export function useNeuralCanvas(opts: CanvasOptions) {
   let pinchStartDist = 0;
   let pinchStartZoom = 1.0;
   let hoveredAgentId: any = null;
+  let selectedMemoryId: string | null = null;
+  let camPanX = 0;
+  let camPanY = 0;
+  let targetPanX = 0;
+  let targetPanY = 0;
+  let isPanning = false;
+  let lastPinchMidX = 0;
+  let lastPinchMidY = 0;
+  let lastTapTime = 0;
+  let prevZoomForWarp = 1.0;
+  let returnCoreBeacon: { x: number; y: number; r: number } | null = null;
   let animationFrameId: number | null = null;
 
   let renderedAgentsHitbox: Array<{ x: number; y: number; r: number; agent: any }> = [];
@@ -91,28 +102,149 @@ export function useNeuralCanvas(opts: CanvasOptions) {
     }
   }
 
-  const starField = Array.from({ length: 65 }, (_, i) => {
-    const u = ((i * 73.13) % 100) / 100;
-    const v = ((i * 37.91) % 100) / 100;
-    const th = u * Math.PI * 2;
-    const ph = Math.acos(2 * v - 1);
-    const rad = 260 + (i % 5) * 85;
+  // Mantido vazio para neutralizar o ciclo antigo sem afetar o restante do renderFrame
+  const starField: Array<{ x: number; y: number; z: number; size: number; alpha: number }> = [];
+
+  const INFINITE_SPAN = 1600;
+  const STAR_PALETTE = ['#e0f2fe', '#bae6fd', '#f8fafc', '#93c5fd', '#c4b5fd', '#a5f3fc'];
+  const infiniteStars = Array.from({ length: 280 }, (_, i) => {
+    const h1 = Math.abs(Math.sin(i * 12.9898 + 1.1) * 43758.5453) % 1;
+    const h2 = Math.abs(Math.sin(i * 78.233 + 2.3) * 43758.5453) % 1;
+    const h3 = Math.abs(Math.sin(i * 39.425 + 3.7) * 43758.5453) % 1;
     return {
-      x: Math.sin(ph) * Math.cos(th) * rad,
-      y: Math.cos(ph) * rad * 0.72,
-      z: Math.sin(ph) * Math.sin(th) * rad,
-      size: 0.65 + (i % 3) * 0.45,
-      alpha: 0.12 + (i % 4) * 0.08
+      x: (h1 - 0.5) * INFINITE_SPAN,
+      y: (h2 - 0.5) * INFINITE_SPAN,
+      z: (h3 - 0.5) * INFINITE_SPAN,
+      size: 0.55 + (i % 5) * 0.32,
+      alpha: 0.24 + (i % 6) * 0.11,
+      parallax: 0.45 + (i % 4) * 0.28,
+      twinkleSpeed: 0.9 + (i % 7) * 0.35,
+      phase: i * 0.91,
+      color: STAR_PALETTE[i % STAR_PALETTE.length]
     };
   });
 
+  const NEBULA_RGB = ['14, 165, 233', '56, 189, 248', '99, 102, 241', '168, 85, 247', '16, 185, 129'];
+  const infiniteNebulae = Array.from({ length: 7 }, (_, i) => {
+    const h1 = Math.abs(Math.sin(i * 45.12 + 4.1) * 19283.4) % 1;
+    const h2 = Math.abs(Math.sin(i * 91.73 + 1.7) * 19283.4) % 1;
+    const h3 = Math.abs(Math.sin(i * 23.81 + 6.2) * 19283.4) % 1;
+    return {
+      x: (h1 - 0.5) * INFINITE_SPAN,
+      y: (h2 - 0.5) * INFINITE_SPAN,
+      z: (h3 - 0.5) * INFINITE_SPAN,
+      r: 240 + (i % 3) * 120,
+      alpha: 0.042 + (i % 3) * 0.014,
+      rgb: NEBULA_RGB[i % NEBULA_RGB.length]
+    };
+  });
+
+  function drawInfiniteSpace(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    time: number,
+    warpVel: number
+  ) {
+    const scx = width * 0.5;
+    const scy = height * 0.5;
+    const span = INFINITE_SPAN;
+    const half = span * 0.5;
+    const wrap = (v: number) => ((((v + half) % span) + span) % span) - half;
+
+    const cosY = Math.cos(rotationY.value);
+    const sinY = Math.sin(rotationY.value);
+    const cosX = Math.cos(rotationX.value);
+    const sinX = Math.sin(rotationX.value);
+    const spaceFov = Math.min(width, height) * 0.95;
+
+    const travelX = -camPanX * 0.85;
+    const travelY = -camPanY * 0.85;
+    const travelZ = (cameraZoom.value - 1.0) * 520 + time * 12;
+
+    ctx.save();
+    for (const neb of infiniteNebulae) {
+      const wx = wrap(neb.x - travelX * 0.35);
+      const wy = wrap(neb.y - travelY * 0.35);
+      const wz = wrap(neb.z - travelZ * 0.28);
+      const x1 = wx * cosY - wz * sinY;
+      const z1 = wz * cosY + wx * sinY;
+      const y2 = wy * cosX - z1 * sinX;
+      const z2 = z1 * cosX + wy * sinX;
+      const d = spaceFov + z2;
+      if (d < 80) continue;
+      const sc = spaceFov / d;
+      const sx = scx + x1 * sc;
+      const sy = scy + y2 * sc;
+      const r = neb.r * sc;
+      if (sx + r < 0 || sx - r > width || sy + r < 0 || sy - r > height) continue;
+      const fog = Math.max(0, Math.min(1, 1 - Math.abs(z2) / (half * 1.15)));
+      const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+      g.addColorStop(0, `rgba(${neb.rgb}, ${(neb.alpha * fog).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${neb.rgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const streak = Math.min(1.6, Math.abs(warpVel) * 0.35);
+    for (const st of infiniteStars) {
+      const wx = wrap(st.x - travelX * st.parallax);
+      const wy = wrap(st.y - travelY * st.parallax);
+      const wz = wrap(st.z - travelZ * st.parallax);
+      const x1 = wx * cosY - wz * sinY;
+      const z1 = wz * cosY + wx * sinY;
+      const y2 = wy * cosX - z1 * sinX;
+      const z2 = z1 * cosX + wy * sinX;
+      const d = spaceFov + z2;
+      if (d < 45) continue;
+      const sc = spaceFov / d;
+      const sx = scx + x1 * sc;
+      const sy = scy + y2 * sc;
+      if (sx < -24 || sx > width + 24 || sy < -24 || sy > height + 24) continue;
+
+      const edgeFade = Math.max(0, Math.min(1, 1 - Math.abs(z2) / (half * 1.05)));
+      const twinkle = 0.72 + 0.28 * Math.sin(time * st.twinkleSpeed + st.phase);
+      const alpha = Math.min(0.95, st.alpha * edgeFade * twinkle * Math.min(1.5, sc));
+      if (alpha < 0.03) continue;
+
+      const r = Math.max(0.45, Math.min(3.1, st.size * sc));
+      if (streak > 0.14 && sc > 0.65) {
+        const prevD = d + warpVel * 20;
+        if (prevD > 45) {
+          const pSc = spaceFov / prevD;
+          const px = scx + x1 * pSc;
+          const py = scy + y2 * pSc;
+          ctx.strokeStyle = st.color;
+          ctx.globalAlpha = alpha * 0.85;
+          ctx.lineWidth = r * 0.9;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(sx, sy);
+          ctx.stroke();
+          continue;
+        }
+      }
+
+      ctx.fillStyle = st.color;
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   function resetView() {
     targetZoom = 1.0;
-    cameraZoom.value = 1.0;
+    targetPanX = 0;
+    targetPanY = 0;
     rotationX.value = 0.2;
     velX = 0;
     velY = 0;
     hoveredAgentId = null;
+    selectedMemoryId = null;
   }
 
   function project3D(x: number, y: number, z: number, cx: number, cy: number, fov: number) {
@@ -124,9 +256,10 @@ export function useNeuralCanvas(opts: CanvasOptions) {
     const sinX = Math.sin(rotationX.value);
     const y2 = y * cosX - z1 * sinX;
     const z2 = z1 * cosX + y * sinX;
-    const depth = Math.max(fov + z2, 140);
+    const rawDepth = fov + z2;
+    const depth = Math.max(rawDepth, 75);
     const scale = (fov / depth) * cameraZoom.value;
-    return { x: cx + x1 * scale, y: cy + y2 * scale, z: z2, scale };
+    return { x: cx + x1 * scale, y: cy + y2 * scale, z: z2, scale, inFront: rawDepth > 38 };
   }
 
   function stopAnimationLoop() {
@@ -159,8 +292,15 @@ export function useNeuralCanvas(opts: CanvasOptions) {
       ctx.globalCompositeOperation = 'source-over';
 
       const isMobile = width < 768;
-      const cx = width * 0.5;
-      const cy = height * (isMobile ? 0.44 : 0.48);
+      camPanX += (targetPanX - camPanX) * 0.14;
+      camPanY += (targetPanY - camPanY) * 0.14;
+      if (Math.abs(targetPanX) < 0.5 && Math.abs(camPanX) < 0.5) camPanX = 0;
+      if (Math.abs(targetPanY) < 0.5 && Math.abs(camPanY) < 0.5) camPanY = 0;
+      if (targetZoom === 1.0 && Math.abs(cameraZoom.value - 1.0) < 0.002) cameraZoom.value = 1.0;
+      const warpVel = (cameraZoom.value - prevZoomForWarp) * 65;
+      prevZoomForWarp = cameraZoom.value;
+      const cx = (width * 0.5) + camPanX;
+      const cy = (height * (isMobile ? 0.44 : 0.48)) + camPanY;
       const fov = isMobile ? 560 : 720;
 
       cameraZoom.value += (targetZoom - cameraZoom.value) * 0.14;
@@ -187,8 +327,8 @@ export function useNeuralCanvas(opts: CanvasOptions) {
       ctx.fillRect(0, 0, width, height);
 
       const maxSafeRadius = Math.max(100, Math.min(width * 0.48 - (isMobile ? 16 : 52), height * 0.41 - (isMobile ? 28 : 48)));
-      const coreRadius = Math.min(maxSafeRadius * 0.39, isMobile ? 52 : 82);
-      const agentOrbitRadius = Math.min(maxSafeRadius * 0.96, isMobile ? 136 : 242);
+      const coreRadius = Math.min(maxSafeRadius * 0.56, isMobile ? 74 : 112);
+      const agentOrbitRadius = Math.min(maxSafeRadius * 1.06, isMobile ? 150 : 265);
       const sharedNodeOrbitRadius = Math.min(maxSafeRadius * 1.24, isMobile ? 166 : 318);
 
       const voicePulse = isSpeaking
@@ -233,7 +373,8 @@ export function useNeuralCanvas(opts: CanvasOptions) {
       renderedMemoriesHitbox = [];
 
       const traceSteps = Array.isArray(liveTrace3D.value) ? liveTrace3D.value : [];
-      const hasActiveExecution = Boolean(opts.highlightedAgentSlug.value) || traceSteps.length > 0;
+      const memTraceSteps = Array.isArray(liveMemoryTrace3D.value) ? liveMemoryTrace3D.value : [];
+      const hasActiveExecution = Boolean(opts.highlightedAgentSlug.value) || traceSteps.length > 0 || memTraceSteps.length > 0;
       const activeToolsSet: Set<string> = opts.highlightedToolSlugs?.value || new Set();
       const normKey3D = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -259,26 +400,213 @@ export function useNeuralCanvas(opts: CanvasOptions) {
       const backAgents = sortedAgents.filter((a) => a.proj.z >= 0);
       const frontAgents = sortedAgents.filter((a) => a.proj.z < 0);
 
-      const memItems = (opts.memoryDots.value || []).slice(0, 26).map((mem: any, i: number, arr: any[]) => {
-        const a = (i / Math.max(arr.length, 1)) * Math.PI * 2 + time * 0.16;
-        const rM = effectiveCoreR * (1.42 + (i % 3) * 0.09);
-        const mx = Math.cos(a) * rM;
-        const my = Math.sin(a) * rM * Math.sin(0.42) + Math.sin(i * 2.1 + time) * 3;
-        const mz = Math.sin(a) * rM * Math.cos(0.42);
-        return { mem, proj: project3D(mx, my, mz, cx, cy, fov), idx: i };
+      drawInfiniteSpace(ctx, width, height, time, warpVel);
+
+      const LAYER_RING: Record<string, { color: string; label: string; minR: number; maxR: number }> = {
+        curto_prazo: { color: '#38bdf8', label: 'Curto Prazo', minR: 165, maxR: 295 },
+        conduta: { color: '#eab308', label: 'Conduta', minR: 195, maxR: 335 },
+        medio_prazo: { color: '#f59e0b', label: 'Médio Prazo', minR: 235, maxR: 430 },
+        grafo: { color: '#a855f7', label: 'Grafo', minR: 280, maxR: 540 },
+        longo_prazo: { color: '#10b981', label: 'Longo Prazo', minR: 320, maxR: 650 }
+      };
+
+      const hashSeed = (str: string) => {
+        let h = 2166136261;
+        for (let k = 0; k < str.length; k++) {
+          h ^= str.charCodeAt(k);
+          h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0) / 4294967295;
+      };
+
+      const cogList = storedCognitiveMemories.value || [];
+      const dotList = (opts.memoryDots.value || []).map((m: any, i: number) => ({
+        ...m,
+        id: m.id || `dot_${i}`,
+        layer: m.layer || 'curto_prazo',
+        color: m.color || '#38bdf8',
+        layerLabel: m.layerLabel || 'Curto Prazo',
+        title: String(m.title || m.prompt || m.content || 'Memória').slice(0, 38)
+      }));
+
+      const mergedMems: any[] = [];
+      const existingIds = new Set<string>();
+      const addMemUnique = (m: any) => {
+        if (!m) return;
+        const mid = String(m.id || `m_${mergedMems.length}`);
+        if (existingIds.has(mid)) return;
+        existingIds.add(mid);
+        mergedMems.push({ ...m, id: mid });
+      };
+
+      for (const mt of memTraceSteps) {
+        addMemUnique({
+          ...mt,
+          id: String(mt.id || `mt_${mt.layer}_${mt.title}`),
+          agentName: `${mt.layerLabel || 'Memória'} · ${mt.title || ''}`,
+          role: mt.action === 'write' ? 'Memória Criada' : mt.layerLabel || 'Memória Acessada',
+          content: mt.content || mt.title || 'Memória',
+          isNew: mt.action === 'write'
+        });
+      }
+      cogList.forEach(addMemUnique);
+      dotList.forEach(addMemUnique);
+
+      const activeMemIds = new Set(memTraceSteps.map((m: any) => String(m.id || '')));
+      const memPosMap = new Map<string, { x: number; y: number; z: number; color: string; mem: any }>();
+      const goldenAngle = 2.399963229728653;
+      const radialScale = isMobile ? 0.86 : 1.15;
+
+      const memItems = mergedMems.map((mem: any, i: number, arr: any[]) => {
+        const cfg = LAYER_RING[mem.layer] || LAYER_RING.curto_prazo;
+        const s1 = hashSeed(String(mem.id) + '_a');
+        const s2 = hashSeed(String(mem.id) + '_r');
+        const u = (i + 0.5) / Math.max(arr.length, 1);
+        const phi = Math.acos(1 - 2 * u);
+        const theta = i * goldenAngle + s1 * 1.8 + time * 0.025;
+        const rad = (cfg.minR + s2 * (cfg.maxR - cfg.minR)) * radialScale;
+
+        const mx = Math.sin(phi) * Math.cos(theta) * rad;
+        const my = Math.cos(phi) * rad * 0.86 + Math.sin(time * 0.55 + i) * 3.0;
+        const mz = Math.sin(phi) * Math.sin(theta) * rad;
+        const proj = project3D(mx, my, mz, cx, cy, fov);
+        const color = mem.color || cfg.color;
+        if ((proj as any).inFront !== false) {
+          memPosMap.set(String(mem.id), { x: proj.x, y: proj.y, z: proj.z, color, mem });
+        }
+        return { mem, proj, idx: i, color };
       }).sort((a, b) => b.proj.z - a.proj.z);
 
       const drawMemorySparks = (list: typeof memItems) => {
+        if (!showMemories3D.value && memTraceSteps.length === 0 && !selectedMemoryId) return;
+        const linkStride = Math.max(1, Math.ceil(memItems.length / 95));
+        let proximityLabelsDrawn = 0;
         ctx.save();
+
+        // 1. Filamentos sinápticos 3D ligando memórias ao núcleo e a vizinhas próximas
+        for (let idx = 0; idx < list.length; idx++) {
+          const item = list[idx];
+          if ((item.proj as any).inFront === false) continue;
+          const mid = String(item.mem.id);
+          const isTouched = activeMemIds.has(mid);
+          const isSelectedMem = selectedMemoryId === mid;
+          if (!showMemories3D.value && !isTouched && !isSelectedMem) continue;
+
+          const onScreen = item.proj.x >= -80 && item.proj.x <= width + 80 && item.proj.y >= -80 && item.proj.y <= height + 80;
+          if (!onScreen && !isTouched && !isSelectedMem) continue;
+
+          if (isSelectedMem) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 2.0;
+            ctx.globalAlpha = 0.88;
+            ctx.shadowColor = item.color;
+            ctx.shadowBlur = 12;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.quadraticCurveTo((cx + item.proj.x) * 0.5, (cy + item.proj.y) * 0.5 - 24, item.proj.x, item.proj.y);
+            ctx.stroke();
+            ctx.restore();
+          } else if (item.idx % linkStride === 0 && !hasActiveExecution) {
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 0.5;
+            ctx.globalAlpha = 0.095;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(item.proj.x, item.proj.y);
+            ctx.stroke();
+          }
+
+          if (idx > 0 && !hasActiveExecution && onScreen) {
+            const prev = list[idx - 1];
+            if (prev.mem.layer === item.mem.layer && (prev.proj as any).inFront !== false) {
+              const dN = Math.hypot(prev.proj.x - item.proj.x, prev.proj.y - item.proj.y);
+              const maxLinkD = (isMobile ? 90 : 130) * Math.min(1.6, Math.max(0.6, cameraZoom.value));
+              if (dN < maxLinkD) {
+                ctx.strokeStyle = item.color;
+                ctx.lineWidth = 0.5;
+                ctx.globalAlpha = 0.16 * (1 - dN / maxLinkD);
+                ctx.beginPath();
+                ctx.moveTo(prev.proj.x, prev.proj.y);
+                ctx.lineTo(item.proj.x, item.proj.y);
+                ctx.stroke();
+              }
+            }
+          }
+        }
+
+        // 2. Pontos luminosos volumétricos das memórias + etiquetas automáticas por proximidade
         for (const item of list) {
-          const depth = Math.max(0.22, Math.min(1, (effectiveCoreR * 1.8 - item.proj.z) / (effectiveCoreR * 3.6)));
-          const rDot = (1.3 + depth * 1.25) * cameraZoom.value;
-          ctx.globalAlpha = (hasActiveExecution ? 0.16 : 0.72) * depth * (0.55 + 0.45 * Math.sin(time * 2.4 + item.idx));
-          ctx.fillStyle = '#bae6fd';
+          if ((item.proj as any).inFront === false) continue;
+          const mid = String(item.mem.id);
+          const isTouched = activeMemIds.has(mid);
+          const isSelectedMem = selectedMemoryId === mid;
+          if (!showMemories3D.value && !isTouched && !isSelectedMem) continue;
+
+          if (item.proj.x < -30 || item.proj.x > width + 30 || item.proj.y < -30 || item.proj.y > height + 30) continue;
+
+          const depthFog = Math.max(0.22, Math.min(1.0, (fov * 1.25 - item.proj.z) / (fov * 1.9)));
+          const baseR = (isTouched || isSelectedMem) ? 4.2 : item.mem.isNew ? 3.4 : 2.15;
+          const rDot = Math.max(1.0, Math.min(9.0, baseR * Math.min(2.2, Math.max(0.5, item.proj.scale))));
+
+          if (isTouched || isSelectedMem || item.mem.isNew) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.strokeStyle = item.color;
+            ctx.globalAlpha = 0.72;
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.arc(item.proj.x, item.proj.y, rDot + 4.5 + Math.sin(time * 6 + item.idx) * 2.0, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          ctx.globalAlpha = (isTouched || isSelectedMem) ? 1.0 : (hasActiveExecution ? 0.28 : 0.88) * depthFog * (0.72 + 0.28 * Math.sin(time * 2.0 + item.idx));
+          ctx.fillStyle = item.color;
+          if (isTouched || isSelectedMem || item.mem.isNew) {
+            ctx.shadowColor = item.color;
+            ctx.shadowBlur = 12;
+          }
           ctx.beginPath();
           ctx.arc(item.proj.x, item.proj.y, rDot, 0, Math.PI * 2);
           ctx.fill();
-          renderedMemoriesHitbox.push({ x: item.proj.x, y: item.proj.y, r: Math.max(8, rDot + 6), mem: item.mem });
+          ctx.shadowBlur = 0;
+
+          // Ao mergulhar na galáxia (zoom/aproximação), revela o título das memórias mais próximas
+          const showProxLabel =
+            !isTouched &&
+            (isSelectedMem ||
+              (cameraZoom.value > 1.55 &&
+                item.proj.scale > 1.65 &&
+                proximityLabelsDrawn < 6 &&
+                item.proj.x > 48 &&
+                item.proj.x < width - 48 &&
+                item.proj.y > 90 &&
+                item.proj.y < height - 110));
+          if (showProxLabel) {
+            proximityLabelsDrawn++;
+            const lbl = String(item.mem.title || item.mem.layerLabel || 'Memória').slice(0, 22);
+            ctx.save();
+            ctx.globalAlpha = isSelectedMem ? 0.96 : 0.78;
+            ctx.font = `500 ${isMobile ? 8.5 : 9.5}px ui-sans-serif, system-ui, sans-serif`;
+            const tw = ctx.measureText(lbl).width + 10;
+            const th = 14;
+            const ly = item.proj.y - rDot - 11;
+            ctx.fillStyle = 'rgba(2, 8, 20, 0.82)';
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 0.8;
+            drawRoundedRect(ctx, item.proj.x - tw / 2, ly - th / 2, tw, th, th / 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#e2e8f0';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(lbl, item.proj.x, ly + 0.5);
+            ctx.restore();
+          }
+
+          renderedMemoriesHitbox.push({ x: item.proj.x, y: item.proj.y, r: Math.max(10, rDot + 7), mem: item.mem });
         }
         ctx.restore();
       };
@@ -408,7 +736,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
           const isHovered = hoveredAgentId === ag.id;
           const statusColor = opts.highlightedStatusColor.value || '#10b981';
           const depthRatio = Math.max(0.24, Math.min(1, (agentOrbitRadius - proj.z) / (agentOrbitRadius * 2)));
-          const baseOrbR = (isMobile ? 14 : 17.5) * (0.72 + depthRatio * 0.34);
+          const baseOrbR = (isMobile ? 9.5 : 12.5) * (0.76 + depthRatio * 0.28);
           const orbR = isHighlighted ? baseOrbR * 1.24 + Math.sin(time * 7) * 1.2 : isHovered ? baseOrbR * 1.12 : baseOrbR;
           const accent = isHighlighted ? statusColor : color;
 
@@ -688,8 +1016,113 @@ export function useNeuralCanvas(opts: CanvasOptions) {
         }
       }
 
+      if (memTraceSteps.length > 0) {
+        memTraceSteps.forEach((mStep: any, idx: number) => {
+          const mid = String(mStep.id || '');
+          let pos = memPosMap.get(mid);
+          if (!pos) {
+            for (const val of memPosMap.values()) {
+              if (val.mem?.layer === mStep.layer) { pos = val; break; }
+            }
+          }
+          if (!pos) return;
+
+          const isWrite = mStep.action === 'write';
+          const fromPt = isWrite ? { x: cx, y: cy } : { x: pos.x, y: pos.y };
+          const toPt = isWrite ? { x: pos.x, y: pos.y } : { x: cx, y: cy };
+          const beamColor = mStep.status === 'error' ? '#ef4444' : (mStep.color || pos.color || '#38bdf8');
+          const ctrlX = (fromPt.x + toPt.x) * 0.5 + (idx % 2 === 0 ? 18 : -18);
+          const ctrlY = (fromPt.y + toPt.y) * 0.5 - 22;
+
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = beamColor;
+          ctx.lineWidth = 2.2;
+          ctx.globalAlpha = 0.92;
+          ctx.shadowColor = beamColor;
+          ctx.shadowBlur = 14;
+          ctx.beginPath();
+          ctx.moveTo(fromPt.x, fromPt.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, toPt.x, toPt.y);
+          ctx.stroke();
+
+          // Seta direcional no ponto médio da curva Bézier
+          const midX = 0.25 * fromPt.x + 0.5 * ctrlX + 0.25 * toPt.x;
+          const midY = 0.25 * fromPt.y + 0.5 * ctrlY + 0.25 * toPt.y;
+          const ang = Math.atan2(toPt.y - fromPt.y, toPt.x - fromPt.x);
+          ctx.fillStyle = beamColor;
+          ctx.beginPath();
+          ctx.moveTo(midX + Math.cos(ang) * 6.5, midY + Math.sin(ang) * 6.5);
+          ctx.lineTo(midX + Math.cos(ang + 2.55) * 6.5, midY + Math.sin(ang + 2.55) * 6.5);
+          ctx.lineTo(midX + Math.cos(ang - 2.55) * 6.5, midY + Math.sin(ang - 2.55) * 6.5);
+          ctx.closePath();
+          ctx.fill();
+
+          // Fótons viajando no sentido real (Leitura: Memória -> JARVIS | Escrita: JARVIS -> Memória)
+          for (let k = 0; k < 2; k++) {
+            const t = (time * 1.1 + idx * 0.21 + k * 0.5) % 1;
+            const inv = 1 - t;
+            const px = inv * inv * fromPt.x + 2 * inv * t * ctrlX + t * t * toPt.x;
+            const py = inv * inv * fromPt.y + 2 * inv * t * ctrlY + t * t * toPt.y;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // Etiqueta compacta junto ao nó de memória acessado/criado
+          const prefix = isWrite ? '💾 +' : '📖 ';
+          const label = `${prefix}${String(mStep.title || mStep.layerLabel || 'Memória').slice(0, 22)}`;
+          ctx.save();
+          ctx.font = `600 ${isMobile ? 8.5 : 9.5}px ui-sans-serif, system-ui, sans-serif`;
+          const pw = ctx.measureText(label).width + 14;
+          const ph = isMobile ? 15 : 17;
+          const ly = pos.y - 16;
+          ctx.fillStyle = 'rgba(4, 10, 22, 0.9)';
+          ctx.strokeStyle = beamColor;
+          ctx.lineWidth = 1;
+          drawRoundedRect(ctx, pos.x - pw / 2, ly - ph / 2, pw, ph, ph / 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, pos.x, ly + 0.5);
+          ctx.restore();
+        });
+      }
+
       drawMemorySparks(memItems.filter((m) => m.proj.z < 0));
       drawAgentList(frontAgents);
+
+      if (cx < -10 || cx > width + 10 || cy < -10 || cy > height + 10) {
+        const ang = Math.atan2(cy - height * 0.5, cx - width * 0.5);
+        const bx = Math.max(66, Math.min(width - 66, width * 0.5 + Math.cos(ang) * (width * 0.42)));
+        const by = Math.max(106, Math.min(height - 122, height * 0.5 + Math.sin(ang) * (height * 0.36)));
+        returnCoreBeacon = { x: bx, y: by, r: 52 };
+        ctx.save();
+        ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+        const txt = '⌖ Voltar ao JARVIS';
+        const bw = ctx.measureText(txt).width + 18;
+        const bh = 22;
+        ctx.fillStyle = 'rgba(4, 14, 30, 0.88)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.1;
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 10;
+        drawRoundedRect(ctx, bx - bw / 2, by - bh / 2, bw, bh, bh / 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#e0f2fe';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, bx, by + 0.5);
+        ctx.restore();
+      } else {
+        returnCoreBeacon = null;
+      }
 
       animationFrameId = requestAnimationFrame(renderFrame);
     };
@@ -697,10 +1130,15 @@ export function useNeuralCanvas(opts: CanvasOptions) {
   }
 
   function handleStageTap(clientX: number, clientY: number) {
+    if (returnCoreBeacon && Math.hypot(clientX - returnCoreBeacon.x, clientY - returnCoreBeacon.y) <= returnCoreBeacon.r) {
+      resetView();
+      return;
+    }
+
     const isMobile = (window.innerWidth || 360) < 768;
-    const cx = (window.innerWidth || 360) * 0.5;
-    const cy = (window.innerHeight || 640) * (isMobile ? 0.44 : 0.48);
-    const coreHitRadius = (isMobile ? 52 : 82) * cameraZoom.value * 1.18;
+    const cx = (window.innerWidth || 360) * 0.5 + camPanX;
+    const cy = (window.innerHeight || 640) * (isMobile ? 0.44 : 0.48) + camPanY;
+    const coreHitRadius = (isMobile ? 74 : 112) * cameraZoom.value * 1.12;
 
     for (let i = renderedAgentsHitbox.length - 1; i >= 0; i--) {
       if (Math.hypot(clientX - renderedAgentsHitbox[i].x, clientY - renderedAgentsHitbox[i].y) <= renderedAgentsHitbox[i].r) {
@@ -712,22 +1150,53 @@ export function useNeuralCanvas(opts: CanvasOptions) {
         opts.onSelectSubNode(renderedSubNodesHitbox[i].node); return;
       }
     }
-    if (Math.hypot(clientX - cx, clientY - cy) <= coreHitRadius) { opts.onCoreTap(); return; }
+    if (Math.hypot(clientX - cx, clientY - cy) <= coreHitRadius) { selectedMemoryId = null; opts.onCoreTap(); return; }
     for (let i = renderedMemoriesHitbox.length - 1; i >= 0; i--) {
       if (Math.hypot(clientX - renderedMemoriesHitbox[i].x, clientY - renderedMemoriesHitbox[i].y) <= renderedMemoriesHitbox[i].r) {
-        opts.onSelectMemory(renderedMemoriesHitbox[i].mem); return;
+        selectedMemoryId = String(renderedMemoriesHitbox[i].mem?.id || ''); opts.onSelectMemory(renderedMemoriesHitbox[i].mem); return;
       }
+    }
+
+    // Duplo toque no espaço vazio -> regresso suave ao globo central
+    const nowTap = Date.now();
+    if (nowTap - lastTapTime < 320) {
+      resetView();
+      lastTapTime = 0;
+    } else {
+      selectedMemoryId = null;
+      lastTapTime = nowTap;
     }
   }
 
-  function onMouseDown(e: MouseEvent) { isDragging = true; dragMoved = false; velX = 0; velY = 0; lastMouseX = e.clientX; lastMouseY = e.clientY; }
+  function onMouseDown(e: MouseEvent) {
+    dragMoved = false;
+    velX = 0; velY = 0;
+    lastMouseX = e.clientX; lastMouseY = e.clientY;
+    if (e.button === 2 || e.button === 1 || e.shiftKey) {
+      e.preventDefault();
+      isPanning = true;
+      isDragging = false;
+    } else {
+      isDragging = true;
+      isPanning = false;
+    }
+  }
+
   function onMouseMove(e: MouseEvent) {
+    if (isPanning) {
+      const dx = e.clientX - lastMouseX; const dy = e.clientY - lastMouseY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragMoved = true;
+      targetPanX += dx * 1.1;
+      targetPanY += dy * 1.1;
+      lastMouseX = e.clientX; lastMouseY = e.clientY;
+      return;
+    }
     if (isDragging) {
       const dx = e.clientX - lastMouseX; const dy = e.clientY - lastMouseY;
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragMoved = true;
       velY = dx * 0.0045; velX = dy * 0.0045;
       rotationY.value += velY;
-      rotationX.value = Math.max(-0.78, Math.min(0.78, rotationX.value + velX));
+      rotationX.value = Math.max(-1.38, Math.min(1.38, rotationX.value + velX));
       lastMouseX = e.clientX; lastMouseY = e.clientY;
       return;
     }
@@ -738,22 +1207,42 @@ export function useNeuralCanvas(opts: CanvasOptions) {
     hoveredAgentId = found;
     if (opts.neuralCanvas.value) opts.neuralCanvas.value.style.cursor = found ? 'pointer' : 'grab';
   }
-  function onMouseUp(e: MouseEvent) { if (isDragging && !dragMoved) handleStageTap(e.clientX, e.clientY); isDragging = false; }
-  function onWheel(e: WheelEvent) { targetZoom = Math.max(0.65, Math.min(1.65, targetZoom + (e.deltaY > 0 ? -0.09 : 0.09))); }
+
+  function onMouseUp(e: MouseEvent) {
+    if (isDragging && !dragMoved) handleStageTap(e.clientX, e.clientY);
+    isDragging = false;
+    isPanning = false;
+  }
+
+  function onWheel(e: WheelEvent) {
+    const factor = e.deltaY > 0 ? 0.9 : 1.11;
+    targetZoom = Math.max(0.24, Math.min(3.6, targetZoom * factor));
+  }
+
   function onTouchStart(e: TouchEvent) {
     if (e.touches.length === 2) {
       isDragging = false;
+      isPanning = true;
       pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
       pinchStartZoom = targetZoom;
+      lastPinchMidX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+      lastPinchMidY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
     } else if (e.touches.length === 1) {
-      isDragging = true; dragMoved = false; velX = 0; velY = 0;
+      isDragging = true; isPanning = false; dragMoved = false; velX = 0; velY = 0;
       lastMouseX = e.touches[0].clientX; lastMouseY = e.touches[0].clientY;
     }
   }
+
   function onTouchMove(e: TouchEvent) {
     if (e.touches.length === 2 && pinchStartDist > 0) {
       const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      targetZoom = Math.max(0.65, Math.min(1.65, pinchStartZoom * (dist / pinchStartDist)));
+      targetZoom = Math.max(0.24, Math.min(3.6, pinchStartZoom * (dist / pinchStartDist)));
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+      targetPanX += (midX - lastPinchMidX) * 1.15;
+      targetPanY += (midY - lastPinchMidY) * 1.15;
+      lastPinchMidX = midX;
+      lastPinchMidY = midY;
       return;
     }
     if (!isDragging || e.touches.length !== 1) return;
@@ -761,11 +1250,13 @@ export function useNeuralCanvas(opts: CanvasOptions) {
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
     velY = dx * 0.0055; velX = dy * 0.0055;
     rotationY.value += velY;
-    rotationX.value = Math.max(-0.78, Math.min(0.78, rotationX.value + velX));
+    rotationX.value = Math.max(-1.38, Math.min(1.38, rotationX.value + velX));
     lastMouseX = e.touches[0].clientX; lastMouseY = e.touches[0].clientY;
   }
+
   function onTouchEnd(e: TouchEvent) {
     pinchStartDist = 0;
+    isPanning = false;
     if (isDragging && !dragMoved && e.changedTouches.length > 0) handleStageTap(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
     isDragging = false;
   }

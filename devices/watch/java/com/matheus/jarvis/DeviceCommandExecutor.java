@@ -41,11 +41,12 @@ import java.util.concurrent.TimeUnit;
 public class DeviceCommandExecutor {
     private static final String TAG = "JARVIS-MESH";
     private static final String VM_HOST = "163.176.111.18";
-    private static final String HTTP_BASE = "http://163.176.111.18";
+    private static final String HTTP_BASE = "https://163.176.111.18";
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private static volatile boolean started = false;
+    private static volatile Context jarvisCachedCtx;
     private static volatile String currentDeviceId = "galaxy_s25";
 
     public static void forceReconnect(Context ctx) {
@@ -55,7 +56,7 @@ public class DeviceCommandExecutor {
         ensureConnected(ctx.getApplicationContext());
     }
 
-    public static synchronized void startMesh(Context ctx, String deviceId) {
+    public static synchronized void startMesh(Context ctx, String deviceId) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         currentDeviceId = JarvisDeviceIdentity.getDeviceId(ctx);
         if (started) return;
         started = true;
@@ -65,7 +66,7 @@ public class DeviceCommandExecutor {
         scheduler.schedule(() -> syncDeviceContext(appCtx, currentDeviceId), 6, TimeUnit.SECONDS);
     }
 
-    private static void ensureConnected(Context ctx) {
+    private static void ensureConnected(Context ctx) { if (ctx != null) jarvisCachedCtx = ctx.getApplicationContext();
         if (!JarvisDeviceIdentity.isPaired(ctx)) return;
         currentDeviceId = JarvisDeviceIdentity.getDeviceId(ctx);
         if (connecting || (activeSocket != null && activeSocket.isConnected() && !activeSocket.isClosed())) return;
@@ -279,7 +280,11 @@ public class DeviceCommandExecutor {
         conn.setConnectTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setRequestProperty("x-device-token", MESH_SECRET);
+        Context c = (jarvisCachedCtx != null) ? jarvisCachedCtx : JarvisVoiceService.instance;
+        String devId = (c != null) ? JarvisDeviceIdentity.getDeviceId(c) : currentDeviceId;
+        String devTok = (c != null) ? JarvisDeviceIdentity.getDeviceToken(c) : "";
+        if (devId != null && !devId.isEmpty()) conn.setRequestProperty("x-device-id", devId);
+        if (devTok != null && !devTok.isEmpty()) conn.setRequestProperty("x-device-token", devTok);
         try (OutputStream os = conn.getOutputStream()) { os.write(json.getBytes(StandardCharsets.UTF_8)); }
         conn.getResponseCode();
         conn.disconnect();

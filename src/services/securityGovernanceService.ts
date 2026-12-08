@@ -21,7 +21,6 @@ export async function generateEncryptedBackup(): Promise<{
   sizeBytes?: number;
   error?: string;
 }> {
-  const client = await pool.connect();
   try {
     const secret = getBackupSecret();
     const backupDir = path.join(process.cwd(), 'backups');
@@ -32,21 +31,21 @@ export async function generateEncryptedBackup(): Promise<{
       contatos, episodic, graphNodes, graphEdges, conductLessons,
       voiceProfiles, learnedRoutines, sessionSummaries, trainingPairs
     ] = await Promise.all([
-      client.query('SELECT * FROM ai_agents').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM system_configs').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM external_connectors').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM jarvis_routines').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM prompt_versions ORDER BY id DESC LIMIT 100').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM contatos_agenda').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM jarvis_episodic_memory WHERE expires_at IS NULL OR expires_at > NOW()').catch(() => ({ rows: [] })),
-      client.query('SELECT entity_key, label, entity_type, properties, mention_count, updated_at FROM knowledge_nodes').catch(() => ({ rows: [] })),
-      client.query('SELECT source_key, relation, target_key, weight, metadata, updated_at FROM knowledge_edges').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM jarvis_conduct_lessons WHERE is_active = TRUE').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM family_voice_profiles').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM learned_routines WHERE is_active = TRUE').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM jarvis_session_summaries').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM training_dataset_pairs WHERE trainable = TRUE ORDER BY id DESC LIMIT 5000').catch(() => ({ rows: [] }))
+      pool.query('SELECT * FROM ai_agents').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM system_configs').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM external_connectors').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM jarvis_routines').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM prompt_versions ORDER BY id DESC LIMIT 100').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM contatos_agenda').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM jarvis_episodic_memory WHERE expires_at IS NULL OR expires_at > NOW()').catch(() => ({ rows: [] })),
+      pool.query('SELECT entity_key, label, entity_type, properties, mention_count, updated_at FROM knowledge_nodes').catch(() => ({ rows: [] })),
+      pool.query('SELECT source_key, relation, target_key, weight, metadata, updated_at FROM knowledge_edges').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM jarvis_conduct_lessons WHERE is_active = TRUE').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM family_voice_profiles').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM learned_routines WHERE is_active = TRUE').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM jarvis_session_summaries').catch(() => ({ rows: [] })),
+      pool.query('SELECT * FROM training_dataset_pairs WHERE trainable = TRUE ORDER BY id DESC LIMIT 5000').catch(() => ({ rows: [] }))
     ]);
 
     const payload = JSON.stringify({
@@ -102,7 +101,6 @@ export async function generateEncryptedBackup(): Promise<{
     console.error('❌ [Backup AES-256-GCM] Falha ao gerar backup:', error.message);
     return { success: false, error: error.message };
   } finally {
-    client.release();
   }
 }
 

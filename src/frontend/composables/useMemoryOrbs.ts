@@ -3,6 +3,72 @@
 import { ref } from 'vue';
 
 export const liveTrace3D = ref<any[]>([]);
+export const liveMemoryTrace3D = ref<any[]>([]);
+export const storedCognitiveMemories = ref<any[]>([]);
+export const showMemories3D = ref<boolean>(true);
+
+const LAYER_META: Record<string, { label: string; color: string }> = {
+  curto_prazo: { label: 'Curto Prazo', color: '#38bdf8' },
+  medio_prazo: { label: 'Médio Prazo', color: '#f59e0b' },
+  longo_prazo: { label: 'Longo Prazo (RAG)', color: '#10b981' },
+  grafo: { label: 'Grafo Relacional', color: '#a855f7' },
+  conduta: { label: 'Lição de Conduta', color: '#eab308' }
+};
+
+function normalizeCognitiveList(json: any): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  const pushItem = (raw: any, fallbackLayer: string) => {
+    if (!raw) return;
+    const layer = String(raw.layer || fallbackLayer || 'curto_prazo');
+    const meta = LAYER_META[layer] || LAYER_META.curto_prazo;
+    const title = String(raw.title || raw.titulo || raw.entity_name || raw.regra || raw.content || raw.conteudo || 'Memória').trim().slice(0, 44);
+    const content = String(raw.content || raw.conteudo || raw.regra || (raw.properties ? JSON.stringify(raw.properties) : '') || title);
+    const id = String(raw.id || `${layer}_${title.slice(0, 16)}`);
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({
+      id,
+      layer,
+      layerLabel: raw.layerLabel || meta.label,
+      color: raw.color || meta.color,
+      title,
+      content,
+      agentName: `${raw.layerLabel || meta.label} · ${title}`,
+      role: raw.layerLabel || meta.label,
+      prompt: title,
+      response: content,
+      text: content,
+      created_at: raw.created_at || raw.updated_at || raw.expires_at || new Date().toISOString(),
+      isNew: Boolean(raw.isNew)
+    });
+  };
+
+  const cm = json?.cognitiveMemories;
+  if (Array.isArray(cm)) {
+    cm.forEach((m: any) => pushItem(m, m.layer || 'medio_prazo'));
+  } else if (cm && typeof cm === 'object') {
+    (cm.episodic || cm.medio_prazo || []).forEach((m: any) => pushItem({ ...m, id: `mp_${m.id}` }, 'medio_prazo'));
+    (cm.longTerm || cm.longo_prazo || cm.rag || []).forEach((m: any) => pushItem({ ...m, id: `lp_${m.id}` }, 'longo_prazo'));
+    (cm.graph || cm.grafo || cm.nodes || []).forEach((m: any) => pushItem({ ...m, id: `kg_${m.id}` }, 'grafo'));
+    (cm.conduct || cm.conduta || []).forEach((m: any) => pushItem({ ...m, id: `cd_${m.id}` }, 'conduta'));
+    (cm.shortTerm || cm.curto_prazo || []).forEach((m: any) => pushItem({ ...m, id: `cp_${m.id}` }, 'curto_prazo'));
+  }
+
+  const chatRows = Array.isArray(json?.chatHistory) ? json.chatHistory : Array.isArray(json?.data) ? json.data : [];
+  chatRows.forEach((row: any, idx: number) => {
+    const txt = String(row.content || row.message || row.prompt || row.response || '').trim();
+    if (!txt) return;
+    pushItem({
+      id: `cp_chat_${row.id || idx}`,
+      title: txt.slice(0, 38),
+      content: txt,
+      created_at: row.created_at
+    }, 'curto_prazo');
+  });
+  return out;
+}
+
 
 export interface MemoryOrb3D {
   id: number;
@@ -47,7 +113,7 @@ export function useMemoryOrbs() {
     clearHighlightTimer = setTimeout(() => {
       highlightedAgentSlug.value = null;
       highlightedToolSlugs.value.clear();
-      liveTrace3D.value = [];
+      liveTrace3D.value = []; liveMemoryTrace3D.value = [];
     }, ms);
   }
   let _pipeWs: WebSocket | null = null;
@@ -75,7 +141,7 @@ export function useMemoryOrbs() {
               step: i + 1, branchId: b.branchId, kind: 'agent', slug: b.agentSlug, name: b.agentName, parentSlug: 'jarvis_core', status: 'ok'
             }))
           };
-          liveTrace3D.value = lastTelemetry.value.executionTrace || [];
+          liveTrace3D.value = lastTelemetry.value.executionTrace || []; liveMemoryTrace3D.value = (lastTelemetry.value as any)?.memoryTrace || [];
           highlightedStatusColor.value = '#38bdf8';
         } else if (msg.phase === 'branch_done' && msg.branch && lastTelemetry.value?.pipelineBranches) {
           const list = [...lastTelemetry.value.pipelineBranches];
@@ -98,7 +164,7 @@ export function useMemoryOrbs() {
   function replayLastTrace() {
     const tel = lastTelemetry.value;
     if (!tel || !Array.isArray(tel.executionTrace) || tel.executionTrace.length === 0) return;
-    liveTrace3D.value = [...tel.executionTrace];
+    liveTrace3D.value = [...tel.executionTrace]; liveMemoryTrace3D.value = Array.isArray((tel as any)?.memoryTrace) ? [...(tel as any).memoryTrace] : [];
     const tools = tel.executionTrace.filter((s: any) => s.kind === 'tool').map((s: any) => String(s.slug || '').toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
     highlightedToolSlugs.value = new Set(tools);
     highlightedAgentSlug.value = tel.agentSlug !== 'jarvis_core' ? tel.agentSlug : null;
@@ -133,6 +199,8 @@ export function useMemoryOrbs() {
         return;
       }
       const data = await res.json();
+      const _cog = normalizeCognitiveList(data);
+      if (_cog.length > 0) storedCognitiveMemories.value = _cog;
       const totalMsgs = Array.isArray(data.chatHistory) ? data.chatHistory.length : 12;
       syncMemoryOrbsCount(totalMsgs);
     } catch {
@@ -166,6 +234,37 @@ export function useMemoryOrbs() {
   // Registra o retorno do webhook/orquestrador, acende o agente acionado e as tools exclusivas
   function registerAgentExecution(apiResponse: any) {
     const payload = apiResponse?.data || apiResponse || {};
+    const _memTrace: any[] = Array.isArray(payload?.memoryTrace)
+      ? payload.memoryTrace
+      : Array.isArray(apiResponse?.memoryTrace)
+      ? apiResponse.memoryTrace
+      : [];
+    liveMemoryTrace3D.value = _memTrace;
+    if (_memTrace.length > 0) {
+      const writes = _memTrace.filter((m: any) => m && m.action === 'write');
+      for (const w of writes) {
+        const meta = LAYER_META[w.layer] || LAYER_META.medio_prazo;
+        const newItem = {
+          id: String(w.id || `w_${Date.now()}`),
+          layer: w.layer || 'medio_prazo',
+          layerLabel: w.layerLabel || meta.label,
+          color: w.color || meta.color,
+          title: String(w.title || 'Nova Memória').slice(0, 44),
+          content: String(w.content || w.title || 'Memória recém-gravada'),
+          agentName: `${w.layerLabel || meta.label} · ${String(w.title || 'Nova Memória').slice(0, 36)}`,
+          role: 'Memória Criada',
+          prompt: String(w.title || 'Nova Memória'),
+          response: String(w.content || w.title || 'Memória recém-gravada'),
+          text: String(w.content || w.title || 'Memória recém-gravada'),
+          created_at: new Date().toISOString(),
+          isNew: true
+        };
+        storedCognitiveMemories.value = [
+          newItem,
+          ...storedCognitiveMemories.value.filter((x: any) => x.id !== newItem.id)
+        ].slice(0, 1500);
+      }
+    }
     const slug = payload.agentId || payload.agentSlug || payload.slug || 'jarvis_core';
     const name = payload.agent || payload.agentName || (slug === 'jarvis_core' ? 'JARVIS (Núcleo Central)' : slug);
     const ok = apiResponse?.success !== false && payload.triggeredSuccess !== false;
@@ -210,6 +309,7 @@ export function useMemoryOrbs() {
       executionTimeMs: Number(payload.executionTimeMs || 0),
       memoryStored: payload.memoryStored !== false,
       memoryCount: Number(payload.memoryCount || memoryOrbs.value.length + 1),
+      memoryTrace: _memTrace,
       timestamp: new Date().toLocaleTimeString()
     ,
       executionTrace: fallbackTrace,
@@ -231,7 +331,7 @@ export function useMemoryOrbs() {
         }
         // Limpa o realce das ferramentas junto com o agente
         highlightedToolSlugs.value.clear();
-        liveTrace3D.value = [];
+        liveTrace3D.value = []; liveMemoryTrace3D.value = [];
       }, 6500);
     } else {
       // Se a chamada partiu diretamente do Core ou sem slug específico, desliga as tools após 6.5s
@@ -287,6 +387,9 @@ export function useMemoryOrbs() {
     spawnBlueMemoryOrb,
     registerAgentExecution,
     drawMemoryOrbsOnCanvas,
+    showMemories3D,
+    storedCognitiveMemories,
+    liveMemoryTrace3D,
     replayLastTrace,
     connectPipelineSocket
   };

@@ -51,7 +51,7 @@
             <i></i>
             <span>{{ activeSharedNodesCount }} NÓS</span>
             <i></i>
-            <span>{{ memoryDots.length }} MEM</span>
+            <span>{{ Math.max(storedCognitiveMemories.length, memoryDots.length) }} MEM</span>
           </div>
         </div>
 
@@ -59,7 +59,10 @@
           <button type="button" class="curved-icon-btn" :class="{ highlight: showAllTools }" @click="showAllTools = !showAllTools" :title="showAllTools ? 'Modo Limpo' : 'Expandir Conexões'">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></svg>
           </button>
-          <button v-if="activeAgentForTools || selectedSubNode || selectedMemoryDot || cameraZoom !== 1" type="button" class="curved-icon-btn highlight" @click="resetViewAndSelection" title="Centralizar Visão 3D">
+          <button type="button" class="curved-icon-btn" :class="{ highlight: showMemories3D }" @click="showMemories3D = !showMemories3D" :title="showMemories3D ? 'Ocultar Memórias 3D' : 'Mostrar Memórias 3D'">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        </button>
+        <button v-if="activeAgentForTools || selectedSubNode || selectedMemoryDot || cameraZoom !== 1" type="button" class="curved-icon-btn highlight" @click="resetViewAndSelection" title="Centralizar Visão 3D">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7" /><line x1="12" y1="2" x2="12" y2="5" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="2" y1="12" x2="5" y2="12" /><line x1="19" y1="12" x2="22" y2="12" /></svg>
           </button>
           <button type="button" class="curved-icon-btn" @click="showPasswordModal = true" title="Segurança">
@@ -247,7 +250,7 @@ const {
 const {
   lastTelemetry, highlightedAgentSlug, highlightedStatusColor,
   highlightedToolSlugs,
-  fetchSessionMemoryOrbs, registerAgentExecution, drawMemoryOrbsOnCanvas,
+  fetchSessionMemoryOrbs, registerAgentExecution, drawMemoryOrbsOnCanvas, showMemories3D, storedCognitiveMemories,
   replayLastTrace,
   connectPipelineSocket
 } = useMemoryOrbs();
@@ -296,6 +299,32 @@ let isVoiceRequestInFlight = false;
 let activeRequestController: AbortController | null = null;
 
 // 4. Envio de Comandos Unificado (Com trava de concorrência para Voz e Texto)
+
+function detectWebClientIdentity() {
+  const pairedId = localStorage.getItem('jarvis_paired_device_id') || '';
+  const pairedTok = localStorage.getItem('jarvis_paired_device_token') || '';
+  const pairedName = localStorage.getItem('jarvis_paired_device_name') || '';
+  const ua = navigator.userAgent || '';
+  const isWin = /Windows/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isIos = /iPhone|iPad/i.test(ua);
+  const isMac = /Macintosh|Mac OS/i.test(ua) && !isIos;
+  const deviceType = /iPad|Tablet/i.test(ua) ? 'tablet' : (isAndroid || isIos ? 'phone' : 'pc');
+  const platform = isWin ? 'windows' : (isAndroid ? 'android' : (isIos || isMac ? 'apple' : 'web'));
+  const deviceName = pairedName || (isWin ? 'Navegador Web (PC Windows)' : isAndroid ? 'Navegador Web (Android)' : isIos ? 'Navegador Web (iPhone/iPad)' : isMac ? 'Navegador Web (Mac)' : 'Navegador Web');
+  const jwt = localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-client-device-name': deviceName,
+    'x-client-device-type': deviceType,
+    'x-client-platform': platform
+  };
+  if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
+  if (pairedId) headers['x-device-id'] = pairedId;
+  if (pairedTok) headers['x-device-token'] = pairedTok;
+  return { deviceId: pairedId || `web_${deviceType}`, deviceToken: pairedTok, deviceName, deviceType, platform, headers };
+}
+
 async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
   const textToSend = (typeof overrideText === 'string' ? overrideText : promptText.value).trim();
   if (!textToSend) return;
@@ -335,14 +364,23 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
   if (!isBackgroundVoiceCheck) activeRequestController = reqCtrl;
   const reqTimeout = setTimeout(() => reqCtrl.abort(), 52000);
   try {
+    const webClient = detectWebClientIdentity();
     const res = await fetch('/api/v1/webhook/ingress', {
       method: 'POST',
       signal: reqCtrl.signal,
-      headers: { 'Content-Type': 'application/json' },
+      headers: webClient.headers,
       body: JSON.stringify({
         identityToken: 'Matheus-Admin',
         sessionId: sessionId.value,
+        deviceId: webClient.deviceId,
+        deviceToken: webClient.deviceToken || undefined,
+        deviceName: webClient.deviceName,
+        deviceType: webClient.deviceType,
+        platform: webClient.platform,
         sensorData: {
+          deviceId: webClient.deviceId,
+          deviceName: webClient.deviceName,
+          deviceType: webClient.deviceType,
           type: 'voice_or_text',
           prompt: textToSend,
           textPrompt: textToSend,
@@ -366,6 +404,7 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
     }
 
     registerAgentExecution(json);
+      if ((json?.memoryTrace || json?.data?.memoryTrace || []).some((m: any) => m?.action === 'write')) { setTimeout(() => fetchSessionMemoryOrbs(sessionId.value), 1200); }
     missionControlRef.value?.refresh?.();
 
     const replyText =
