@@ -131,7 +131,12 @@ let backupSchedulerStarted = false;
 export function startMemoryAndBackupScheduler() {
   if (backupSchedulerStarted) return;
   backupSchedulerStarted = true;
-  setTimeout(() => { generateEncryptedBackup(); }, 10000).unref();
-  setInterval(() => { generateEncryptedBackup(); }, 24 * 60 * 60 * 1000).unref();
+  const runDailyCycle = async () => {
+    await generateEncryptedBackup();
+    const { syncBackupsAndDatasetToDrive } = await import('./driveBackupSyncService.js');
+    await syncBackupsAndDatasetToDrive({ includeRawFiles: false, force: false }).catch(() => {});
+  };
+  setTimeout(() => { runDailyCycle().catch(() => {}); }, 25000).unref();
+  setInterval(() => { runDailyCycle().catch(() => {}); }, 24 * 60 * 60 * 1000).unref();
   console.log('🔐 [Segurança] Agendador de Backups Autenticados (AES-256-GCM) ativado.');
 }

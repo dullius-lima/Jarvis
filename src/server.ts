@@ -3,6 +3,7 @@ import { transcribeLongMeetingAudio } from './services/meetingTranscriberService
 import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
 import { getTrainingDatasetStats, saveExplicitFeedback, buildTrainingDatasetZip, listKnowledgeVaultFiles } from "./services/trainingDatasetService.js";
+import { syncBackupsAndDatasetToDrive } from "./services/driveBackupSyncService.js";
 import { streamTextSentencesToWs } from './services/voiceStreamService.js';
 import visionAccessRoutes from "./routes/visionAccessRoutes.js";
 import networkDiscoveryRoutes from './routes/networkDiscoveryRoutes.js';
@@ -310,6 +311,13 @@ app.get('/api/v1/memory/export-dataset', requireJwtAuth, async (req: Request, re
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     return res.status(200).send(buffer);
+  } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
+});
+app.post('/api/v1/memory/sync-drive', requireJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const includeRaw = Boolean(req.body?.includeRawFiles);
+    const out = await syncBackupsAndDatasetToDrive({ includeRawFiles: includeRaw, force: true });
+    return res.status(out.success ? 200 : 500).json(out);
   } catch (err: any) { return res.status(500).json({ success: false, error: err?.message }); }
 });
 app.get('/api/v1/docs-ssh/vault/files', requireJwtAuth, async (_req: Request, res: Response) => {

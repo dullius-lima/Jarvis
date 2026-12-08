@@ -19,6 +19,9 @@
         <button @click="exportarDatasetZip" class="btn-primary" :disabled="exportando" style="background:#10b981;color:#022c22;">
           {{ exportando ? '⏳ Gerando ZIP...' : '📦 Exportar Dataset (.zip)' }}
         </button>
+        <button @click="sincronizarGoogleDrive" class="btn-primary" :disabled="sincronizandoDrive" style="background:#0284c7;color:#fff;">
+          {{ sincronizandoDrive ? '⏳ Enviando p/ Drive...' : '☁️ Enviar p/ Google Drive' }}
+        </button>
       </div>
     </div>
 
@@ -133,6 +136,7 @@ interface VaultFile {
 
 const carregando = ref(false);
 const exportando = ref(false);
+const sincronizandoDrive = ref(false);
 const incluirOriginais = ref(false);
 const mensagemStatus = ref('');
 const categoriaFiltro = ref('');
@@ -229,6 +233,26 @@ async function exportarDatasetZip() {
     mensagemStatus.value = `❌ Erro ao exportar dataset: ${err?.message || err}`;
   } finally {
     exportando.value = false;
+  }
+}
+
+async function sincronizarGoogleDrive() {
+  sincronizandoDrive.value = true;
+  mensagemStatus.value = '☁️ Enviando backup criptografado v3 + Dataset (.zip) para JARVIS_Backups/ no Google Drive...';
+  try {
+    const res = await fetch('/api/v1/memory/sync-drive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeRawFiles: incluirOriginais.value })
+    });
+    const j = await res.json();
+    if (!res.ok || !j.success) throw new Error(j.error || `HTTP ${res.status}`);
+    const nomes = (j.uploaded || []).map((u: any) => u.fileName).join(' + ');
+    mensagemStatus.value = `✅ Sincronizado no Google Drive (JARVIS_Backups/): ${nomes}`;
+  } catch (err: any) {
+    mensagemStatus.value = `❌ Erro ao enviar ao Drive: ${err?.message || err}`;
+  } finally {
+    sincronizandoDrive.value = false;
   }
 }
 
