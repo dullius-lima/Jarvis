@@ -55,11 +55,13 @@
       </button>
       <button @click="mudarNivelMemoria('visao')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'visao' }]">👁️ Visão & Rotinas (Perfis/Placas)</button>
       <button @click="mudarNivelMemoria('conduct')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'conduct' }]">⚖️ Conduta (Acertos/Erros)</button>
+      <button @click="mudarNivelMemoria('training')" :class="['tier-btn', { active: nivelMemoriaAtivo === 'training' }]">🎓 Dataset & Cofre IA</button>
     </div>
 
     <PainelGrafoECache />
 
     <PainelVisaoERotinas v-if="nivelMemoriaAtivo === 'visao'" />
+    <PainelTreinamentoDataset v-else-if="nivelMemoriaAtivo === 'training'" />
     <div v-else-if="nivelMemoriaAtivo === 'conduct'" class="card"><div class="tier-header-info"><div><h3>⚖️ Memória de Conduta (Acertos & Erros)</h3><p>Regras obrigatórias seguidas pelo JARVIS antes de agir.</p></div><button @click="carregarConduta" class="btn-secondary">🔄 Atualizar</button></div><div v-if="!regrasConduta.length" class="empty-hint">Nenhuma lição registada.</div><div v-else class="episodic-grid"><div v-for="r in regrasConduta" :key="r.id" class="episodic-card"><div class="episodic-card-header"><span class="category-badge">{{ r.outcome_type === 'erro' ? '❌ ERRO PROIBIDO' : '✅ ACERTO' }} ({{ r.domain }})</span><small>{{ r.hit_count }}x</small></div><p class="episodic-content">{{ r.conduct_rule }}</p><button @click="excluirConduta(r.id)" class="btn-danger">🗑️ Remover</button></div></div></div>
 
     <!-- 1. PAINEL DE CURTO PRAZO (SESSÕES DE CHAT / EXISTENTE) -->
@@ -254,8 +256,9 @@ import PainelGrafoECache from './PainelGrafoECache.vue';
 import { ref, reactive, onMounted } from 'vue';
 
 import PainelVisaoERotinas from './PainelVisaoERotinas.vue';
+import PainelTreinamentoDataset from './PainelTreinamentoDataset.vue';
 
-type NivelMemoria = 'curto' | 'medio' | 'longo' | 'visao' | 'conduct';
+type NivelMemoria = 'curto' | 'medio' | 'longo' | 'visao' | 'conduct' | 'training';
 const nivelMemoriaAtivo = ref<NivelMemoria>('curto');
 
 function mudarNivelMemoria(nivel: NivelMemoria) {
