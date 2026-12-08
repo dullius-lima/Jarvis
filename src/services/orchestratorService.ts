@@ -667,6 +667,7 @@ export async function processarExecucaoWorkflow(
           toolCalls: mensagemEscolha.tool_calls,
           configuracaoCerebro: dadosContexto.configuracaoCerebro,
           contextoTemporal: dadosContexto.contextoTemporal,
+          textoAgenda: dadosContexto.textoAgenda,
           agentesAtivos: dadosContexto.agentesAtivos,
           connectorsMap: dadosContexto.connectorsMap,
           validToolSlugs: dadosContexto.validToolSlugs,
@@ -769,6 +770,7 @@ export async function processarExecucaoWorkflow(
         toolCalls: xmlCalls,
         configuracaoCerebro: dadosContexto.configuracaoCerebro,
         contextoTemporal: dadosContexto.contextoTemporal,
+          textoAgenda: dadosContexto.textoAgenda,
         agentesAtivos: dadosContexto.agentesAtivos,
         connectorsMap: dadosContexto.connectorsMap,
         validToolSlugs: dadosContexto.validToolSlugs,
@@ -1162,7 +1164,7 @@ export async function processarExecucaoWorkflowComCache(
         const agRes = await pool.query(`SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;`, [hit.route.agent_slug]);
         if (agRes.rows.length > 0) {
           const ag = agRes.rows[0];
-          const [brainCfg, hCache] = await Promise.all([getCentralBrainConfig(), pool.query("SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 ORDER BY id DESC LIMIT 6;", [sessionId]).catch(() => ({ rows: [] as any[] }))]); const threadCache = [...hCache.rows].reverse().map((r: any) => ({ role: r.role, content: r.content }));
+          const [brainCfg, hCache] = await Promise.all([getCentralBrainConfig(), pool.query("SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 AND COALESCE(content, '') NOT LIKE '[ALERTA%' ORDER BY id DESC LIMIT 6;", [sessionId]).catch(() => ({ rows: [] as any[] }))]); const threadCache = [...hCache.rows].reverse().map((r: any) => ({ role: r.role, content: r.content }));
           const { connectorsMap } = await getDynamicToolsCatalog();
           const _agoraCache = new Date();
           const _ctxTempoCache = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:\n- Data e Hora Atual do Servidor: ${_agoraCache.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' })}\n- ISO 8601: ${_agoraCache.toISOString()}\n- Fuso Horário Local: America/Campo_Grande (UTC-4)`;
@@ -1185,7 +1187,7 @@ export async function processarExecucaoWorkflowComCache(
             .trim();
           if (outText && outText.trim().length > 2) {
             appendShortTermMemory(sessionId, "user", userPrompt);
-            appendShortTermMemory(sessionId, "assistant", outText); pool.query("INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);", [sessionId, userPrompt, outText]).catch(() => {});
+            appendShortTermMemory(sessionId, "assistant", outText); pool.query("INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);", [sessionId, userPrompt, outText]).catch(() => {}); /*cache_train*/ recordTrainingTurn({ sessionId, userPrompt, assistantResponse: outText, executedTools: cadeia.flatMap((e: any) => e.executedTools || []), agentSlug: ag.slug, rotaCompleta: `🧠 JARVIS ➔ ⚡ ${ag.name}` }).catch(() => {});
             const _cacheMs = Date.now() - t0;
             const _cacheResp: any = {
               success: true,

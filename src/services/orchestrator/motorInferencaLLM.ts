@@ -215,6 +215,32 @@ export async function chamarLLMCompativelOpenAI(options: {
 
   // 0. AUTO-ROTEADOR DE VISÃO: se o modelo principal for somente-texto (ex: deepseek-chat),
   // desvia automaticamente turnos com imagem para a melhor chave multimodal do Cofre.
+  const temImagemNoTurno = Array.isArray(options.messages) && options.messages.some(
+    (m: any) => Array.isArray(m?.content) && m.content.some((pt: any) => pt?.type === 'image_url')
+  );
+  const modeloSuportaVisao =
+    provider === 'gemini' ||
+    (provider === 'openai' && !/^(o1-mini|text-)/i.test(String(creds.model || ''))) ||
+    (provider === 'openrouter' && /(gemini|claude|gpt-4o|gpt-5|vision|vl)/i.test(String(creds.model || ''))) ||
+    (provider === 'ollama' && /(vl|vision|llava|gemma3|minicpm)/i.test(String(creds.model || '')));
+
+  if (temImagemNoTurno && !modeloSuportaVisao) {
+    try {
+      const vaultVis = await loadVaultKeys();
+      if (vaultVis.gemini) {
+        console.log('👁️ [Auto-Roteador Visão] Desviando turno com imagem para Gemini (gemini-2.5-flash).');
+        provider = 'gemini';
+        apiKey = vaultVis.gemini;
+        creds.model = 'gemini-2.5-flash';
+      } else if (vaultVis.openai) {
+        console.log('👁️ [Auto-Roteador Visão] Desviando turno com imagem para OpenAI (gpt-4o-mini).');
+        provider = 'openai';
+        apiKey = vaultVis.openai;
+        creds.baseURL = 'https://api.openai.com/v1';
+        creds.model = 'gpt-4o-mini';
+      }
+    } catch {}
+  }
 
   // 1. SUPORTE GOOGLE GEMINI NATIVO
   if (provider === 'gemini') {
@@ -223,7 +249,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       try {
         const fbGem = await executeWithEconomicFailover({
           provider: 'gemini',
-          model: creds.model || options.model || 'gemini-3.5-flash-lite',
+          model: creds.model || options.model || 'gemini-2.5-flash',
           apiKey,
           messages: options.messages,
           tools: options.tools,
@@ -233,8 +259,8 @@ export async function chamarLLMCompativelOpenAI(options: {
         return _stripThinkTags(_converterXmlToolCallsParaNativo(fbGem, Boolean(temTools)));
       } catch {}
     }
-    const rawGemModel = (creds.model || options.model || 'gemini-3.5-flash-lite').trim();
-    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-3.5-flash-lite' : rawGemModel;
+    const rawGemModel = (creds.model || options.model || 'gemini-2.5-flash').trim();
+    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-2.5-flash' : rawGemModel;
 
     const sysTexts: string[] = [];
     const contentsGemini: any[] = [];
@@ -387,6 +413,21 @@ export async function chamarLLMCompativelOpenAI(options: {
   }
 
   // 2. SUPORTE GROQ, OPENROUTER, DEEPSEEK, OPENAI E OLLAMA
+  if (provider !== 'ollama' && isProviderCoolingDown(provider)) {
+    console.warn(`⚡ [Circuit Breaker] ${provider.toUpperCase()} em cooldown — desviando para Failover Econômico.`);
+    try {
+      const fbCool = await executeWithEconomicFailover({
+        provider,
+        model: creds.model || options.model || '',
+        apiKey,
+        messages: options.messages,
+        tools: options.tools,
+        temperature: options.temperature,
+        skipProviders: [provider]
+      });
+      return _stripThinkTags(_converterXmlToolCallsParaNativo(fbCool, Boolean(temTools)));
+    } catch {}
+  }
   const resolvedBaseURL =
     provider === 'deepseek' && !creds.baseURL.includes('deepseek.com')
       ? 'https://api.deepseek.com/v1'
@@ -437,8 +478,32 @@ export async function chamarLLMCompativelOpenAI(options: {
       return respLLM;
     } catch (err: any) {
       ultimoErro = err;
-      console.warn('[LLM Tools Falhou]', modelo, err?.status || '', String(err?.message || err).slice(0, 220));
-      if (options.tools && options.tools.length > 0) {
+      const errStatus = Number(err?.status || err?.statusCode || 0);
+      const errMsg = String(err?.message || err?.error?.message || err || '');
+      console.warn('[LLM Falhou]', provider, modelo, errStatus || '', errMsg.slice(0, 220));
+
+      const ehErroInfraOuCota =
+        [402, 403, 404, 408, 429, 500, 502, 503, 504].includes(errStatus) ||
+        /credit|quota|balance|rate.?limit|overloaded|timeout|timed.?out|connection|fetch failed|decommission|not.?found/i.test(errMsg);
+
+      if (ehErroInfraOuCota && provider !== 'ollama') {
+        markProviderFailure(provider);
+        try {
+          console.warn(`💸 [Auto-Failover ${provider.toUpperCase()}] Acionando cascata econômica preservando tools...`);
+          const fbEco = await executeWithEconomicFailover({
+            provider,
+            model: modelo,
+            apiKey,
+            messages: options.messages,
+            tools: options.tools,
+            temperature: options.temperature,
+            skipProviders: [provider]
+          });
+          return _stripThinkTags(_converterXmlToolCallsParaNativo(fbEco, Boolean(temTools)));
+        } catch (fbErr: any) {
+          ultimoErro = fbErr;
+        }
+      } else if (options.tools && options.tools.length > 0 && errStatus === 400) {
         try {
           return await client.chat.completions.create({ model: modelo, messages: sanitizarToolMessages(options.messages) });
         } catch (innerErr: any) {

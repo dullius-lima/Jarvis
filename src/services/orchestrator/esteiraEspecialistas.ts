@@ -397,7 +397,7 @@ ${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c
           role: 'user',
           content: currentPayload?.__isMultiBranch ? `[ESCOPO ESTRITO DESTE RAMO]: Execute EXCLUSIVAMENTE a tarefa abaixo e ignore tarefas de outros especialistas.
 
-Sua tarefa agora: ${typeof promptText === 'string' ? promptText : JSON.stringify(promptText)}${contextoEtapasAnteriores}` : `Solicitação original integral do utilizador:
+Sua tarefa agora: ${typeof promptText === 'string' ? promptText : JSON.stringify(promptText)}` : `Solicitação original integral do utilizador:
 "${userPrompt}"
 
 Tarefa específica para você agora: ${

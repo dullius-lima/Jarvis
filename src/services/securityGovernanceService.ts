@@ -27,24 +27,46 @@ export async function generateEncryptedBackup(): Promise<{
     const backupDir = path.join(process.cwd(), 'backups');
     await fs.mkdir(backupDir, { recursive: true });
 
-    const [agents, configs, connectors, routines, promptVersions, dynamicCollections] = await Promise.all([
+    const [
+      agents, configs, connectors, routines, promptVersions, dynamicCollections,
+      contatos, episodic, graphNodes, graphEdges, conductLessons,
+      voiceProfiles, learnedRoutines, sessionSummaries, trainingPairs
+    ] = await Promise.all([
       client.query('SELECT * FROM ai_agents').catch(() => ({ rows: [] })),
       client.query('SELECT * FROM system_configs').catch(() => ({ rows: [] })),
       client.query('SELECT * FROM external_connectors').catch(() => ({ rows: [] })),
       client.query('SELECT * FROM jarvis_routines').catch(() => ({ rows: [] })),
       client.query('SELECT * FROM prompt_versions ORDER BY id DESC LIMIT 100').catch(() => ({ rows: [] })),
-      client.query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] }))
+      client.query('SELECT * FROM dynamic_collections ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM contatos_agenda').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM jarvis_episodic_memory WHERE expires_at IS NULL OR expires_at > NOW()').catch(() => ({ rows: [] })),
+      client.query('SELECT entity_key, label, entity_type, properties, mention_count, updated_at FROM knowledge_nodes').catch(() => ({ rows: [] })),
+      client.query('SELECT source_key, relation, target_key, weight, metadata, updated_at FROM knowledge_edges').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM jarvis_conduct_lessons WHERE is_active = TRUE').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM family_voice_profiles').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM learned_routines WHERE is_active = TRUE').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM jarvis_session_summaries').catch(() => ({ rows: [] })),
+      client.query('SELECT * FROM training_dataset_pairs WHERE trainable = TRUE ORDER BY id DESC LIMIT 5000').catch(() => ({ rows: [] }))
     ]);
 
     const payload = JSON.stringify({
-      version: 2,
+      version: 3,
       timestamp: new Date().toISOString(),
       agents: agents.rows,
       configs: configs.rows,
       connectors: connectors.rows,
       routines: routines.rows,
       promptVersions: promptVersions.rows,
-      dynamicCollections: dynamicCollections.rows
+      dynamicCollections: dynamicCollections.rows,
+      contatos: contatos.rows,
+      episodicMemory: episodic.rows,
+      knowledgeNodes: graphNodes.rows,
+      knowledgeEdges: graphEdges.rows,
+      conductLessons: conductLessons.rows,
+      voiceProfiles: voiceProfiles.rows,
+      learnedRoutines: learnedRoutines.rows,
+      sessionSummaries: sessionSummaries.rows,
+      trainingPairs: trainingPairs.rows
     });
 
     const salt = crypto.randomBytes(16);

@@ -40,6 +40,7 @@ export async function processarChamadasDeFerramentas(params: {
   toolsCatalogoOrquestrador?: any[];
 }) {
   const trilhaExecucao: any[] = [];
+  const memoryEvents: any[] = [];
   const pipelineBranches: any[] = [];
   const {
     toolCalls,
@@ -167,7 +168,23 @@ export async function processarChamadasDeFerramentas(params: {
         }
       }
       if (_pares.length >= 2) {
-        emitPipelineEvent({ phase: 'fanout_start', sessionId, branches: _pares.map((x: any) => ({ slug: x.ag.slug, name: x.ag.name, label: x.subLabel })) });
+        emitPipelineEvent({
+          phase: 'start',
+          sessionId,
+          branches: _pares.map((x: any, bi: number) => ({
+            branchId: `ramo_${pipelineBranches.length + bi + 1}`,
+            index: pipelineBranches.length + bi + 1,
+            subRequest: x.subLabel,
+            agentSlug: x.ag.slug,
+            agentName: x.ag.name,
+            agentType: x.ag.agent_type || 'llm',
+            mode: 'parallel',
+            status: 'running',
+            durationMs: 0,
+            executedTools: [],
+            steps: []
+          }))
+        });
         const _resParalelos = await _runPool(
           _pares.map((p: any) => async () => {
             const tB = Date.now();
@@ -179,7 +196,25 @@ export async function processarChamadasDeFerramentas(params: {
               ),
               new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (32s) em ${p.ag.slug}`)), 32000))
             ]);
-            return { cad, durationMs: Date.now() - tB };
+            const durMs = Date.now() - tB;
+            const ultLive = cad[cad.length - 1];
+            const prevTxt = typeof ultLive?.output === 'string'
+              ? limparRelatorioInterno(ultLive.output).slice(0, 140)
+              : '';
+            emitPipelineEvent({
+              phase: 'branch_done',
+              sessionId,
+              branch: {
+                agentSlug: p.ag.slug,
+                agentName: p.ag.name,
+                subRequest: p.subLabel,
+                status: 'ok',
+                durationMs: durMs,
+                executedTools: Array.from(new Set(cad.flatMap((e: any) => e.executedTools || []))),
+                previewText: prevTxt
+              }
+            });
+            return { cad, durationMs: durMs };
           }),
           4
         );
@@ -312,7 +347,7 @@ export async function processarChamadasDeFerramentas(params: {
       }
 
       // 0. Gestão Cognitiva de Memória (Curto, Médio e Longo Prazo)
-      if (fnName === "registrar_licao_conduta") { const rC=await executarRegistroConduta(argsParsed).catch((e:any)=>({success:false,message:e.message})); triggeredAgentName="JARVIS (Conduta)"; triggeredAgentId="registrar_licao_conduta"; toolsUsadas.push("registrar_licao_conduta"); saidasFerramentasParaSintese.push({step:saidasFerramentasParaSintese.length+1,toolName:"registrar_licao_conduta",agentName:triggeredAgentName,result:rC}); continue; }
+      if (fnName === "registrar_licao_conduta") { const rC=await executarRegistroConduta(argsParsed).catch((e:any)=>({success:false,message:e.message})); triggeredAgentName="JARVIS (Conduta)"; triggeredAgentId="registrar_licao_conduta"; toolsUsadas.push("registrar_licao_conduta"); memoryEvents.push({ id: `cond_w_${Date.now()}`, kind: "memory", action: "write", layer: "conduta", layerLabel: "Lição de Conduta", color: "#eab308", title: String(argsParsed.regra || argsParsed.titulo || argsParsed.licao || "Lição de Conduta").slice(0, 40), status: rC?.success === false ? "error" : "ok" }); saidasFerramentasParaSintese.push({step:saidasFerramentasParaSintese.length+1,toolName:"registrar_licao_conduta",agentName:triggeredAgentName,result:rC}); continue; }
       if (fnName === "registrar_grafo_conhecimento") {
         let gArgs: any = {};
         try { gArgs = JSON.parse(toolCall.function?.arguments || "{}"); } catch {}
@@ -322,6 +357,7 @@ export async function processarChamadasDeFerramentas(params: {
         triggeredNodeType = "core";
         toolsUsadas.push("registrar_grafo_conhecimento");
         trilhaExecucao.push({ step: trilhaExecucao.length + 1, kind: "tool", slug: "registrar_grafo_conhecimento", name: "Grafo Relacional", nodeType: "core", parentSlug: "jarvis_core", status: resGrafo.success ? "ok" : "error" });
+      memoryEvents.push({ id: `kg_w_${Date.now()}`, kind: "memory", action: "write", layer: "grafo", layerLabel: "Grafo Relacional", color: "#a855f7", title: String(gArgs.source_name || gArgs.entidade || gArgs.nome || gArgs.target_name || "Nó do Grafo").slice(0, 40), status: resGrafo?.success ? "ok" : "error" });
         saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: "registrar_grafo_conhecimento", agentName: "Grafo de Conhecimento Relacional", result: resGrafo.success ? resGrafo : { success: false, erro_persistencia: true, message: `FALHA AO GRAVAR NO GRAFO: ${resGrafo.message || 'erro desconhecido'}. NÃO afirme que foi gravado; informe a falha ao usuário.` } });
         continue;
       }
@@ -356,6 +392,16 @@ export async function processarChamadasDeFerramentas(params: {
           parentSlug: 'jarvis_core',
           status: resMem?.success === false ? 'error' : 'ok'
         });
+      memoryEvents.push({
+        id: `mem_w_${tipoMem}_${Date.now()}`,
+        kind: 'memory',
+        action: 'write',
+        layer: tipoMem,
+        layerLabel: tipoMem === 'longo_prazo' ? 'Longo Prazo (RAG)' : tipoMem === 'curto_prazo' ? 'Curto Prazo' : 'Médio Prazo',
+        color: tipoMem === 'longo_prazo' ? '#10b981' : tipoMem === 'curto_prazo' ? '#38bdf8' : '#f59e0b',
+        title: String(argsParsed.titulo || argsParsed.conteudo || userPrompt || 'Memória').slice(0, 40),
+        status: resMem?.success === false ? 'error' : 'ok'
+      });
 
         saidasFerramentasParaSintese.push({
           step: saidasFerramentasParaSintese.length + 1,
@@ -930,7 +976,7 @@ Consolide os resultados dos especialistas em uma resposta natural, direta e flui
     triggeredAgentId,
     triggeredNodeType,
     executedTools: Array.from(new Set(toolsUsadas)),
-    executionTrace: trilhaExecucao,
+    executionTrace: trilhaExecucao, memoryTrace: memoryEvents,
     pipelineBranches
   };
 }
