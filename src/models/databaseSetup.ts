@@ -214,6 +214,7 @@ export async function initializeDatabaseSchema() {
       ALTER TABLE jarvis_episodic_memory ADD COLUMN IF NOT EXISTS conteudo TEXT;
       ALTER TABLE jarvis_episodic_memory ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
       ALTER TABLE jarvis_episodic_memory ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE jarvis_episodic_memory ADD COLUMN IF NOT EXISTS mention_count INTEGER DEFAULT 1;
     `);
 
     // 6. Cofre de Conectores Externos & Ferramentas Nativas
@@ -361,6 +362,18 @@ export async function initializeDatabaseSchema() {
     archived_at TIMESTAMPTZ DEFAULT NOW()
   );
   CREATE INDEX IF NOT EXISTS idx_chat_archive_session ON jarvis_chat_archive(session_id, original_created_at);
+    ALTER TABLE knowledge_nodes ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;
+    ALTER TABLE knowledge_nodes ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(80) DEFAULT '';
+    ALTER TABLE jarvis_episodic_memory ADD COLUMN IF NOT EXISTS embedding ${embeddingColumnType};
+    ALTER TABLE jarvis_chat_archive ADD COLUMN IF NOT EXISTS embedding ${embeddingColumnType};
+    CREATE TABLE IF NOT EXISTS jarvis_session_summaries (
+      session_id VARCHAR(120) PRIMARY KEY,
+      summary_text TEXT NOT NULL DEFAULT '',
+      last_message_id BIGINT NOT NULL DEFAULT 0,
+      embedding ${embeddingColumnType},
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE jarvis_session_summaries ADD COLUMN IF NOT EXISTS embedding ${embeddingColumnType};
   CREATE TABLE IF NOT EXISTS training_dataset_pairs (
     id SERIAL PRIMARY KEY,
     session_id VARCHAR(120) NOT NULL,
@@ -385,6 +398,18 @@ export async function initializeDatabaseSchema() {
         await client.query(`
           CREATE INDEX IF NOT EXISTS idx_vector_docs_hnsw
           ON vector_documents USING hnsw (embedding vector_cosine_ops);
+        `);
+      } catch {}
+      try {
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS idx_episodic_mem_hnsw
+          ON jarvis_episodic_memory USING hnsw (embedding vector_cosine_ops);
+        `);
+      } catch {}
+      try {
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_hnsw
+          ON knowledge_nodes USING hnsw (embedding vector_cosine_ops);
         `);
       } catch {}
     }

@@ -170,7 +170,7 @@ export async function processarExecucaoWorkflow(
         memoryStored: false,
         memoryCount: 0,
         identity: activeSpeakerName,
-        originDevice: originDev,
+        originDevice: String(sensoryInput?.originDevice?.deviceId || sensoryInput?.sensorData?.originDevice?.deviceId || sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim(),
         sessionId,
         response: `Agora são ${_hora}, ${activeSpeakerName}.`,
         executionTimeMs: Date.now() - inicioExecucao,

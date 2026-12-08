@@ -87,6 +87,7 @@ export interface PipelineBranchItem {
 }
 export interface AgentTriggerTelemetry {
   executionTrace?: any[];
+  memoryTrace?: any[];
   rotaCompleta?: string;
   pipelineBranches?: PipelineBranchItem[];
   agentName: string;

@@ -9,11 +9,18 @@ export interface EmbeddingResult {
   model: string;
 }
 
+export const RAG_DEFAULT_THRESHOLD = 0.38;
+export const RAG_FALLBACK_THRESHOLD = 0.14;
+
 function isValidGeminiKey(k: unknown): k is string {
   return typeof k === 'string' && /^(AIza|AQ\.)/.test(k.trim());
 }
 
 let cachedGeminiKey: { key: string; expiresAt: number } | null = null;
+
+const QUERY_EMB_TTL_MS = 30_000;
+const QUERY_EMB_MAX_ENTRIES = 64;
+const queryEmbCache = new Map<string, { promise: Promise<EmbeddingResult>; expiresAt: number }>();
 
 function normalizeL2(vec: number[]): number[] {
   let sumSq = 0;
@@ -37,7 +44,7 @@ export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
-function normalizeTokens(text: string): string[] {
+export function normalizeTokens(text: string): string[] {
   return (text || '')
     .toLowerCase()
     .normalize('NFD')
@@ -47,9 +54,6 @@ function normalizeTokens(text: string): string[] {
     .filter((t) => t.length >= 2);
 }
 
-/**
- * Embedding determinístico por tokens/bigramas (FNV-1a) independente da posição na frase
- */
 export function generateDeterministicEmbedding(text: string): number[] {
   const vector = new Array<number>(1536).fill(0);
   const tokens = normalizeTokens(text);
@@ -113,7 +117,6 @@ export async function generateEmbeddingDetailed(
   const cleanText = (text || '').trim().slice(0, 8000);
   if (!cleanText) return { vector: new Array<number>(1536).fill(0), model: 'empty' };
 
-  // 1. Google Gemini Embedding oficial vigente (gemini-embedding-001, 1536D nativo via MRL)
   const geminiKey = await resolveGeminiApiKey();
   if (isValidGeminiKey(geminiKey)) {
     try {
@@ -148,7 +151,6 @@ export async function generateEmbeddingDetailed(
     }
   }
 
-  // 2. Fallback neural OpenAI se chave sk- válida estiver configurada
   const openAiKey = process.env.OPENAI_API_KEY || '';
   if (openAiKey && openAiKey.startsWith('sk-') && !openAiKey.startsWith('sk-or-')) {
     try {
@@ -162,15 +164,44 @@ export async function generateEmbeddingDetailed(
     }
   }
 
-  // 3. Fallback determinístico léxico posicionalmente invariante
   console.warn('⚠️ [RAG] Usando fallback léxico FNV-1a (sem chave neural ativa ou API indisponível).');
   return { vector: generateDeterministicEmbedding(cleanText), model: 'fnv1a_fallback' };
+}
+
+export function getTurnQueryEmbedding(queryText: string): Promise<EmbeddingResult> {
+  const clean = (queryText || '').trim().slice(0, 8000);
+  if (!clean) {
+    return Promise.resolve({ vector: new Array<number>(1536).fill(0), model: 'empty' });
+  }
+
+  const cacheKey = clean.toLowerCase().replace(/\s+/g, ' ');
+  const now = Date.now();
+  const cached = queryEmbCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.promise;
+  }
+
+  const promise = generateEmbeddingDetailed(clean, 'RETRIEVAL_QUERY').catch((err) => {
+    queryEmbCache.delete(cacheKey);
+    throw err;
+  });
+
+  if (queryEmbCache.size >= QUERY_EMB_MAX_ENTRIES) {
+    const oldestKey = queryEmbCache.keys().next().value;
+    if (oldestKey !== undefined) queryEmbCache.delete(oldestKey);
+  }
+  queryEmbCache.set(cacheKey, { promise, expiresAt: now + QUERY_EMB_TTL_MS });
+  return promise;
 }
 
 export async function generateEmbedding(
   text: string,
   taskType: EmbeddingTaskType = 'RETRIEVAL_DOCUMENT'
 ): Promise<number[]> {
+  if (taskType === 'RETRIEVAL_QUERY') {
+    const res = await getTurnQueryEmbedding(text);
+    return res.vector;
+  }
   const res = await generateEmbeddingDetailed(text, taskType);
   return res.vector;
 }
@@ -192,7 +223,6 @@ export async function ingestDocumentToRag(
   const cleanContent = String(content || '').trim();
   if (!cleanContent) throw new Error('Conteúdo vazio para ingestão no RAG.');
 
-  // Deduplicação por conteúdo exato
   const dup = await pool
     .query('SELECT id, created_at FROM vector_documents WHERE content = $1 LIMIT 1;', [cleanContent])
     .catch(() => ({ rows: [] as any[] }));
@@ -271,9 +301,13 @@ export async function ingestDocument(
   );
 }
 
-/**
- * Busca Híbrida (Vetorial + Léxica + Documentos sem embedding)
- */
+const STOP_PT = new Set([
+  'que', 'para', 'com', 'dos', 'das', 'uma', 'uns', 'umas', 'como', 'qual', 'quais',
+  'meu', 'minha', 'meus', 'minhas', 'seu', 'sua', 'isso', 'esta', 'este', 'aqui',
+  'sobre', 'voce', 'jarvis', 'por', 'favor', 'tem', 'estao', 'sao', 'foi', 'era',
+  'onde', 'quando', 'quem', 'mais', 'menos', 'muito', 'pode', 'quero', 'preciso'
+]);
+
 export async function searchVectorDocuments(
   queryOrOptions:
     | string
@@ -282,51 +316,80 @@ export async function searchVectorDocuments(
 ): Promise<any[]> {
   const isObj = typeof queryOrOptions === 'object' && queryOrOptions !== null;
   const queryText = isObj ? String(queryOrOptions.queryText || '') : String(queryOrOptions || '');
-  const limit = isObj ? Number(queryOrOptions.matchCount || limitArg) : Number(limitArg || 5);
-  const threshold = isObj ? Number(queryOrOptions.matchThreshold ?? 0.36) : 0.36;
+  const limit = Math.max(1, isObj ? Number(queryOrOptions.matchCount || limitArg) : Number(limitArg || 5));
+  const threshold = isObj ? Number(queryOrOptions.matchThreshold ?? RAG_DEFAULT_THRESHOLD) : RAG_DEFAULT_THRESHOLD;
   const categoryFilter = isObj && queryOrOptions.category ? String(queryOrOptions.category).trim() : '';
   const customEmb = isObj ? queryOrOptions.queryEmbedding : undefined;
 
-  const queryEmbedding = await resolveTextEmbedding(queryText, customEmb, 'RETRIEVAL_QUERY');
-  const hasPgVector = await isPgVectorAvailable();
-  const merged = new Map<string, any>();
+  const embResult: EmbeddingResult =
+    Array.isArray(customEmb) && customEmb.length > 0
+      ? { vector: customEmb, model: 'custom' }
+      : await getTurnQueryEmbedding(queryText);
 
-  // 1. Busca Semântica Vetorial (pgvector nativo)
-  if (hasPgVector) {
+  const queryEmbedding = embResult.vector;
+  const isQueryFallback = embResult.model === 'fnv1a_fallback';
+  const hasPgVector = await isPgVectorAvailable();
+
+  interface Candidate {
+    row: any;
+    vecSim: number | null;
+    vecRank: number | null;
+    lexRatio: number;
+    lexHits: number;
+    lexRank: number | null;
+    exactSignal: boolean;
+  }
+
+  const candidates = new Map<string, Candidate>();
+  const vecPoolSize = Math.max(limit * 3, 15);
+
+  if (hasPgVector && queryEmbedding.length === 1536) {
     try {
       const vectorLiteral = `[${queryEmbedding.join(',')}]`;
-      const res = await pool.query(
-        categoryFilter
-          ? `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
-             FROM vector_documents
-             WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) = LOWER($3)
-             ORDER BY embedding <=> $1::vector
-             LIMIT $2;`
-          : `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
-             FROM vector_documents
-             WHERE embedding IS NOT NULL
-             ORDER BY embedding <=> $1::vector
-             LIMIT $2;`,
-        categoryFilter ? [vectorLiteral, limit * 2, categoryFilter] : [vectorLiteral, limit * 2]
-      );
-      for (const r of res.rows) {
-        merged.set(String(r.id), { ...r, similarity: Number(r.similarity || 0) });
-      }
+      const sql = categoryFilter
+        ? `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
+           FROM vector_documents
+           WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) = LOWER($3)
+           ORDER BY embedding <=> $1::vector
+           LIMIT $2;`
+        : `SELECT id, title, category, content, metadata, 1 - (embedding <=> $1::vector) AS similarity
+           FROM vector_documents
+           WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) <> 'contatos'
+           ORDER BY embedding <=> $1::vector
+           LIMIT $2;`;
+      const params = categoryFilter ? [vectorLiteral, vecPoolSize, categoryFilter] : [vectorLiteral, vecPoolSize];
+      const res = await pool.query(sql, params);
+      res.rows.forEach((r: any, idx: number) => {
+        candidates.set(String(r.id), {
+          row: r,
+          vecSim: Number(r.similarity || 0),
+          vecRank: idx + 1,
+          lexRatio: 0,
+          lexHits: 0,
+          lexRank: null,
+          exactSignal: false
+        });
+      });
     } catch {}
   }
 
-  // 2. Fallback em memória caso pgvector não esteja ativo
-  if (merged.size === 0) {
+  if (candidates.size === 0 && !hasPgVector) {
     const res = await pool
       .query(
-        `SELECT id, title, category, content, metadata, embedding, created_at
-         FROM vector_documents
-         WHERE embedding IS NOT NULL
-         ORDER BY id DESC
-         LIMIT 200;`
+        categoryFilter
+          ? `SELECT id, title, category, content, metadata, embedding
+             FROM vector_documents
+             WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) = LOWER($1)
+             ORDER BY id DESC LIMIT 250;`
+          : `SELECT id, title, category, content, metadata, embedding
+             FROM vector_documents
+             WHERE embedding IS NOT NULL AND LOWER(COALESCE(category, '')) <> 'contatos'
+             ORDER BY id DESC LIMIT 250;`,
+        categoryFilter ? [categoryFilter] : []
       )
       .catch(() => ({ rows: [] as any[] }));
 
+    const scored: Array<{ row: any; sim: number }> = [];
     for (const row of res.rows) {
       let docVec: number[] = [];
       try {
@@ -334,58 +397,239 @@ export async function searchVectorDocuments(
       } catch {
         docVec = [];
       }
-      const sim = cosineSimilarity(queryEmbedding, docVec);
-      if (sim >= threshold) {
-        merged.set(String(row.id), {
-          id: row.id,
-          title: row.title,
-          category: row.category,
-          content: row.content,
-          metadata: row.metadata,
-          similarity: sim
-        });
+      if (docVec.length === queryEmbedding.length) {
+        scored.push({ row, sim: cosineSimilarity(queryEmbedding, docVec) });
       }
     }
+    scored
+      .sort((a, b) => b.sim - a.sim)
+      .slice(0, vecPoolSize)
+      .forEach((item, idx) => {
+        candidates.set(String(item.row.id), {
+          row: {
+            id: item.row.id,
+            title: item.row.title,
+            category: item.row.category,
+            content: item.row.content,
+            metadata: item.row.metadata
+          },
+          vecSim: item.sim,
+          vecRank: idx + 1,
+          lexRatio: 0,
+          lexHits: 0,
+          lexRank: null,
+          exactSignal: false
+        });
+      });
   }
 
-  // 3. Complemento Léxico Híbrido (garante match exato de nomes, números e linhas com embedding IS NULL)
-  const STOP_PT = new Set([
-    'que', 'para', 'com', 'dos', 'das', 'uma', 'uns', 'umas', 'como', 'qual', 'quais',
-    'meu', 'minha', 'meus', 'minhas', 'seu', 'sua', 'isso', 'esta', 'este', 'aqui',
-    'sobre', 'voce', 'jarvis', 'por', 'favor', 'tem', 'estao', 'sao'
-  ]);
-  const tokens = normalizeTokens(queryText)
-    .filter((t) => t.length >= 3 && !STOP_PT.has(t))
-    .slice(0, 6);
+  const tokens = Array.from(
+    new Set(normalizeTokens(queryText).filter((t) => t.length >= 3 && !STOP_PT.has(t)))
+  ).slice(0, 6);
 
   if (tokens.length > 0) {
     const normSql =
       "translate(LOWER(COALESCE(title, '') || ' ' || content), 'áàãâäéèêëíìîïóòõôöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')";
     const conditions = tokens.map((_, idx) => `(${normSql} LIKE '%' || $${idx + 1} || '%')`).join(' OR ');
+    const lexParams: any[] = [...tokens];
+    let catClause = "AND LOWER(COALESCE(category, '')) <> 'contatos'";
+    if (categoryFilter) {
+      lexParams.push(categoryFilter);
+      catClause = `AND LOWER(COALESCE(category, '')) = LOWER($${lexParams.length})`;
+    }
+    lexParams.push(Math.max(limit * 2, 12));
+
     const lexRes = await pool
       .query(
-        `SELECT id, title, category, content, metadata FROM vector_documents WHERE ${conditions} ORDER BY id DESC LIMIT $${tokens.length + 1};`,
+        `SELECT id, title, category, content, metadata
+         FROM vector_documents
+         WHERE (${conditions}) ${catClause}
+         ORDER BY id DESC
+         LIMIT $${lexParams.length};`,
+        lexParams
+      )
+      .catch(() => ({ rows: [] as any[] }));
+
+    const rankedLex = lexRes.rows
+      .map((row: any) => {
+        const lowAll = `${row.title || ''} ${row.content || ''}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const matchedTokens = tokens.filter((t) => lowAll.includes(t));
+        const hits = matchedTokens.length;
+        const exactSignal = matchedTokens.some((t) => /\d/.test(t) || t.length >= 6);
+        return { row, hits, lexRatio: hits / tokens.length, exactSignal };
+      })
+      .filter((x) => x.hits > 0)
+      .sort((a, b) => b.hits - a.hits);
+
+    rankedLex.forEach((item, idx) => {
+      const key = String(item.row.id);
+      const prev = candidates.get(key);
+      if (prev) {
+        prev.lexRatio = item.lexRatio;
+        prev.lexHits = item.hits;
+        prev.lexRank = idx + 1;
+        prev.exactSignal = item.exactSignal;
+      } else {
+        candidates.set(key, {
+          row: item.row,
+          vecSim: null,
+          vecRank: null,
+          lexRatio: item.lexRatio,
+          lexHits: item.hits,
+          lexRank: idx + 1,
+          exactSignal: item.exactSignal
+        });
+      }
+    });
+  }
+
+  const RRF_K = 60;
+  const results: any[] = [];
+
+  for (const cand of candidates.values()) {
+    const rrf =
+      (cand.vecRank ? 1 / (RRF_K + cand.vecRank) : 0) +
+      (cand.lexRank ? 1 / (RRF_K + cand.lexRank) : 0);
+    const rrfBoost = rrf * 1.8;
+
+    let finalScore = 0;
+    if (cand.vecSim !== null && cand.lexHits > 0) {
+      finalScore = Math.min(0.99, cand.vecSim * 0.80 + cand.lexRatio * 0.16 + rrfBoost);
+    } else if (cand.vecSim !== null) {
+      finalScore = cand.vecSim;
+    } else {
+      const minLexValid = cand.lexHits >= 2 || tokens.length === 1 || cand.exactSignal;
+      if (!minLexValid) continue;
+      finalScore = Math.min(0.72, 0.36 + cand.lexRatio * 0.30 + rrfBoost);
+    }
+
+    const rowModel = cand.row?.metadata?.embedding_model;
+    const effThreshold =
+      isQueryFallback || rowModel === 'fnv1a_fallback'
+        ? Math.min(threshold, RAG_FALLBACK_THRESHOLD)
+        : threshold;
+
+    if (finalScore >= effThreshold) {
+      results.push({
+        id: cand.row.id,
+        title: cand.row.title,
+        category: cand.row.category,
+        content: cand.row.content,
+        metadata: cand.row.metadata,
+        similarity: Number(finalScore.toFixed(4)),
+        vecSimilarity: cand.vecSim !== null ? Number(cand.vecSim.toFixed(4)) : null,
+        lexHits: cand.lexHits
+      });
+    }
+  }
+
+  return results
+    .sort((a, b) => b.similarity - a.similarity)
+    .slice(0, limit);
+}
+
+export async function vectorizeEpisodicMemory(
+  id: number,
+  titulo: string,
+  conteudo: string
+): Promise<string> {
+  const txt = `${titulo || ''} — ${conteudo || ''}`.trim();
+  if (!id || !txt) return 'empty';
+  const emb = await generateEmbeddingDetailed(txt, 'RETRIEVAL_DOCUMENT');
+  const hasPgVector = await isPgVectorAvailable();
+  const vecLit = `[${emb.vector.join(',')}]`;
+  const patchMeta = JSON.stringify({ embedding_model: emb.model, embedding_dim: emb.vector.length });
+
+  if (hasPgVector) {
+    await pool
+      .query(
+        `UPDATE jarvis_episodic_memory
+         SET embedding = $1::vector,
+             metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+         WHERE id = $3;`,
+        [vecLit, patchMeta, id]
+      )
+      .catch(() => {});
+  } else {
+    await pool
+      .query(
+        `UPDATE jarvis_episodic_memory
+         SET embedding = $1,
+             metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+         WHERE id = $3;`,
+        [JSON.stringify(emb.vector), patchMeta, id]
+      )
+      .catch(() => {});
+  }
+  return emb.model;
+}
+
+export async function searchEpisodicMemoriesSemantic(
+  queryText: string,
+  limit = 8,
+  precomputedEmbedding?: number[]
+): Promise<any[]> {
+  const embRes: EmbeddingResult =
+    Array.isArray(precomputedEmbedding) && precomputedEmbedding.length > 0
+      ? { vector: precomputedEmbedding, model: 'custom' }
+      : await getTurnQueryEmbedding(queryText);
+
+  const hasPgVector = await isPgVectorAvailable();
+  const merged = new Map<number, any>();
+
+  if (hasPgVector && embRes.vector.length === 1536) {
+    try {
+      const vecLit = `[${embRes.vector.join(',')}]`;
+      const res = await pool.query(
+        `SELECT id, categoria, titulo, conteudo, expires_at, COALESCE(mention_count, 1) AS mention_count,
+                1 - (embedding <=> $1::vector) AS similarity
+         FROM jarvis_episodic_memory
+         WHERE (expires_at IS NULL OR expires_at > NOW()) AND embedding IS NOT NULL
+         ORDER BY embedding <=> $1::vector
+         LIMIT $2;`,
+        [vecLit, Math.max(limit * 2, 12)]
+      );
+      for (const r of res.rows) {
+        merged.set(Number(r.id), { ...r, similarity: Number(r.similarity || 0) });
+      }
+    } catch {}
+  }
+
+  const tokens = Array.from(
+    new Set(normalizeTokens(queryText).filter((t) => t.length >= 3 && !STOP_PT.has(t)))
+  ).slice(0, 5);
+
+  if (tokens.length > 0) {
+    const tr = "translate(LOWER(COALESCE(titulo, '') || ' ' || COALESCE(conteudo, '')), 'áàãâäéèêëíìîïóòõôöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')";
+    const cond = tokens.map((_, i) => `(${tr} LIKE '%' || $${i + 1} || '%')`).join(' OR ');
+    const lexRes = await pool
+      .query(
+        `SELECT id, categoria, titulo, conteudo, expires_at, COALESCE(mention_count, 1) AS mention_count
+         FROM jarvis_episodic_memory
+         WHERE (expires_at IS NULL OR expires_at > NOW()) AND (${cond})
+         ORDER BY COALESCE(mention_count, 1) DESC, created_at DESC
+         LIMIT $${tokens.length + 1};`,
         [...tokens, limit]
       )
       .catch(() => ({ rows: [] as any[] }));
 
-    for (const row of lexRes.rows) {
-      const key = String(row.id);
-      const lowAll = `${row.title || ''} ${row.content || ''}`
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-      const hits = tokens.filter((t) => lowAll.includes(t)).length;
-      const lexScore = Math.min(0.95, 0.45 + (hits / tokens.length) * 0.45);
-      const prev = merged.get(key);
-      if (!prev || lexScore > prev.similarity) {
-        merged.set(key, { ...row, similarity: lexScore });
+    for (const r of lexRes.rows) {
+      const id = Number(r.id);
+      const prev = merged.get(id);
+      if (prev) {
+        prev.similarity = Math.min(0.99, prev.similarity + 0.12);
+      } else {
+        merged.set(id, { ...r, similarity: 0.55 });
       }
     }
   }
 
+  const minCut = embRes.model === 'fnv1a_fallback' ? 0.14 : 0.36;
   return Array.from(merged.values())
-    .filter((item) => (!categoryFilter || String(item.category || '').toLowerCase() === categoryFilter.toLowerCase()) && (item.similarity >= (item.metadata?.embedding_model === 'fnv1a_fallback' ? 0.14 : threshold)))
+    .filter((item) => item.similarity >= minCut)
     .sort((a, b) => b.similarity - a.similarity)
     .slice(0, limit);
 }

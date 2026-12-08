@@ -1,5 +1,6 @@
 // src/services/vectorSearchService.ts
 import {
+  RAG_DEFAULT_THRESHOLD,
   cosineSimilarity,
   resolveTextEmbedding,
   searchVectorDocuments as hybridSearch
@@ -10,6 +11,7 @@ export interface SearchQueryPayload {
   queryEmbedding?: number[];
   matchThreshold?: number;
   matchCount?: number;
+  category?: string;
 }
 
 export const calculateCosineSimilarity = cosineSimilarity;
@@ -20,8 +22,9 @@ export async function searchVectorDocuments(params: SearchQueryPayload) {
   const matches = await hybridSearch({
     queryText: params.queryText || '',
     queryEmbedding: params.queryEmbedding,
-    matchThreshold: params.matchThreshold ?? 0.08,
-    matchCount: params.matchCount ?? 5
+    matchThreshold: params.matchThreshold ?? RAG_DEFAULT_THRESHOLD,
+    matchCount: params.matchCount ?? 5,
+    category: params.category
   });
-  return { success: true, mode: 'hybrid_rag_v2', matches };
+  return { success: true, mode: 'hybrid_rag_rrf_v3', matches };
 }
