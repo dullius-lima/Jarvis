@@ -374,6 +374,7 @@ export async function initializeDatabaseSchema() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     ALTER TABLE jarvis_session_summaries ADD COLUMN IF NOT EXISTS embedding ${embeddingColumnType};
+    ALTER TABLE semantic_route_cache ADD COLUMN IF NOT EXISTS neural_vector JSONB DEFAULT NULL;
   CREATE TABLE IF NOT EXISTS training_dataset_pairs (
     id SERIAL PRIMARY KEY,
     session_id VARCHAR(120) NOT NULL,

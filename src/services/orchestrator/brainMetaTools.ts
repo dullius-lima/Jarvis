@@ -2,7 +2,8 @@ import { recordConductLesson } from "../conductMemoryService.js";
 import { upsertKnowledgeTriplet } from "../knowledgeGraphService.js";
 // src/services/orchestrator/brainMetaTools.ts
 import { pool } from '../../config/database.js';
-import { ingestDocumentToRag, generateEmbedding, searchVectorDocuments } from '../ragService.js';
+import { ingestDocumentToRag, generateEmbeddingDetailed, searchVectorDocuments, vectorizeEpisodicMemory, searchEpisodicMemoriesSemantic } from '../ragService.js';
+import { searchPastConversations } from '../organicMemoryService.js';
 import {
   ensureOrchestratorSchema,
   getCentralBrainConfig,
@@ -165,6 +166,7 @@ export async function executarGerenciamentoMemoria(params: {
           `UPDATE jarvis_episodic_memory SET conteudo = $1, categoria = $2, mention_count = COALESCE(mention_count,1)+1, expires_at = NOW() + ($3 || ' days')::interval WHERE id = $4 RETURNING id, expires_at;`,
           [conteudo, catFinal, dias, dupMid.rows[0].id]
         );
+        if (updDup.rows[0]?.id) vectorizeEpisodicMemory(Number(updDup.rows[0].id), titulo, conteudo).catch(() => {});
         return { success: true, id: updDup.rows[0]?.id, tipo_memoria: 'medio_prazo', categoria: catFinal, dias_validade: dias, expires_at: updDup.rows[0]?.expires_at, titulo, message: `Memória de médio prazo "${titulo}" já existia e foi atualizada por mais ${dias} dias.` };
       }
       const insRes = await pool.query(
@@ -173,6 +175,7 @@ export async function executarGerenciamentoMemoria(params: {
          RETURNING id, expires_at;`,
         [catFinal, titulo, conteudo, dias, JSON.stringify({ origem: 'brainMetaTools', categoria: catFinal, dias_validade: dias })]
       );
+      if (insRes.rows[0]?.id) vectorizeEpisodicMemory(Number(insRes.rows[0].id), titulo, conteudo).catch(() => {});
       return {
         success: true,
         id: insRes.rows[0]?.id,
@@ -224,6 +227,7 @@ export async function executarGerenciamentoMemoria(params: {
             [conteudo, dias, '%' + titulo + '%']
           );
       if (updRes.rows.length > 0) {
+        vectorizeEpisodicMemory(Number(updRes.rows[0].id), String(updRes.rows[0].titulo || titulo), String(updRes.rows[0].conteudo || conteudo)).catch(() => {});
         return { success: true, registro: updRes.rows[0], message: 'Memória "' + updRes.rows[0].titulo + '" atualizada (válida por mais ' + dias + ' dias).' };
       }
       return { success: false, message: 'Nenhuma memória episódica ativa encontrada com "' + titulo + '".' };
@@ -247,14 +251,15 @@ export async function executarGerenciamentoMemoria(params: {
           return { success: true, tipo_memoria: 'longo_prazo', message: 'Contato "' + titulo + '" (' + fone + ') atualizado na memória de longo prazo.' };
         }
       }
-      const novoVec = await generateEmbedding(conteudo);
-      const vecLit = `[${novoVec.join(',')}]`;
+      const embDet = await generateEmbeddingDetailed(conteudo, 'RETRIEVAL_DOCUMENT');
+      const vecLit = `[${embDet.vector.join(',')}]`;
+      const metaPatch = JSON.stringify({ embedding_model: embDet.model, embedding_dim: embDet.vector.length });
       const updRag = id
-        ? await pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title), embedding = $3::vector WHERE id = $4 RETURNING id, title;`, [conteudo, titulo, vecLit, id]).catch(() =>
-            pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title) WHERE id = $3 RETURNING id, title;`, [conteudo, titulo, id])
+        ? await pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title), embedding = $3::vector, metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb WHERE id = $5 RETURNING id, title;`, [conteudo, titulo, vecLit, metaPatch, id]).catch(() =>
+            pool.query(`UPDATE vector_documents SET content = $1, title = COALESCE(NULLIF($2, ''), title), embedding = $3, metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb WHERE id = $5 RETURNING id, title;`, [conteudo, titulo, JSON.stringify(embDet.vector), metaPatch, id])
           )
-        : await pool.query(`UPDATE vector_documents SET content = $1, embedding = $2::vector WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $3 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, vecLit, '%' + titulo + '%']).catch(() =>
-            pool.query(`UPDATE vector_documents SET content = $1 WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $2 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, '%' + titulo + '%'])
+        : await pool.query(`UPDATE vector_documents SET content = $1, embedding = $2::vector, metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $4 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, vecLit, metaPatch, '%' + titulo + '%']).catch(() =>
+            pool.query(`UPDATE vector_documents SET content = $1, embedding = $2, metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb WHERE id = (SELECT id FROM vector_documents WHERE title ILIKE $4 ORDER BY id DESC LIMIT 1) RETURNING id, title;`, [conteudo, JSON.stringify(embDet.vector), metaPatch, '%' + titulo + '%'])
           );
       if (updRag.rows.length > 0) {
         return { success: true, registro: updRag.rows[0], message: 'Memória de longo prazo "' + updRag.rows[0].title + '" atualizada.' };
@@ -294,10 +299,18 @@ export async function executarGerenciamentoMemoria(params: {
     const pats = termos.length > 0 ? termos.map((t) => `%${t}%`) : [`%${titulo}%`];
     const tr = (col: string) => `translate(LOWER(COALESCE(${col}, '')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc')`;
     if (tipo_memoria === 'curto_prazo') {
-      const res = await pool.query(`SELECT role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND role IN ('user','assistant') AND ${tr('content')} LIKE ANY($2) ORDER BY id DESC LIMIT 8;`, [session_id, pats]).catch(() => ({ rows: [] as any[] }));
-      return { success: true, tipo_memoria: 'curto_prazo', total: res.rows.length, registros: res.rows };
+      const [recentRes, pastHits] = await Promise.all([
+        pool.query(`SELECT role, content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND role IN ('user','assistant') AND ${tr('content')} LIKE ANY($2) ORDER BY id DESC LIMIT 6;`, [session_id, pats]).catch(() => ({ rows: [] as any[] })),
+        searchPastConversations(titulo || conteudo || '', session_id, 6).catch(() => [])
+      ]);
+      const allRegs = [...recentRes.rows, ...pastHits];
+      return { success: true, tipo_memoria: 'curto_prazo', total: allRegs.length, registros: allRegs };
     }
     if (tipo_memoria === 'medio_prazo') {
+      const semEp = await searchEpisodicMemoriesSemantic(titulo || conteudo || '', 10).catch(() => []);
+      if (semEp.length > 0) {
+        return { success: true, tipo_memoria: 'medio_prazo', total: semEp.length, registros: semEp };
+      }
       const res = await pool.query(`SELECT id, categoria, titulo, conteudo, expires_at, created_at FROM jarvis_episodic_memory WHERE expires_at > NOW() AND (${tr('titulo')} LIKE ANY($1) OR ${tr('conteudo')} LIKE ANY($1)) ORDER BY id DESC LIMIT 12;`, [pats]).catch(() => ({ rows: [] as any[] }));
       return { success: true, tipo_memoria: 'medio_prazo', total: res.rows.length, registros: res.rows };
     }

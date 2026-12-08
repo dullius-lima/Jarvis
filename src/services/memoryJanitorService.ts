@@ -1,9 +1,9 @@
-import { maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import fs from 'fs';
 import path from 'path';
-import { pool } from '../config/database.js';
-import { ingestDocumentToRag } from './ragService.js';
+import { pool, isPgVectorAvailable } from '../config/database.js';
+import { ingestDocumentToRag, generateEmbeddingDetailed } from './ragService.js';
 import { ensureTrainingTables } from './trainingDatasetService.js';
+import { maybeRefreshSessionSummary } from './organicMemoryService.js';
 
 const SNAP_DIRS = [
   path.resolve(process.cwd(), 'data', 'vision_snapshots'),
@@ -11,68 +11,86 @@ const SNAP_DIRS = [
   '/tmp/jarvis_vision'
 ];
 
+const CORE_SESSIONS = ['sess_main_admin', 'main_neural_session', 'android-always-on'];
+
 let started = false;
 
 export async function runMemoryJanitor() {
   const s = {
     shortDel: 0,
     longSessionTrimmed: 0,
+    specCtxDel: 0,
     expDel: 0,
     promoted: 0,
     graphMerged: 0,
-    photosDel: 0
+    photosDel: 0,
+    archiveVec: 0
   };
 
   await ensureTrainingTables().catch(() => {});
-  // 1. Arquivo Frio antes da Limpeza de Curto Prazo (nenhuma conversa é perdida para futuro treino)
-  await pool.query(`
-    INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
-    SELECT id, session_id, role, content, created_at
-    FROM jarvis_chat_memory
-    WHERE session_id LIKE 'sess_%'
-      AND session_id NOT IN ('sess_main_admin', 'main_neural_session')
-      AND created_at < NOW() - INTERVAL '48 hours'
-    ON CONFLICT (original_id) DO NOTHING;
-  `).catch(() => {});
+
+  // 1. Arquivo Frio antes da limpeza de sessões voláteis (> 48h)
+  await pool
+    .query(`
+      INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
+      SELECT id, session_id, role, content, created_at
+      FROM jarvis_chat_memory
+      WHERE session_id LIKE 'sess_%'
+        AND session_id <> ALL($1)
+        AND created_at < NOW() - INTERVAL '48 hours'
+      ON CONFLICT (original_id) DO NOTHING;
+    `, [CORE_SESSIONS])
+    .catch(() => {});
+
   const r1 = await pool
     .query(`
       DELETE FROM jarvis_chat_memory
       WHERE session_id LIKE 'sess_%'
-        AND session_id NOT IN ('sess_main_admin', 'main_neural_session')
+        AND session_id <> ALL($1)
         AND created_at < NOW() - INTERVAL '48 hours';
-    `)
+    `, [CORE_SESSIONS])
     .catch(() => ({ rowCount: 0 }));
   s.shortDel = r1.rowCount || 0;
 
-  await maybeRefreshSessionSummary('sess_main_admin', undefined, true).catch(() => {});
-  await maybeRefreshSessionSummary('main_neural_session', undefined, true).catch(() => {});
+  // Compacta resumo rolante de todas as sessões principais ANTES de podar > 120 msgs
+  for (const sid of CORE_SESSIONS) {
+    await maybeRefreshSessionSummary(sid, undefined, true).catch(() => {});
+  }
 
-  await pool.query(`
-    INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
-    SELECT id, session_id, role, content, created_at
-    FROM jarvis_chat_memory
-    WHERE session_id IN ('sess_main_admin', 'main_neural_session')
-      AND id NOT IN (
-        SELECT id FROM jarvis_chat_memory
-        WHERE session_id IN ('sess_main_admin', 'main_neural_session')
-        ORDER BY id DESC
-        LIMIT 120
+  // Poda isolada por sessão (PARTITION BY session_id: uma sessão nunca apaga a outra)
+  await pool
+    .query(`
+      WITH ranked AS (
+        SELECT id, session_id, role, content, created_at,
+               ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY id DESC) AS rn
+        FROM jarvis_chat_memory
+        WHERE session_id = ANY($1)
       )
-    ON CONFLICT (original_id) DO NOTHING;
-  `).catch(() => {});
+      INSERT INTO jarvis_chat_archive (original_id, session_id, role, content, original_created_at)
+      SELECT id, session_id, role, content, created_at
+      FROM ranked WHERE rn > 120
+      ON CONFLICT (original_id) DO NOTHING;
+    `, [CORE_SESSIONS])
+    .catch(() => {});
+
   const rTrim = await pool
     .query(`
+      WITH ranked AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY id DESC) AS rn
+        FROM jarvis_chat_memory
+        WHERE session_id = ANY($1)
+      )
       DELETE FROM jarvis_chat_memory
-      WHERE session_id IN ('sess_main_admin', 'main_neural_session')
-        AND id NOT IN (
-          SELECT id FROM jarvis_chat_memory
-          WHERE session_id IN ('sess_main_admin', 'main_neural_session')
-          ORDER BY id DESC
-          LIMIT 120
-        );
-    `)
+      WHERE id IN (SELECT id FROM ranked WHERE rn > 120);
+    `, [CORE_SESSIONS])
     .catch(() => ({ rowCount: 0 }));
   s.longSessionTrimmed = rTrim.rowCount || 0;
+
+  // Expurgo de contexto técnico temporário de especialistas (> 48h)
+  const rSpec = await pool
+    .query(`DELETE FROM specialist_context_memory WHERE created_at < NOW() - INTERVAL '48 hours';`)
+    .catch(() => ({ rowCount: 0 }));
+  s.specCtxDel = rSpec.rowCount || 0;
 
   // 2. Expurgo físico de Médio Prazo vencido
   const r2 = await pool
@@ -80,7 +98,7 @@ export async function runMemoryJanitor() {
     .catch(() => ({ rowCount: 0 }));
   s.expDel = r2.rowCount || 0;
 
-  // 3. Auto-promoção para o RAG com embedding vetorial real (mention_count >= 3)
+  // 3. Auto-promoção para o RAG com embedding vetorial real (mention_count >= 5)
   const cand = await pool
     .query(`
       SELECT id, titulo, conteudo
@@ -96,6 +114,7 @@ export async function runMemoryJanitor() {
 
   for (const c of cand.rows) {
     await ingestDocumentToRag(`[${c.titulo}] ${c.conteudo}`, {
+      title: c.titulo,
       category: 'permanente',
       source: 'auto_janitor',
       episodic_id: c.id
@@ -132,8 +151,8 @@ export async function runMemoryJanitor() {
     .query(`
       WITH ranked AS (
         SELECT entity_key,
-               ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(label)) ORDER BY created_at ASC) AS rn,
-               FIRST_VALUE(entity_key) OVER (PARTITION BY LOWER(TRIM(label)) ORDER BY created_at ASC) AS keep_key
+               ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(label)) ORDER BY COALESCE(created_at, updated_at) ASC, id ASC) AS rn,
+               FIRST_VALUE(entity_key) OVER (PARTITION BY LOWER(TRIM(label)) ORDER BY COALESCE(created_at, updated_at) ASC, id ASC) AS keep_key
         FROM knowledge_nodes
         WHERE label IS NOT NULL AND TRIM(label) <> ''
       )
@@ -148,7 +167,32 @@ export async function runMemoryJanitor() {
     s.graphMerged++;
   }
 
-  // 5. Expurgo de fotos temporárias (> 24h), preservando metadados biométricos no PostgreSQL
+  // 5. Vetorização incremental leve do Arquivo Frio (até 12 falas substantivas por ciclo)
+  const hasVec = await isPgVectorAvailable();
+  if (hasVec) {
+    const archPend = await pool
+      .query(`
+        SELECT id, content FROM jarvis_chat_archive
+        WHERE embedding IS NULL
+          AND role = 'user'
+          AND LENGTH(TRIM(COALESCE(content, ''))) >= 25
+          AND COALESCE(content, '') NOT LIKE '[ALERTA%'
+        ORDER BY id DESC LIMIT 12;
+      `)
+      .catch(() => ({ rows: [] as any[] }));
+
+    for (const a of archPend.rows) {
+      const emb = await generateEmbeddingDetailed(String(a.content || ''), 'RETRIEVAL_DOCUMENT');
+      if (emb.model === 'fnv1a_fallback' || emb.model === 'empty') break;
+      await pool
+        .query(`UPDATE jarvis_chat_archive SET embedding = $1::vector WHERE id = $2;`, [`[${emb.vector.join(',')}]`, a.id])
+        .catch(() => {});
+      s.archiveVec++;
+      await new Promise((r) => setTimeout(r, 140));
+    }
+  }
+
+  // 6. Expurgo de fotos temporárias (> 24h)
   const cut = Date.now() - 86400000;
   for (const dir of SNAP_DIRS) {
     try {

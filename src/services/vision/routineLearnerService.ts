@@ -1,3 +1,4 @@
+import { vectorizeKnowledgeNode } from '../knowledgeGraphService.js';
 import { pool } from '../../config/database.js';
 import { ensureVisionAccessTables } from './accessTriageService.js';
 
@@ -230,6 +231,7 @@ export async function mineRoutinesFromAccessEvents(options?: {
         [b.entityKey, scheduleNodeKey, confidence]
       )
       .catch(() => {});
+    vectorizeKnowledgeNode(scheduleNodeKey, `${b.entityLabel} rotina ${scheduleLabel}`, 'rotina', { dia: DAY_NAMES_PT[b.dow], inicio: windowStart.slice(0, 5), fim: windowEnd.slice(0, 5) }).catch(() => {});
   }
 
   return {

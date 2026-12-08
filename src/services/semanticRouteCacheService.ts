@@ -1,4 +1,9 @@
 import { pool } from '../config/database.js';
+import {
+  getTurnQueryEmbedding,
+  generateEmbeddingDetailed,
+  cosineSimilarity as cosineVec
+} from './ragService.js';
 
 const DIM = 128;
 
@@ -34,7 +39,7 @@ export function buildRouteVector(text: string): number[] {
   return vec.map((v) => Number((v / norm).toFixed(5)));
 }
 
-function cosineSimilarity(a: number[], b: number[]): number {
+function dotCosine(a: number[], b: number[]): number {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return 0;
   let dot = 0;
   for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
@@ -45,7 +50,7 @@ export async function lookupSemanticRoute(userPrompt: string, threshold = 0.88) 
   const promptVec = buildRouteVector(userPrompt);
   const res = await pool
     .query(
-      `SELECT c.id, c.prompt_sample, c.vector_json, c.agent_slug, c.agent_name, c.tool_name, c.hit_count
+      `SELECT c.id, c.prompt_sample, c.vector_json, c.neural_vector, c.agent_slug, c.agent_name, c.tool_name, c.hit_count
        FROM semantic_route_cache c
        JOIN ai_agents a ON LOWER(a.slug) = LOWER(c.agent_slug) AND a.is_active = TRUE
        ORDER BY c.hit_count DESC, c.updated_at DESC
@@ -56,8 +61,9 @@ export async function lookupSemanticRoute(userPrompt: string, threshold = 0.88) 
   let best: any = null;
   let bestScore = 0;
 
+  // L1: Match Léxico FNV-1a (< 2ms, 0 rede)
   for (const row of res.rows) {
-    const score = cosineSimilarity(promptVec, row.vector_json);
+    const score = dotCosine(promptVec, row.vector_json);
     if (score > bestScore) {
       bestScore = score;
       best = row;
@@ -66,7 +72,31 @@ export async function lookupSemanticRoute(userPrompt: string, threshold = 0.88) 
 
   if (best && bestScore >= threshold) {
     pool.query(`UPDATE semantic_route_cache SET hit_count = hit_count + 1, updated_at = NOW() WHERE id = $1;`, [best.id]).catch(() => {});
-    return { hit: true, similarity: Number(bestScore.toFixed(4)), route: best };
+    return { hit: true, mode: 'lexical_l1', similarity: Number(bestScore.toFixed(4)), route: best };
+  }
+
+  // L2: Match Neural 1536D para paráfrases (reaproveita o cache de turno de 30s)
+  const neuralRows = res.rows.filter((r: any) => Array.isArray(r.neural_vector) && r.neural_vector.length === 1536);
+  if (neuralRows.length > 0) {
+    try {
+      const embRes = await getTurnQueryEmbedding(userPrompt);
+      if (embRes.model !== 'fnv1a_fallback' && embRes.vector.length === 1536) {
+        let bestN: any = null;
+        let bestNScore = 0;
+        for (const row of neuralRows) {
+          const sc = cosineVec(embRes.vector, row.neural_vector);
+          if (sc > bestNScore) {
+            bestNScore = sc;
+            bestN = row;
+          }
+        }
+        const neuralCut = Math.max(0.89, threshold - 0.02);
+        if (bestN && bestNScore >= neuralCut) {
+          pool.query(`UPDATE semantic_route_cache SET hit_count = hit_count + 1, updated_at = NOW() WHERE id = $1;`, [bestN.id]).catch(() => {});
+          return { hit: true, mode: 'neural_l2', similarity: Number(bestNScore.toFixed(4)), route: bestN };
+        }
+      }
+    } catch {}
   }
 
   return { hit: false, similarity: Number(bestScore.toFixed(4)), route: null };
@@ -87,11 +117,19 @@ export async function learnSemanticRoute(params: {
   }
 
   const vec = buildRouteVector(prompt);
+  let neuralVec: number[] | null = null;
+  try {
+    const emb = await generateEmbeddingDetailed(prompt, 'RETRIEVAL_DOCUMENT');
+    if (emb.model !== 'fnv1a_fallback' && emb.vector.length === 1536) {
+      neuralVec = emb.vector;
+    }
+  } catch {}
+
   await pool
     .query(
-      `INSERT INTO semantic_route_cache (prompt_sample, vector_json, agent_slug, agent_name, tool_name, hit_count, updated_at)
-       VALUES ($1, $2::jsonb, $3, $4, $5, 1, NOW());`,
-      [prompt, JSON.stringify(vec), params.agentSlug, params.agentName || params.agentSlug, params.toolName || null]
+      `INSERT INTO semantic_route_cache (prompt_sample, vector_json, neural_vector, agent_slug, agent_name, tool_name, hit_count, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6, 1, NOW());`,
+      [prompt, JSON.stringify(vec), neuralVec ? JSON.stringify(neuralVec) : null, params.agentSlug, params.agentName || params.agentSlug, params.toolName || null]
     )
     .catch(() => {});
 }

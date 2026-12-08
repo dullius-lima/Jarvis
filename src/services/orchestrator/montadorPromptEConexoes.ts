@@ -1,11 +1,11 @@
 import { inferDomainFromText } from "../trainingDatasetService.js";
-import { getSessionSummary } from "../organicMemoryService.js";
+import { getSessionSummary, searchPastConversations } from "../organicMemoryService.js";
 import { toolDelegarCriacaoSubagente, toolGerenciarPropostasHacker, toolGerenciarMemoria, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
 import { queryRelevantSubgraph } from "../knowledgeGraphService.js";
 import { ensureActiveWebMcpTools } from "../webMcpService.js";
 // src/services/orchestrator/montadorPromptEConexoes.ts
 import { pool } from '../../config/database.js';
-import { searchVectorDocuments } from '../ragService.js';
+import { searchVectorDocuments, searchEpisodicMemoriesSemantic } from '../ragService.js';
 import { getCentralBrainConfig, sanitizeToolName } from './brainConfigAndUtils.js';
 import { getDynamicToolsCatalog } from './catalogAndDatabase.js';
 
@@ -20,6 +20,9 @@ export async function montarContextoEConexoes(
 ) {
   // Carregamento paralelo completo das 3 camadas de memória: Curto Prazo, Médio Prazo e Longo Prazo (RAG + Contatos)
   const _sessionSummaryPromise = getSessionSummary(sessionId).catch(() => '');
+  const _episodicSemPromise = searchEpisodicMemoriesSemantic(userPrompt, 8).catch(() => []);
+  const _querPassado = /\b(lembra|lembre|semana passada|m[eê]s passado|ontem|anteontem|outro dia|dias atr[aá]s|conversamos|falamos|te disse|te falei|me disse|anteriormente|daquela vez|h[aá] algum tempo|hist[oó]rico|passado)\b/i.test(userPrompt);
+  const _pastConvPromise = _querPassado ? searchPastConversations(userPrompt, sessionId, 5).catch(() => []) : Promise.resolve([]);
   const [
     configuracaoCerebro,
     historicoRes,
@@ -108,10 +111,17 @@ export async function montarContextoEConexoes(
       ? Array.from(mapaContatos.values()).join('\n')
       : 'Nenhum contato salvo na memória de longo prazo.';
 
-  // 2. Médio Prazo: Memória Episódica Ativa (15 a 180 dias)
+  // 2. Médio Prazo: Ranqueado por Relevância Semântica + Urgência/Recência (deduplicado)
+  const _epSemList = await _episodicSemPromise;
+  const _epMergedMap = new Map<number, any>();
+  for (const e of _epSemList) _epMergedMap.set(Number(e.id), { ...e, _semHit: true });
+  for (const e of episodicaRes.rows) {
+    if (!_epMergedMap.has(Number(e.id))) _epMergedMap.set(Number(e.id), { ...e, _semHit: false });
+  }
+  const _epFinalList = Array.from(_epMergedMap.values()).slice(0, 14);
   const textoMedioPrazo =
-    episodicaRes.rows.length > 0
-      ? episodicaRes.rows
+    _epFinalList.length > 0
+      ? _epFinalList
           .map((e: any) => {
             const expira = e.expires_at ? new Date(e.expires_at).toLocaleDateString('pt-BR') : '21d';
             return `- [ID:${e.id} | ${e.categoria} | expira em ${expira}] ${e.titulo}: ${e.conteudo}`;
@@ -134,7 +144,7 @@ export async function montarContextoEConexoes(
 
   const listaRag = Array.isArray(linhasRag) ? linhasRag : (linhasRag as any)?.matches || [];
   for (const m of listaRag) {
-    if ((m.similarity ?? 1) <= 0.34) continue;
+    if ((m.similarity ?? 1) <= 0.14) continue;
     const txt = String(m.content || '').trim();
     if (txt && !seenRag.has(txt)) {
       seenRag.add(txt);
@@ -151,7 +161,11 @@ export async function montarContextoEConexoes(
       ? `\n[CONSOLIDAÇÃO AUTÔNOMA DE MEMÓRIA]: O padrão "${candidatosRes.rows[0].titulo}" (${candidatosRes.rows[0].conteudo}) foi citado ${candidatosRes.rows[0].qtd} vezes nos últimos 14 dias. Ao final da resposta, pergunte de forma natural se o usuário deseja promovê-lo definitivamente para a memória de longo prazo.`
       : '';
 
-  const sessionSummary = await _sessionSummaryPromise;
+  const [sessionSummary, pastConvHits] = await Promise.all([_sessionSummaryPromise, _pastConvPromise]);
+  const blocoPassado = pastConvHits.length > 0
+    ? `[MEMÓRIAS DE CONVERSAS PASSADAS (ARQUIVO FRIO / OUTRAS SESSÕES)]:\n` +
+      pastConvHits.map((p: any) => `- [${p.created_at || p.source} | ${p.role === 'user' ? 'Usuário' : p.role === 'summary' ? 'Resumo' : 'JARVIS'}] ${p.content}`).join('\n')
+    : '';
   const contextoMemoriaCompleto = [
     `[CRITÉRIO RIGOROSO DE ESCOLHA DE MEMÓRIA — LEIA ANTES DE SALVAR]:
 - NÃO SALVAR (0 gravações): conversa comum, saudações, comandos pontuais de casa/luz/ar, cotações momentâneas ou perguntas avulsas.
@@ -167,6 +181,7 @@ REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; s�
     (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
     (licoesRes.rows.length ? `[LIÇÕES DE CONDUTA APRENDIDAS]:\n` + licoesRes.rows.map((l: any) => `- [${String(l.outcome_type).toUpperCase()} | ${l.domain}] ${l.conduct_rule}`).join('\n') : ''),
     (sessionSummary ? `[RESUMO ROLANTE DA SESSÃO (CONVERSAS ANTERIORES)]:\n${sessionSummary}` : ''),
+    blocoPassado,
     blocoAlertasRecentes,
     avisoConsolidacao
   ]
@@ -445,7 +460,7 @@ ${contextoMemoriaCompleto}`;
       title: `Sessão (${historicoCronologico.length} msgs)`
     });
   }
-  const _epHits = episodicaRes.rows.filter((e: any) => _matchPrompt(`${e.titulo} ${e.conteudo}`)).slice(0, 3);
+  const _epHits = (_epSemList.length > 0 ? _epSemList : episodicaRes.rows.filter((e: any) => _matchPrompt(`${e.titulo} ${e.conteudo}`))).slice(0, 3);
   for (const e of _epHits) {
     memoryTrace.push({
       id: `mp_${e.id}`, kind: 'memory', action: 'read', layer: 'medio_prazo',
@@ -461,7 +476,7 @@ ${contextoMemoriaCompleto}`;
       title: `Contato: ${String(c.nome).slice(0, 32)}`
     });
   }
-  const _ragHits = listaRag.filter((m: any) => (m.similarity ?? 0) > 0.22).slice(0, 2);
+  const _ragHits = listaRag.slice(0, 3);
   for (const m of _ragHits) {
     memoryTrace.push({
       id: `lp_${m.id || 'rag'}`, kind: 'memory', action: 'read', layer: 'longo_prazo',
@@ -475,6 +490,13 @@ ${contextoMemoriaCompleto}`;
       id: 'gr_subgrafo', kind: 'memory', action: 'read', layer: 'grafo',
       layerLabel: 'Grafo Relacional', color: '#a855f7',
       title: firstLine.replace(/^[-*•\s]+/, '').slice(0, 42)
+    });
+  }
+  if (pastConvHits.length > 0) {
+    memoryTrace.push({
+      id: 'cp_archive', kind: 'memory', action: 'read', layer: 'curto_prazo',
+      layerLabel: 'Arquivo Frio', color: '#38bdf8',
+      title: `Passado (${pastConvHits.length} trecho(s))`
     });
   }
   const _condHits = licoesRes.rows.filter((l: any) => _matchPrompt(`${l.domain} ${l.conduct_rule}`)).slice(0, 1);

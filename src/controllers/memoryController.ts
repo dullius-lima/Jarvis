@@ -36,7 +36,7 @@ export async function getSessionDetails(req: Request, res: Response) {
     const [epRes, lpRes, kgRes, condRes] = await Promise.all([
       pool.query("SELECT id, categoria, titulo, conteudo, expires_at FROM jarvis_episodic_memory WHERE (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 500;").catch(() => ({ rows: [] as any[] })),
       pool.query("SELECT id, title, category, content FROM vector_documents ORDER BY id DESC LIMIT 500;").catch(() => ({ rows: [] as any[] })),
-      pool.query("SELECT id, entity_name, entity_type, properties FROM knowledge_nodes ORDER BY mention_count DESC, updated_at DESC LIMIT 500;").catch(() => ({ rows: [] as any[] })),
+      pool.query("SELECT id, label AS entity_name, entity_type, properties FROM knowledge_nodes ORDER BY mention_count DESC, updated_at DESC LIMIT 500;").catch(() => ({ rows: [] as any[] })),
       pool.query("SELECT id, outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE ORDER BY hit_count DESC LIMIT 8;").catch(() => ({ rows: [] as any[] }))
     ]);
 
