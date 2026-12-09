@@ -209,6 +209,7 @@ export async function processarExecucaoWorkflow(
     const userPromptOriginal = userPrompt;
     const metadadosTurno: string[] = [];
     let originDeviceMeta: any = sensoryInput?.originDevice || sensoryInput?.sensorData?.originDevice || null;
+    if (originDeviceMeta === undefined) originDeviceMeta = null;
     const originDev = String(originDeviceMeta?.deviceId || sensoryInput?.deviceId || sensoryInput?.sensorData?.deviceId || '').trim();
     const originToken = String(sensoryInput?.deviceToken || sensoryInput?.sensorData?.deviceToken || '').trim();
     if (originDeviceMeta?.verified) {
