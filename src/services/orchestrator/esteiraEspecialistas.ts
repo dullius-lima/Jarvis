@@ -234,6 +234,18 @@ export async function executarEsteiraEspecialistas(
       } catch (err: any) {
         stepOutput = { error: `Falha no nó code (${currentAgent.name}): ${err.message}` };
       }
+          const codeToolSlug = `code:${currentAgent.slug}`;
+      resultadosBrutosFerramentas.push({ tool: codeToolSlug, args: {}, result: stepOutput });
+      trilhaCadeiaGlobal.push({
+        step: trilhaCadeiaGlobal.length + 1,
+        kind: 'tool',
+        slug: codeToolSlug,
+        name: 'Script JS (Zero Tokens)',
+        parentSlug: currentAgent.slug,
+        mode: 'sequential',
+        wave: 1,
+        status: stepOutput?.error ? 'error' : 'ok'
+      });
     }
     // Rota 2: Endpoint API / Webhook Direto
     else if (agentType === 'api' && currentAgent.endpoint_url) {
@@ -269,6 +281,18 @@ export async function executarEsteiraEspecialistas(
           currentAgent.system_prompt || 'Apresente os dados retornados de forma clara.',
         apiResponse: rawApiResult
       };
+      const apiToolSlug = `api:${currentAgent.slug}`;
+      resultadosBrutosFerramentas.push({ tool: apiToolSlug, args: {}, result: stepOutput });
+      trilhaCadeiaGlobal.push({
+        step: trilhaCadeiaGlobal.length + 1,
+        kind: 'tool',
+        slug: apiToolSlug,
+        name: `REST ${currentAgent.http_method || 'GET'}`,
+        parentSlug: currentAgent.slug,
+        mode: 'sequential',
+        wave: 1,
+        status: rawApiResult?.error || rawApiResult?.success === false ? 'error' : 'ok'
+      });
     }
     // Rota 3: Especialista Cognitivo LLM (Multi-turn Tool Calling com Contrato Universal)
     else {
@@ -389,7 +413,7 @@ ${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c
    Escolha SEMPRE a ferramenta cuja descrição corresponde exatamente à ação pedida (ex: leitura/sensor vs. acionamento/envio).
 2. Se você for o Especialista SQL / MCP PostgreSQL, passe sempre consultas SQL válidas no parâmetro "sql" (ex: SELECT nome, telefone, apelidos FROM contatos_agenda;).
 3. Utilize os dados em [DADOS JÁ COLETADOS PELOS AGENTES ANTERIORES NESTA CADEIA] ou [CONTACTOS SALVOS NA AGENDA] sempre que disponíveis.
-4. Para acionar mais de uma lâmpada ou dispositivo no mesmo cómodo, envie ambos os IDs separados por vírgula em "entity_id" ou realize chamadas separadas.
+4. PARALELISMO DE FERRAMENTAS: Quando a tarefa exigir múltiplas consultas ou ações independentes nas suas ferramentas autorizadas (vários dispositivos, sensores, ativos ou buscas), emita TODAS as tool_calls no mesmo turno para execução paralela em ondas; só aguarde o turno seguinte quando uma ferramenta depender do resultado da outra.
 5. NUNCA exiba código JSON cru na resposta final ao utilizador. Responda sempre em português natural, claro e direto.`
         },
         ...conversationThread.slice(-8),
@@ -402,7 +426,7 @@ Sua tarefa agora: ${typeof promptText === 'string' ? promptText : JSON.stringify
 
 Tarefa específica para você agora: ${
             typeof promptText === 'string' ? promptText : JSON.stringify(promptText)
-          }${contextoEtapasAnteriores}`
+          }`
         }
       ];
 
@@ -430,6 +454,259 @@ Tarefa específica para você agora: ${
           ? specChoice.tool_calls
           : [];
 
+        // __TOOL_WAVE_PIPELINE_V2__
+        const _allowedPre = new Set(enabledTools.map((t: string) => sanitizeToolName(t)));
+        const _TOOL_TIMEOUT_MS = Number(process.env.JARVIS_TOOL_TIMEOUT_MS || 25000);
+        const _runToolPool = async <T>(
+          tasks: Array<() => Promise<T>>,
+          lim = 4
+        ): Promise<PromiseSettledResult<T>[]> => {
+          const out: PromiseSettledResult<T>[] = new Array(tasks.length);
+          let cur = 0;
+          await Promise.all(
+            Array.from({ length: Math.min(lim, Math.max(tasks.length, 1)) }, async () => {
+              while (cur < tasks.length) {
+                const idx = cur++;
+                try {
+                  out[idx] = { status: 'fulfilled', value: await tasks[idx]() };
+                } catch (reason) {
+                  out[idx] = { status: 'rejected', reason };
+                }
+              }
+            })
+          );
+          return out;
+        };
+
+        const _execOneTool = async (
+          tc: any,
+          execMode: 'parallel' | 'sequential' = 'sequential',
+          wave = 1
+        ) => {
+          const tToolStart = Date.now();
+          const fnName = sanitizeToolName(tc.function?.name || '');
+          let fnArgs: Record<string, any> = {};
+          try {
+            const rawA = tc.function?.arguments;
+            fnArgs = typeof rawA === 'string' ? JSON.parse(rawA || '{}') : (rawA || {});
+          } catch {
+            fnArgs = { query: tc.function?.arguments || userPrompt };
+          }
+
+          if (currentPayload?.symbol && !fnArgs.symbol) fnArgs.symbol = currentPayload.symbol;
+
+          const sigChamada = currentAgent.slug + '::' + fnName + '::' + JSON.stringify(fnArgs);
+          if (__chamadasExecutadasNoTurno.has(sigChamada)) {
+            return {
+              tcId: tc.id,
+              fnName,
+              fnArgs,
+              skipped: true,
+              resultadoTool: {
+                status: 'skipped_duplicate',
+                message: 'A ferramenta ' + fnName + ' já foi executada com os mesmos parâmetros neste turno. Use o resultado anterior.'
+              }
+            };
+          }
+          __chamadasExecutadasNoTurno.add(sigChamada);
+
+          // Guarda de Risco Crítico: bloqueia SQL destrutivo sem confirmação explícita
+          const sqlText = String(fnArgs?.sql || fnArgs?.arguments?.sql || '');
+          if (sqlText) {
+            const sqlDestrutivo =
+              /\b(drop\s+(table|database|schema)|truncate\s+table)\b/i.test(sqlText) ||
+              (/\bdelete\s+from\b/i.test(sqlText) && !/\bwhere\b/i.test(sqlText));
+            const confirmouSql = /\b(confirmo\s+risco|autorizo\s+risco|pode\s+apagar\s+tudo)\b/i.test(userPrompt);
+            if (sqlDestrutivo && !confirmouSql) {
+              return {
+                tcId: tc.id,
+                fnName,
+                fnArgs,
+                skipped: false,
+                resultadoTool: {
+                  status: 'error',
+                  blocked_system_risk: true,
+                  error: 'SQL destrutivo bloqueado por proteção do banco de dados. Solicite confirmação explícita de Matheus.'
+                }
+              };
+            }
+          }
+
+          try {
+            emitBrainLinkEvent({
+              axon_id: `axon_${currentAgent.slug}_${fnName}`,
+              source_dendrite: currentAgent.slug,
+              target_dendrite: fnName,
+              source: currentAgent.slug,
+              target: fnName,
+              direction: 'FORWARD',
+              neurotransmitter_type: 'ACETILCOLINA',
+              intensity: 1.0,
+              metadata: { agentSlug: currentAgent.slug, toolName: fnName, mode: execMode, wave, status: 'executing' }
+            } as any);
+          } catch {}
+
+          const subagenteAlvoRes =
+            !map.has(fnName) && !_allowedPre.has(fnName)
+              ? await pool
+                  .query(
+                    `SELECT * FROM ai_agents WHERE is_active = true AND (LOWER(slug) = LOWER($1) OR REPLACE(LOWER(slug), '-', '_') = LOWER($1)) LIMIT 1;`,
+                    [fnName]
+                  )
+                  .catch(() => ({ rows: [] as any[] }))
+              : { rows: [] as any[] };
+
+          let resultadoTool: any;
+          if (subagenteAlvoRes.rows.length > 0 && subagenteAlvoRes.rows[0].slug !== currentAgent.slug && !map.has(fnName)) {
+            const subAlvo = subagenteAlvoRes.rows[0];
+            if (!visitedSlugsInChain.has(subAlvo.slug)) filaProximosSlugs.push(subAlvo.slug);
+            resultadoTool = {
+              status: 'delegated_to_subagent',
+              subagent: subAlvo.slug,
+              message: `Tarefa encaminhada para o subagente ${subAlvo.name} na sequência imediata.`
+            };
+          } else {
+            if (_allowedPre.size > 0 && !_allowedPre.has(fnName)) {
+              resultadoTool = {
+                status: 'error',
+                error: `Ferramenta "${fnName}" não está habilitada neste especialista. Use SOMENTE uma das permitidas: [${Array.from(_allowedPre).join(', ')}].`
+              };
+            } else {
+              try {
+                resultadoTool = await Promise.race([
+                  executarFerramentaVinculada(
+                    fnName,
+                    fnArgs,
+                    typeof promptText === 'string' ? promptText : userPrompt,
+                    map,
+                    serverBaseUrl
+                  ),
+                  new Promise<never>((_, rej) =>
+                    setTimeout(() => rej(new Error(`Timeout (${Math.round(_TOOL_TIMEOUT_MS / 1000)}s) na ferramenta ${fnName}`)), _TOOL_TIMEOUT_MS)
+                  )
+                ]);
+              } catch (toolErr: any) {
+                const errStr = String(toolErr?.message || 'Falha inesperada na ferramenta');
+                resultadoTool = {
+                  status: 'error',
+                  timeout: /Timeout/i.test(errStr),
+                  error: errStr
+                };
+              }
+            }
+
+            const durToolMs = Date.now() - tToolStart;
+            const _isToolTimeout =
+              Boolean(resultadoTool?.timeout) || /Timeout/i.test(String(resultadoTool?.error || ''));
+            const _isToolErr = Boolean(
+              resultadoTool?.error ||
+              resultadoTool?.success === false ||
+              resultadoTool?.ok === false ||
+              resultadoTool?.blocked_by_hook ||
+              resultadoTool?.blocked_system_risk ||
+              resultadoTool?.silent_failure_detected
+            );
+            const _toolStatus = _isToolTimeout ? 'timeout' : _isToolErr ? 'error' : 'ok';
+
+            // Auto-reparo guiado (1 chance de correção de parâmetros se for erro recuperável)
+            if (
+              _isToolErr &&
+              !resultadoTool?.blocked_by_hook &&
+              !resultadoTool?.blocked_system_risk &&
+              turnoAtual < MAX_TOOL_TURNS &&
+              resultadoTool &&
+              typeof resultadoTool === 'object' &&
+              !resultadoTool._retry_hint
+            ) {
+              resultadoTool = {
+                ...resultadoTool,
+                _retry_hint:
+                  'A ferramenta retornou erro real. Se o erro for parâmetro ou nome de entidade incorreto, corrija os argumentos e tente 1 única vez; se for falha externa ou bloqueio, reporte o erro real sem inventar sucesso.'
+              };
+            }
+
+            const _connMeta = buscarConectorResiliente(fnName, map);
+            trilhaCadeiaGlobal.push({
+              step: trilhaCadeiaGlobal.length + 1,
+              kind: 'tool',
+              slug: fnName,
+              name: _connMeta?.name || fnName,
+              parentSlug: currentAgent.slug,
+              mode: execMode,
+              wave,
+              durationMs: durToolMs,
+              status: _toolStatus
+            });
+
+            try {
+              emitBrainLinkEvent({
+                axon_id: `axon_${currentAgent.slug}_${fnName}_done`,
+                source_dendrite: fnName,
+                target_dendrite: currentAgent.slug,
+                source: fnName,
+                target: currentAgent.slug,
+                direction: 'BACKWARD',
+                neurotransmitter_type: _toolStatus === 'ok' ? 'DOPAMINA' : 'ADRENALINA',
+                intensity: _toolStatus === 'ok' ? 0.85 : 1.0,
+                metadata: { agentSlug: currentAgent.slug, toolName: fnName, mode: execMode, wave, durationMs: durToolMs, status: _toolStatus }
+              } as any);
+            } catch {}
+          }
+          return { tcId: tc.id, fnName, fnArgs, skipped: false, resultadoTool };
+        };
+
+        const _execBatchToolsInWaves = async (calls: any[]) => {
+          if (calls.length === 0) return [];
+          if (calls.length === 1) return [await _execOneTool(calls[0], 'sequential', 1)];
+
+          const focoTexto = typeof promptText === 'string' ? promptText : userPrompt;
+          const _temConectorSeqTool = /\b(depois|em seguida|ap[oó]s|ent[aã]o|com base nisso|usando o resultado)\b/i.test(focoTexto);
+          const _ehToolSaidaDep = (tc: any) =>
+            /(whatsapp|evolution|send_message|gmail|email|outlook|mail|docs|drive|sheets|delete|remove|trash|write_file|ssh)/i.test(
+              sanitizeToolName(tc?.function?.name || '')
+            );
+
+          const ordered: any[] = new Array(calls.length);
+          const _runIndexed = async (items: Array<{ tc: any; idx: number }>, lim: number, mode: 'parallel' | 'sequential', wave: number) => {
+            const settled = await _runToolPool(
+              items.map((it) => () => _execOneTool(it.tc, mode, wave)),
+              lim
+            );
+            items.forEach((it, k) => {
+              const s = settled[k];
+              if (s.status === 'fulfilled') {
+                ordered[it.idx] = s.value;
+              } else {
+                const fn = sanitizeToolName(it.tc?.function?.name || '');
+                ordered[it.idx] = {
+                  tcId: it.tc?.id,
+                  fnName: fn,
+                  fnArgs: {},
+                  skipped: false,
+                  resultadoTool: { status: 'error', error: String((s as PromiseRejectedResult).reason?.message || 'Erro no pool de ferramentas') }
+                };
+              }
+            });
+          };
+
+          const allIndexed = calls.map((tc, idx) => ({ tc, idx }));
+          if (_temConectorSeqTool) {
+            await _runIndexed(allIndexed, 1, 'sequential', 1);
+            return ordered;
+          }
+
+          const onda1 = allIndexed.filter((it) => !_ehToolSaidaDep(it.tc));
+          const onda2 = allIndexed.filter((it) => _ehToolSaidaDep(it.tc));
+
+          if (onda1.length > 0 && onda2.length > 0) {
+            await _runIndexed(onda1, 4, 'parallel', 1);
+            await _runIndexed(onda2, 1, 'sequential', 2);
+          } else {
+            await _runIndexed(allIndexed, 4, 'parallel', 1);
+          }
+          return ordered;
+        };
+
         if (toolCallsRecebidas.length > 0) {
           mensagensEspecialista.push({
             role: 'assistant',
@@ -437,103 +714,7 @@ Tarefa específica para você agora: ${
             tool_calls: toolCallsRecebidas
           });
 
-          const _allowedPre = new Set(enabledTools.map((t: string) => sanitizeToolName(t)));
-          const _execOneTool = async (tc: any) => {
-            const fnName = sanitizeToolName(tc.function?.name || '');
-            let fnArgs: Record<string, any> = {};
-            try { fnArgs = JSON.parse(tc.function?.arguments || '{}'); }
-            catch { fnArgs = { query: tc.function?.arguments || userPrompt }; }
-
-            if (currentPayload?.symbol && !fnArgs.symbol) fnArgs.symbol = currentPayload.symbol;
-
-            const sigChamada = currentAgent.slug + '::' + fnName + '::' + JSON.stringify(fnArgs);
-            if (__chamadasExecutadasNoTurno.has(sigChamada)) {
-              return {
-                tcId: tc.id,
-                fnName,
-                fnArgs,
-                skipped: true,
-                resultadoTool: { status: 'skipped_duplicate', message: 'A ferramenta ' + fnName + ' já foi executada com os mesmos parâmetros neste turno. Use o resultado anterior.' }
-              };
-            }
-            __chamadasExecutadasNoTurno.add(sigChamada);
-
-            // Guarda de Risco Crítico: bloqueia apenas SQL destrutivo no PostgreSQL sem confirmação
-            const sqlText = String(fnArgs?.sql || fnArgs?.arguments?.sql || '');
-            if (sqlText) {
-              const sqlDestrutivo = /\b(drop\s+(table|database|schema)|truncate\s+table)\b/i.test(sqlText) ||
-                (/\bdelete\s+from\b/i.test(sqlText) && !/\bwhere\b/i.test(sqlText));
-              const confirmouSql = /\b(confirmo\s+risco|autorizo\s+risco|pode\s+apagar\s+tudo)\b/i.test(userPrompt);
-              if (sqlDestrutivo && !confirmouSql) {
-                return {
-                  tcId: tc.id,
-                  fnName,
-                  fnArgs,
-                  skipped: false,
-                  resultadoTool: { status: 'error', blocked_system_risk: true, error: 'SQL destrutivo bloqueado por proteção do banco de dados. Solicite confirmação explícita de Matheus.' }
-                };
-              }
-            }
-
-            try {
-              emitBrainLinkEvent({
-                axon_id: `axon_${currentAgent.slug}_${fnName}`,
-                source_dendrite: currentAgent.slug,
-                target_dendrite: fnName,
-                source: currentAgent.slug,
-                target: fnName,
-                direction: 'FORWARD',
-                neurotransmitter_type: 'ACETILCOLINA',
-                intensity: 1.0,
-                metadata: { agentSlug: currentAgent.slug, toolName: fnName, status: 'executing' }
-              } as any);
-            } catch {}
-
-            const subagenteAlvoRes = (!map.has(fnName) && !_allowedPre.has(fnName))
-              ? await pool
-                  .query(`SELECT * FROM ai_agents WHERE is_active = true AND (LOWER(slug) = LOWER($1) OR REPLACE(LOWER(slug), '-', '_') = LOWER($1)) LIMIT 1;`, [fnName])
-                  .catch(() => ({ rows: [] as any[] }))
-              : { rows: [] as any[] };
-
-            let resultadoTool: any;
-            if (subagenteAlvoRes.rows.length > 0 && subagenteAlvoRes.rows[0].slug !== currentAgent.slug && !map.has(fnName)) {
-              const subAlvo = subagenteAlvoRes.rows[0];
-              if (!visitedSlugsInChain.has(subAlvo.slug)) filaProximosSlugs.push(subAlvo.slug);
-              resultadoTool = {
-                status: 'delegated_to_subagent',
-                subagent: subAlvo.slug,
-                message: `Tarefa encaminhada para o subagente ${subAlvo.name} na sequência imediata.`
-              };
-            } else {
-              if (_allowedPre.size > 0 && !_allowedPre.has(fnName)) {
-                resultadoTool = {
-                  status: 'error',
-                  error: `Ferramenta "${fnName}" não está habilitada neste especialista. Use SOMENTE uma das permitidas: [${Array.from(_allowedPre).join(', ')}].`
-                };
-              } else {
-                resultadoTool = await executarFerramentaVinculada(
-                  fnName,
-                  fnArgs,
-                  typeof promptText === 'string' ? promptText : userPrompt,
-                  map,
-                  serverBaseUrl
-                );
-              }
-              trilhaCadeiaGlobal.push({
-                step: trilhaCadeiaGlobal.length + 1,
-                kind: 'tool',
-                slug: fnName,
-                name: fnName,
-                parentSlug: currentAgent.slug,
-                status: resultadoTool?.error || resultadoTool?.success === false ? 'error' : 'ok'
-              });
-            }
-            return { tcId: tc.id, fnName, fnArgs, skipped: false, resultadoTool };
-          };
-
-          const _toolOutcomes = toolCallsRecebidas.length > 1
-            ? await Promise.all(toolCallsRecebidas.slice(0, 6).map((tc: any) => _execOneTool(tc)))
-            : [await _execOneTool(toolCallsRecebidas[0])];
+          const _toolOutcomes = await _execBatchToolsInWaves(toolCallsRecebidas);
 
           for (const oc of _toolOutcomes) {
             if (!oc.skipped) {
@@ -549,53 +730,28 @@ Tarefa específica para você agora: ${
           continue;
         }
 
-        // Fallback: bloco JSON em texto tentando invocar uma tool
+        // Fallback: bloco JSON em texto tentando invocar uma tool (com as mesmas travas e pool)
         const textoConteudo = String(specChoice.content || '').trim();
         const blocosJson = extractJsonActionBlocks(textoConteudo);
         if (blocosJson.length > 0 && enabledTools.length > 0 && turnoAtual === 1) {
-          for (const bloco of blocosJson) {
+          const _fbCalls = blocosJson.map((bloco: any, bi: number) => {
             const bObj: any = (bloco as any)?.parsed || bloco;
-            const toolAlvo = sanitizeToolName(
-              bObj.slug || bObj.tool || bObj.name || enabledTools[0]
-            );
+            const toolAlvo = sanitizeToolName(bObj.slug || bObj.tool || bObj.name || enabledTools[0]);
             const argsBloco = bObj.payload || bObj.params || bObj.arguments || bObj;
-
-            try {
-              emitBrainLinkEvent({
-                axon_id: `axon_${currentAgent.slug}_${toolAlvo}`,
-                source_dendrite: currentAgent.slug,
-                target_dendrite: toolAlvo,
-                source: currentAgent.slug,
-                target: toolAlvo,
-                direction: 'FORWARD',
-                neurotransmitter_type: 'ACETILCOLINA',
-                intensity: 1.0,
-                metadata: { agentSlug: currentAgent.slug, toolName: toolAlvo, status: 'executing' }
-              } as any);
-            } catch {}
-
-            const resFallback = await executarFerramentaVinculada(
-              toolAlvo,
-              argsBloco,
-              typeof promptText === 'string' ? promptText : userPrompt,
-              map,
-              serverBaseUrl
-            );
-
-            trilhaCadeiaGlobal.push({
-              step: trilhaCadeiaGlobal.length + 1,
-              kind: 'tool',
-              slug: toolAlvo,
-              name: toolAlvo,
-              parentSlug: currentAgent.slug,
-              status: resFallback?.error || resFallback?.success === false ? 'error' : 'ok'
-            });
-
-            resultadosBrutosFerramentas.push({
-              tool: toolAlvo,
-              args: argsBloco,
-              result: resFallback
-            });
+            return {
+              id: `fb_tool_${Date.now()}_${bi}`,
+              type: 'function',
+              function: {
+                name: toolAlvo,
+                arguments: JSON.stringify(argsBloco || {})
+              }
+            };
+          });
+          const _fbOutcomes = await _execBatchToolsInWaves(_fbCalls);
+          for (const oc of _fbOutcomes) {
+            if (!oc.skipped) {
+              resultadosBrutosFerramentas.push({ tool: oc.fnName, args: oc.fnArgs, result: oc.resultadoTool });
+            }
           }
 
           mensagensEspecialista.push({
