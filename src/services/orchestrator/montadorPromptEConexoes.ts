@@ -1,3 +1,4 @@
+import { formatCompactInstinctsBlock } from './instinctSelector.js';
 import { inferDomainFromText } from "../trainingDatasetService.js";
 import { getSessionSummary, searchPastConversations } from "../organicMemoryService.js";
 import { toolDelegarCriacaoSubagente, toolGerenciarPropostasHacker, toolGerenciarMemoria, toolRegistrarGrafoConhecimento } from './brainMetaTools.js';
@@ -69,7 +70,7 @@ export async function montarContextoEConexoes(
       )
       .catch(() => ({ rows: [] as any[] })),
     pool.query(`SELECT * FROM ai_agents ORDER BY is_active DESC, id ASC;`).catch(() => ({ rows: [] as any[] })),
-    getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT outcome_type, domain, conduct_rule FROM jarvis_conduct_lessons WHERE is_active = TRUE AND (LOWER(COALESCE(domain, 'geral')) IN ('geral', LOWER($1))) ORDER BY CASE WHEN outcome_type='erro' THEN 0 ELSE 1 END, hit_count DESC LIMIT 12;", [inferDomainFromText(userPrompt)]).catch(() => ({ rows: [] as any[] }))
+    getDynamicToolsCatalog(), queryRelevantSubgraph(userPrompt, 15).catch(() => ''), pool.query("SELECT id, outcome_type, domain, trigger_context, conduct_rule, hit_count, COALESCE(confidence_score, 0.75) AS confidence_score, updated_at FROM jarvis_conduct_lessons WHERE is_active = TRUE AND COALESCE(confidence_score, 0.75) >= 0.45 AND (LOWER(COALESCE(domain, 'geral')) IN ('geral', 'estilo_de_conversa', 'execucao', LOWER($1))) ORDER BY CASE WHEN outcome_type='erro' THEN 0 ELSE 1 END, COALESCE(confidence_score, 0.75) DESC, hit_count DESC LIMIT 25;", [inferDomainFromText(userPrompt)]).catch(() => ({ rows: [] as any[] }))
   , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] })), pool.query(`SELECT content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND content LIKE '[ALERTA%' ORDER BY id DESC LIMIT 3;`, [sessionId]).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
@@ -179,7 +180,7 @@ REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; s�
     `[MEMÓRIA DE MÉDIO PRAZO - EPISÓDICA ATIVA]:\n${textoMedioPrazo}`,
     `[MEMÓRIA DE LONGO PRAZO - FATOS E DOCUMENTOS (RAG)]:\n${textoLongoPrazo}`,
     (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
-    (licoesRes.rows.length ? `[LIÇÕES DE CONDUTA APRENDIDAS]:\n` + licoesRes.rows.map((l: any) => `- [${String(l.outcome_type).toUpperCase()} | ${l.domain}] ${l.conduct_rule}`).join('\n') : ''),
+    formatCompactInstinctsBlock(licoesRes.rows, userPrompt, inferDomainFromText(userPrompt)),
     (sessionSummary ? `[RESUMO ROLANTE DA SESSÃO (CONVERSAS ANTERIORES)]:\n${sessionSummary}` : ''),
     blocoPassado,
     blocoAlertasRecentes,

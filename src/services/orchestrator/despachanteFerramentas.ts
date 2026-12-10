@@ -22,6 +22,7 @@ import {
 } from './llmAndPipelineRunner.js';
 import { executeProtocolOrIntegration } from '../integrationAndProtocolService.js';
 import { executeSshCommand, readRemoteFileViaSshToRag } from '../sshService.js';
+import { runPreToolUseHooks, runPostToolUseHooks } from './toolHooksMiddleware.js';
 import { extractJsonActionBlocks } from '../jsonActionInterceptor.js';
 
 export async function processarChamadasDeFerramentas(params: {
@@ -562,12 +563,26 @@ export async function processarChamadasDeFerramentas(params: {
         triggeredAgentId = sanitizeToolName(argsParsed.provider || 'external_api');
         triggeredNodeType = 'api';
         toolsUsadas.push(triggeredAgentId);
-        const res = await executeProtocolOrIntegration(argsParsed.provider, {
-          protocol: argsParsed.provider,
-          endpoint: argsParsed.endpoint,
-          body: argsParsed.params || argsParsed,
-          prompt: userPrompt
+        const _preExt = runPreToolUseHooks({
+          toolName: String(argsParsed.provider || fnName),
+          args: argsParsed,
+          userPrompt
         });
+        const _rawExtRes = _preExt.blocked
+          ? { success: false, blocked_by_hook: true, hook_rule: _preExt.ruleId, error: _preExt.reason }
+          : await executeProtocolOrIntegration(argsParsed.provider, {
+              protocol: argsParsed.provider,
+              endpoint: argsParsed.endpoint,
+              body: argsParsed.params || argsParsed,
+              prompt: userPrompt
+            });
+        const res = _preExt.blocked
+          ? _rawExtRes
+          : runPostToolUseHooks({
+              toolName: String(argsParsed.provider || fnName),
+              args: argsParsed,
+              result: _rawExtRes
+            });
         saidasFerramentasParaSintese.push({
           step: saidasFerramentasParaSintese.length + 1,
           toolName: fnName,
@@ -585,11 +600,13 @@ export async function processarChamadasDeFerramentas(params: {
         const _sshCmd = String(argsParsed.command || 'uptime');
         const _sshDestrutivo = /\b(rm\s+-[rf]{1,2}\s+(?:\/|~|\*)|mkfs|dd\s+if=|shutdown|reboot|poweroff|iptables\s+-F|pm2\s+delete|dropdb|chmod\s+-R\s+777\s+\/)\b|>\s*\.env\b/i.test(_sshCmd);
         const _confirmouRisco = /\b(confirmo\s+risco|autorizo\s+risco|pode\s+executar\s+mesmo\s+assim)\b/i.test(userPrompt);
-        const res = (!argsParsed.remoteFilePath && _sshDestrutivo && !_confirmouRisco)
+        const _preSsh = runPreToolUseHooks({ toolName: 'execute_ssh_command', args: { ...argsParsed, command: _sshCmd }, userPrompt });
+        const _rawSshRes = _preSsh.blocked ? { success: false, blocked_by_hook: true, hook_rule: _preSsh.ruleId, error: _preSsh.reason } : ( (!argsParsed.remoteFilePath && _sshDestrutivo && !_confirmouRisco)
           ? { success: false, blocked_system_risk: true, error: `Comando SSH potencialmente destrutivo bloqueado por segurança do servidor ("${_sshCmd}"). Peça confirmação explícita a Matheus antes de executar.` }
           : (argsParsed.remoteFilePath
             ? await readRemoteFileViaSshToRag({ remoteFilePath: String(argsParsed.remoteFilePath) })
-            : await executeSshCommand(_sshCmd));
+            : await executeSshCommand(_sshCmd)));
+        const res = _preSsh.blocked ? _rawSshRes : runPostToolUseHooks({ toolName: 'execute_ssh_command', args: { ...argsParsed, command: _sshCmd }, result: _rawSshRes });
         saidasFerramentasParaSintese.push({
           step: saidasFerramentasParaSintese.length + 1,
           toolName: fnName,
@@ -835,29 +852,33 @@ ${textoAgenda ? `\n[AGENDA DE CONTATOS DISPONÍVEL]:\n${textoAgenda}\n` : ''}
       if (filaToolCallsAtual.length > 0) continue;
     }
 
-    // [AUTO_CONTINUACAO_WHATSAPP]
+    // [AUTO_CONTINUACAO_WHATSAPP] Blindado contra loop e destinatário ambíguo
+    const _ehNegacaoOuPerguntaWhats = /\b(n[aã]o\s+(?:mande|manda|envie|envia)|por\s+que|porque|como\s+funciona|erro|falha|loop|cancel)\b/i.test(userPrompt);
     const pedeEnvioWhatsAppExplicito =
+      !_ehNegacaoOuPerguntaWhats &&
       /\b(whatsapp|zap)\b/i.test(userPrompt) &&
       /\b(mande|manda|envie|envia|encaminhe|encaminha)\b/i.test(userPrompt);
     const jaExecutouWhatsApp =
-      toolsUsadas.some((t) => t.includes('whatsapp')) ||
-      saidasFerramentasParaSintese.some((s) => String(s.toolName).includes('whatsapp'));
-    if (pedeEnvioWhatsAppExplicito && !jaExecutouWhatsApp && cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES) {
+      assinaturasExecutadas.has("__AUTO_WHATS_DISPATCHED__") ||
+      toolsUsadas.some((t) => /(whatsapp|evolution|send_message|mensageiro)/i.test(t)) ||
+      saidasFerramentasParaSintese.some((s) => /(whatsapp|evolution|mensageiro)/i.test(String(s.toolName) + " " + String(s.agentName || "")));
+    if (pedeEnvioWhatsAppExplicito && !jaExecutouWhatsApp && cicloOrquestrador === 1) {
       const agWhats = agentesAtivos.find(
-        (a) => normalizar(a.slug).includes('whatsapp') || normalizar(a.name).includes('whatsapp')
+        (a) => normalizar(a.slug).includes("whatsapp") || normalizar(a.name).includes("whatsapp")
       );
       if (agWhats) {
+        assinaturasExecutadas.add("__AUTO_WHATS_DISPATCHED__");
         const resumoDados = saidasFerramentasParaSintese
-          .map((s, i) => '[Passo ' + (i + 1) + ' - ' + (s.agentName || s.toolName) + ']: ' + (typeof s.result === 'string' ? s.result : JSON.stringify(s.result)))
-          .join('\n');
+          .map((s, i) => "[Passo " + (i + 1) + " - " + (s.agentName || s.toolName) + "]: " + (typeof s.result === "string" ? s.result : JSON.stringify(s.result)))
+          .join("\n");
         filaToolCallsAtual = [
           {
-            id: 'auto_whats_' + Date.now(),
-            type: 'function',
+            id: "auto_whats_" + Date.now(),
+            type: "function",
             function: {
               name: sanitizeToolName(agWhats.slug),
               arguments: JSON.stringify({
-                task_details: 'Pedido do utilizador: "' + userPrompt + '". Envie no WhatsApp utilizando o telefone localizado na Memória de Longo Prazo (Agenda de Contatos).\n\nDados coletados:\n' + resumoDados
+                task_details: "Pedido do utilizador: \"" + userPrompt + "\". REGRA ESTRITA: Só envie mensagem se o destinatário estiver EXPLICITAMENTE nomeado no pedido do utilizador e localizado na agenda; NUNCA escolha contatos aleatórios.\n\nDados coletados:\n" + resumoDados
               })
             }
           }

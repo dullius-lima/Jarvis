@@ -38,25 +38,43 @@ export async function recordConductLesson(p: {
 
   if (matched) {
     const melhorRegra = regra.length > String(matched.conduct_rule || '').length ? regra : matched.conduct_rule;
-    await pool.query(
+    const upd = await pool.query(
       `UPDATE jarvis_conduct_lessons
        SET hit_count = hit_count + 1,
+           confidence_score = LEAST(0.99, COALESCE(confidence_score, 0.70) + 0.06),
            conduct_rule = $1,
            trigger_context = COALESCE(NULLIF($2, ''), trigger_context),
            is_active = TRUE,
+           last_triggered_at = NOW(),
            updated_at = NOW()
-       WHERE id = $3;`,
+       WHERE id = $3
+       RETURNING confidence_score;`,
       [melhorRegra, ctx, matched.id]
     );
-    return { success: true, id: matched.id, action: 'REINFORCED', outcome_type: tipo, conduct_rule: melhorRegra };
+    return {
+      success: true,
+      id: matched.id,
+      action: 'REINFORCED',
+      outcome_type: tipo,
+      confidence_score: Number(upd.rows[0]?.confidence_score ?? 0.80),
+      conduct_rule: melhorRegra
+    };
   }
 
+  const initialConf = tipo === 'erro' ? 0.75 : 0.65;
   const ins = await pool.query(
-    `INSERT INTO jarvis_conduct_lessons (outcome_type, domain, trigger_context, conduct_rule)
-     VALUES ($1, $2, $3, $4) RETURNING id;`,
-    [tipo, dom, ctx, regra]
+    `INSERT INTO jarvis_conduct_lessons (outcome_type, domain, trigger_context, conduct_rule, confidence_score, last_triggered_at)
+     VALUES ($1, $2, $3, $4, $5, NOW()) RETURNING id, confidence_score;`,
+    [tipo, dom, ctx, regra, initialConf]
   );
-  return { success: true, id: ins.rows[0]?.id, action: 'CREATED', outcome_type: tipo, conduct_rule: regra };
+  return {
+    success: true,
+    id: ins.rows[0]?.id,
+    action: 'CREATED',
+    outcome_type: tipo,
+    confidence_score: Number(ins.rows[0]?.confidence_score ?? initialConf),
+    conduct_rule: regra
+  };
 }
 
 export async function getRelevantConductLessons(limit = 14): Promise<string> {
@@ -64,7 +82,7 @@ export async function getRelevantConductLessons(limit = 14): Promise<string> {
     .query(
       `SELECT outcome_type, domain, trigger_context, conduct_rule, hit_count
        FROM jarvis_conduct_lessons WHERE is_active = TRUE
-       ORDER BY CASE WHEN outcome_type='erro' THEN 0 ELSE 1 END, hit_count DESC, updated_at DESC LIMIT $1;`,
+       ORDER BY CASE WHEN outcome_type='erro' THEN 0 ELSE 1 END, COALESCE(confidence_score, 0.75) DESC, hit_count DESC, updated_at DESC LIMIT $1;`,
       [limit]
     )
     .catch(() => ({ rows: [] as any[] }));

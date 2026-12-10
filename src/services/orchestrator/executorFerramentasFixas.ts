@@ -1,3 +1,4 @@
+import { runPreToolUseHooks, runPostToolUseHooks } from './toolHooksMiddleware.js';
 // src/services/orchestrator/executorFerramentasFixas.ts
 import { pool } from '../../config/database.js';
 import { searchVectorDocuments, ingestDocumentToRag } from '../ragService.js';
@@ -280,7 +281,7 @@ async function despacharHomeAssistantUniversal(
   };
 }
 
-export async function executarFerramentaVinculada(
+async function _executarFerramentaVinculadaCore(
   toolKey: string,
   args: Record<string, any>,
   userPrompt: string,
@@ -666,6 +667,37 @@ export async function executarFerramentaVinculada(
     userPrompt,
     serverBaseUrl
   );
+}
+
+
+export async function executarFerramentaVinculada(
+  ...callArgs: Parameters<typeof _executarFerramentaVinculadaCore>
+): Promise<any> {
+  const toolKey = String(callArgs[0] || '');
+  const rawArgs = (callArgs[1] && typeof callArgs[1] === 'object') ? callArgs[1] : {};
+  const userPrompt = String(callArgs[2] || '');
+
+  const pre = runPreToolUseHooks({ toolName: toolKey, args: rawArgs, userPrompt });
+  if (pre.blocked) {
+    return {
+      status: 'blocked',
+      success: false,
+      blocked_by_hook: true,
+      hook_rule: pre.ruleId,
+      error: pre.reason,
+      warning: '[PRE_TOOL_HOOK_BLOCKED] Acao bloqueada pelo middleware deterministico. Informe o motivo ao usuario e NAO afirme sucesso.'
+    };
+  }
+  if (pre.args && callArgs.length >= 2) {
+    (callArgs as any)[1] = pre.args;
+  }
+
+  const rawResult = await _executarFerramentaVinculadaCore(...callArgs);
+  return runPostToolUseHooks({
+    toolName: toolKey,
+    args: (callArgs[1] && typeof callArgs[1] === 'object') ? callArgs[1] : {},
+    result: rawResult
+  });
 }
 
 export const executeBoundTool = executarFerramentaVinculada;
