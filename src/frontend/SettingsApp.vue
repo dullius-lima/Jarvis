@@ -112,9 +112,6 @@
 
 <script setup lang="ts">
 import AbaRedeNos from './components/AbaRedeNos.vue';
-if (typeof window !== 'undefined' && (localStorage.getItem('jarvis_authenticated_session') !== 'true' || !localStorage.getItem('jarvis_auth_jwt_token'))) {
-  window.location.href = '/';
-}
 import { registrarFerramentaWebMcp } from "./services/webMcpBridge";
 import { ref, watch } from 'vue';
 import AbaCerebro from './components/settings/AbaCerebro.vue';
@@ -128,8 +125,12 @@ import AbaPreferencias from './components/settings/AbaPreferencias.vue';
 import AbaDispositivos from './components/settings/AbaDispositivos.vue';
 import AbaManual from './components/settings/AbaManual.vue';
 
-type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'network' | 'memory' | 'devices' | 'prefs' | 'manual';
-const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'network', 'memory', 'devices', 'prefs', 'manual'];
+if (typeof window !== 'undefined' && (localStorage.getItem('jarvis_authenticated_session') !== 'true' || !localStorage.getItem('jarvis_auth_jwt_token'))) {
+  window.location.href = '/';
+}
+
+type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'network' | 'memory' | 'devices' | 'prefs' | 'manual' | 'observabilidade';
+const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'network', 'memory', 'devices', 'prefs', 'manual', 'observabilidade'];
 const abaSalva = localStorage.getItem('jarvis_settings_tab') as TipoAba;
 const abaInicial: TipoAba = abasValidas.includes(abaSalva) ? abaSalva : 'brain';
 
@@ -144,7 +145,7 @@ registrarFerramentaWebMcp({
   inputSchema: {
     type: "object",
     properties: {
-      aba: { type: "string", enum: ["brain", "security", "voices", "agents", "connectors", "memory", "prefs", "manual"] }
+      aba: { type: "string", enum: ["brain", "security", "voices", "agents", "connectors", "memory", "prefs", "manual", "observabilidade"] }
     },
     required: ["aba"]
   },

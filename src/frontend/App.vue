@@ -76,11 +76,11 @@
           </button>
         </div>
       </header>
+      <div v-if="showMemories3D || Math.abs(cameraZoom-1)>0.05" class="spatial-hud-strip"><div v-if="showMemories3D" class="layer-filter-bar"><button v-for="ly in memoryLayerOptions" :key="ly.id" type="button" class="layer-chip" :class="{active:activeMemoryLayer===ly.id}" @click="activeMemoryLayer=ly.id"><i v-if="ly.color" class="layer-dot" :style="{background:ly.color}"></i><span>{{ly.label}}</span></button></div><button v-if="Math.abs(cameraZoom-1)>0.05" type="button" class="zoom-hud-pill" @click="resetViewAndSelection">{{cameraZoom.toFixed(1)}}x</button></div>
 
       <!-- PALCO CANVAS 3D INTERATIVO -->
       <div
-        class="canvas-stage"
-        @mousedown="onMouseDown"
+        class="canvas-stage" @contextmenu.prevent @mousedown="onMouseDown"
         @mousemove="onMouseMove"
         @mouseup="onMouseUp"
         @mouseleave="onMouseUp"
@@ -195,6 +195,8 @@ const isProcessing = ref<boolean>(false);
 const lastResponse = ref<{ agent: string; text: string; executionTimeMs?: number } | null>(null);
 const neuralCanvas = ref<HTMLCanvasElement | null>(null);
 const showAllTools = ref<boolean>(false);
+const activeMemoryLayer = ref<string>("all");
+const memoryLayerOptions=[{id:"all",label:"Todas",color:""},{id:"curto_prazo",label:"Curto",color:"#38bdf8"},{id:"medio_prazo",label:"Médio",color:"#f59e0b"},{id:"longo_prazo",label:"Longo",color:"#10b981"},{id:"grafo",label:"Grafo",color:"#a855f7"},{id:"conduta",label:"Conduta",color:"#eab308"}];
 const commandDockRef = ref<any>(null);
 const missionControlRef = ref<any>(null);
 function focusAgentFromSidebar(slugOrName: string) {
@@ -278,6 +280,7 @@ const {
   highlightedStatusColor,
   highlightedToolSlugs,
   showAllTools,
+  activeMemoryLayer,
   isJarvisAwake,
   isJarvisSpeaking,
   isProcessing,
@@ -287,12 +290,7 @@ const {
   onCoreTap: () => onJarvisCoreClick((t) => promptText.value = t)
 });
 
-function resetViewAndSelection() {
-  activeAgentForTools.value = null;
-  selectedSubNode.value = null;
-  selectedMemoryDot.value = null;
-  resetView();
-}
+function resetViewAndSelection(){activeAgentForTools.value=null;selectedSubNode.value=null;selectedMemoryDot.value=null;activeMemoryLayer.value="all";resetView();}
 
 // 4. Envio de Comandos Unificado (Texto e Voz Desacoplados para Nunca Travar a UI)
 let isVoiceRequestInFlight = false;
@@ -312,7 +310,7 @@ function detectWebClientIdentity() {
   const deviceType = /iPad|Tablet/i.test(ua) ? 'tablet' : (isAndroid || isIos ? 'phone' : 'pc');
   const platform = isWin ? 'windows' : (isAndroid ? 'android' : (isIos || isMac ? 'apple' : 'web'));
   const deviceName = pairedName || (isWin ? 'Navegador Web (PC Windows)' : isAndroid ? 'Navegador Web (Android)' : isIos ? 'Navegador Web (iPhone/iPad)' : isMac ? 'Navegador Web (Mac)' : 'Navegador Web');
-  const jwt = localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '';
+  const jwt = localStorage.getItem('jarvis_auth_jwt_token') || localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-client-device-name': deviceName,
@@ -635,6 +633,12 @@ async function pairWithDeviceCode() {
 .auth-field input:focus { border-color: rgba(56, 189, 248, 0.65); }
 .auth-error { font-size: 11px; color: #fca5a5; background: rgba(127, 29, 29, 0.32); padding: 7px 10px; border-radius: 10px; }
 .auth-submit-btn { margin-top: 4px; padding: 11px; border-radius: 12px; border: none; background: linear-gradient(135deg, #38bdf8, #0284c7); color: #031525; font-weight: 700; font-size: 12.5px; letter-spacing: 0.04em; cursor: pointer; }
+.spatial-hud-strip{position:fixed;top:calc(max(env(safe-area-inset-top,16px),28px) + 46px);left:12px;right:12px;z-index:42;display:flex;justify-content:center;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:none}
+.layer-filter-bar{pointer-events:auto;display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:999px;background:rgba(7,12,24,.74);border:1px solid rgba(148,163,184,.18);backdrop-filter:blur(16px);max-width:100%;overflow-x:auto}
+.layer-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid transparent;background:transparent;color:#94a3b8;font-size:10px;font-weight:500;cursor:pointer;white-space:nowrap}
+.layer-chip.active{color:#f8fafc;background:rgba(14,165,233,.22);border-color:rgba(56,189,248,.5)}
+.layer-dot{width:6px;height:6px;border-radius:50%}
+.zoom-hud-pill{pointer-events:auto;padding:4px 10px;border-radius:999px;background:rgba(7,12,24,.8);border:1px solid rgba(56,189,248,.42);color:#bae6fd;font-size:10px;font-weight:600;cursor:pointer;backdrop-filter:blur(16px)}
 .canvas-stage { position: relative; width: 100%; height: 100%; touch-action: none; }
 canvas { display: block; width: 100%; height: 100%; }
 </style>

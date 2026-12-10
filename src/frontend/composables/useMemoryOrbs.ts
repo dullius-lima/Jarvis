@@ -117,7 +117,17 @@ export function useMemoryOrbs() {
       liveTrace3D.value = []; liveMemoryTrace3D.value = [];
     }, ms);
   }
-  let _pipeWs: WebSocket | null = null;
+  let _st:any=null;
+function playStepTrace(tr:any[],mt:any[],sl:string,ok:boolean){
+if(_st)clearInterval(_st);liveMemoryTrace3D.value=[...mt];highlightedStatusColor.value=ok?"#22c55e":"#ef4444";
+if(!tr.length){highlightedAgentSlug.value=sl!=="jarvis_core"?sl:null;scheduleTraceCleanup(8500);return;}
+let i=1;const run=(n:number)=>{const a=tr.slice(0,n),c=a[a.length-1];liveTrace3D.value=a;
+highlightedAgentSlug.value=c?.kind==="agent"?c.slug:(sl!=="jarvis_core"?sl:null);
+highlightedToolSlugs.value=new Set(a.filter((x:any)=>x.kind==="tool").map((x:any)=>String(x.slug||"").toLowerCase().replace(/[^a-z0-9]/g,"")).filter(Boolean));};
+run(1);if(tr.length>1)_st=setInterval(()=>{if(++i<=tr.length)run(i);else clearInterval(_st);},600);
+scheduleTraceCleanup(Math.max(9500,tr.length*900+5000));
+}
+let _pipeWs: WebSocket | null = null;
   function connectPipelineSocket(onPartialReply?: (txt: string, agentTitle: string) => void) {
     if (typeof window === 'undefined' || (_pipeWs && _pipeWs.readyState <= 1)) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -322,24 +332,7 @@ export function useMemoryOrbs() {
       spawnBlueMemoryOrb();
     }
 
-    if (slug && slug !== 'jarvis_core') {
-      highlightedAgentSlug.value = slug;
-      highlightedStatusColor.value = ok ? '#22c55e' : '#ef4444';
-
-      setTimeout(() => {
-        if (highlightedAgentSlug.value === slug) {
-          highlightedAgentSlug.value = null;
-        }
-        // Limpa o realce das ferramentas junto com o agente
-        highlightedToolSlugs.value.clear();
-        liveTrace3D.value = []; liveMemoryTrace3D.value = [];
-      }, 6500);
-    } else {
-      // Se a chamada partiu diretamente do Core ou sem slug específico, desliga as tools após 6.5s
-      setTimeout(() => {
-        highlightedToolSlugs.value.clear();
-      }, 6500);
-    }
+    playStepTrace(fallbackTrace,_memTrace,slug,ok);
   }
 
   // Desenha as bolinhas azuis no Canvas 2D/3D a cada frame

@@ -12,6 +12,7 @@ interface CanvasOptions {
   highlightedStatusColor: Ref<string>;
   highlightedToolSlugs?: Ref<Set<string>>;
   showAllTools?: Ref<boolean>;
+  activeMemoryLayer?: Ref<string>;
   isJarvisAwake: Ref<boolean>;
   isJarvisSpeaking: Ref<boolean>;
   isProcessing: Ref<boolean>;
@@ -75,6 +76,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
   let prevZoomForWarp = 1.0;
   let returnCoreBeacon: { x: number; y: number; r: number } | null = null;
   let animationFrameId: number | null = null;
+  let flyY:number|null=null,flyX:number|null=null,lastFly:string|null=null;
 
   let renderedAgentsHitbox: Array<{ x: number; y: number; r: number; agent: any }> = [];
   let renderedSubNodesHitbox: Array<{ x: number; y: number; r: number; node: any }> = [];
@@ -244,8 +246,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
     velX = 0;
     velY = 0;
     hoveredAgentId = null;
-    selectedMemoryId = null;
-  }
+    selectedMemoryId=null;flyY=null;flyX=null;}
 
   function project3D(x: number, y: number, z: number, cx: number, cy: number, fov: number) {
     const cosY = Math.cos(rotationY.value);
@@ -310,12 +311,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
       const isActiveState = isAwake || isSpeaking || isProcessing;
 
       time += isActiveState ? 0.032 : 0.013;
-      if (!isDragging) {
-        rotationY.value += velY + (isActiveState ? 0.0042 : 0.0018);
-        rotationX.value = Math.max(-0.78, Math.min(0.78, rotationX.value + velX));
-        velY *= 0.92;
-        velX *= 0.9;
-      }
+      if(isDragging){flyY=null;flyX=null;}else if(flyY!==null){const dy=((flyY-rotationY.value+Math.PI*3)%(Math.PI*2))-Math.PI;rotationY.value+=dy*0.12;if(flyX!==null)rotationX.value+=(flyX-rotationX.value)*0.12;if(Math.abs(dy)<0.012){flyY=null;flyX=null;}}else{rotationY.value+=velY+(isActiveState?0.0042:0.0018);rotationX.value=Math.max(-0.78,Math.min(0.78,rotationX.value+velX));velY*=0.92;velX*=0.9;}
 
       const primaryRgb = isProcessing ? '245, 158, 11' : isSpeaking ? '45, 212, 191' : isAwake ? '125, 211, 252' : '56, 189, 248';
 
@@ -393,7 +389,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
         const ringR = agentOrbitRadius * Math.cos(lat * 0.68);
         const yPos = agentOrbitRadius * Math.sin(lat) + Math.sin(idx * 1.7 + time * 0.45) * (isMobile ? 5 : 9);
         const proj = project3D(Math.cos(angle) * ringR, yPos, Math.sin(angle) * ringR, cx, cy, fov);
-        agentPositionsMap.set(ag.id, { ag, proj, color: EXEC_ACCENTS[idx % EXEC_ACCENTS.length] });
+        agentPositionsMap.set(ag.id,{ag,proj,color:EXEC_ACCENTS[idx%EXEC_ACCENTS.length]});const hl=opts.highlightedAgentSlug.value;if(!hl)lastFly=null;if(hl&&ag.slug===hl&&lastFly!==hl&&!isDragging){lastFly=hl;flyY=-Math.PI*0.5-angle;flyX=Math.max(-0.55,Math.min(0.55,-lat*0.65));targetPanX=0;targetPanY=0;}
       });
 
       const sortedAgents = Array.from(agentPositionsMap.values()).sort((a, b) => b.proj.z - a.proj.z);
@@ -490,7 +486,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
           const mid = String(item.mem.id);
           const isTouched = activeMemIds.has(mid);
           const isSelectedMem = selectedMemoryId === mid;
-          if (!showMemories3D.value && !isTouched && !isSelectedMem) continue;
+          const _ok=(opts.activeMemoryLayer?.value||"all")==="all"||item.mem.layer===opts.activeMemoryLayer?.value;if((!showMemories3D.value||!_ok)&&!isTouched&&!isSelectedMem)continue;
 
           const onScreen = item.proj.x >= -80 && item.proj.x <= width + 80 && item.proj.y >= -80 && item.proj.y <= height + 80;
           if (!onScreen && !isTouched && !isSelectedMem) continue;
@@ -542,7 +538,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
           const mid = String(item.mem.id);
           const isTouched = activeMemIds.has(mid);
           const isSelectedMem = selectedMemoryId === mid;
-          if (!showMemories3D.value && !isTouched && !isSelectedMem) continue;
+          const _ok=(opts.activeMemoryLayer?.value||"all")==="all"||item.mem.layer===opts.activeMemoryLayer?.value;if((!showMemories3D.value||!_ok)&&!isTouched&&!isSelectedMem)continue;
 
           if (item.proj.x < -30 || item.proj.x > width + 30 || item.proj.y < -30 || item.proj.y > height + 30) continue;
 
@@ -736,7 +732,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
           const isHovered = hoveredAgentId === ag.id;
           const statusColor = opts.highlightedStatusColor.value || '#10b981';
           const depthRatio = Math.max(0.24, Math.min(1, (agentOrbitRadius - proj.z) / (agentOrbitRadius * 2)));
-          const baseOrbR = (isMobile ? 9.5 : 12.5) * (0.76 + depthRatio * 0.28);
+          const baseOrbR=(isMobile?10.5:13.5)*(0.78+depthRatio*0.24)*Math.max(0.55,Math.min(2.2,proj.scale));
           const orbR = isHighlighted ? baseOrbR * 1.24 + Math.sin(time * 7) * 1.2 : isHovered ? baseOrbR * 1.12 : baseOrbR;
           const accent = isHighlighted ? statusColor : color;
 
@@ -905,7 +901,7 @@ export function useNeuralCanvas(opts: CanvasOptions) {
         if (!expandAllTools && !isToolHighlighted) return;
 
         const depthRatio = Math.max(0.25, Math.min(1, (sharedNodeOrbitRadius - tProj.z) / (sharedNodeOrbitRadius * 2)));
-        const nodeR = (isMobile ? 8.5 : 10) * (0.82 + depthRatio * 0.22);
+        const nodeR=(isMobile?8.5:10)*(0.82+depthRatio*0.22)*Math.max(0.55,Math.min(2.1,(tProj as any).scale||cameraZoom.value));
 
         agentsUsingThis.forEach((cAg) => {
           const agEntry = agentPositionsMap.get(cAg.id);
