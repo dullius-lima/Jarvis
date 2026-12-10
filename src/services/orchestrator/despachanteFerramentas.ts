@@ -121,6 +121,7 @@ export async function processarChamadasDeFerramentas(params: {
   let cicloOrquestrador = 0;
   const MAX_ORCHESTRATOR_CYCLES = 6;
   let textoFinal = '';
+  let autoWhatsDisparado = false;
   const assinaturasExecutadas = new Set<string>();
   const limparRelatorioInterno = (txt: string) =>
     String(txt || "")

@@ -636,19 +636,37 @@ async function getGroqApiKeyCached(): Promise<string> {
   const envKey = (process.env.GROQ_API_KEY || '').trim();
   if (envKey) return envKey;
   if (_cachedGroqKey && (Date.now() - _cachedGroqKeyAt) < 300000) return _cachedGroqKey;
+  const findGsk = (obj: any): string => {
+    if (!obj) return '';
+    if (typeof obj === 'string') {
+      const s = obj.trim();
+      return /^gsk_[A-Za-z0-9_]{20,}$/.test(s) ? s : '';
+    }
+    if (Array.isArray(obj)) {
+      for (const item of obj) { const f = findGsk(item); if (f) return f; }
+      return '';
+    }
+    if (typeof obj === 'object') {
+      for (const v of Object.values(obj)) { const f = findGsk(v); if (f) return f; }
+    }
+    return '';
+  };
   try {
-    const rKey = await pool.query("SELECT value FROM system_configs WHERE key = 'brain_llm_config' LIMIT 1;");
-    const sk = rKey.rows[0]?.value?.saved_keys || {};
-    if (typeof sk.groq === 'string' && sk.groq.startsWith('gsk_')) {
-      _cachedGroqKey = sk.groq.trim();
-      _cachedGroqKeyAt = Date.now();
-      return _cachedGroqKey;
+    const rSys = await pool.query("SELECT value FROM system_configs WHERE key IN ('brain_llm_config', 'llm_config', 'api_keys');");
+    for (const row of (rSys.rows || [])) {
+      const found = findGsk(row.value);
+      if (found) { _cachedGroqKey = found; _cachedGroqKeyAt = Date.now(); return _cachedGroqKey; }
+    }
+    const rConn = await pool.query("SELECT config FROM external_connectors WHERE LOWER(provider_key) LIKE '%groq%';").catch(() => ({ rows: [] as any[] }));
+    for (const row of (rConn.rows || [])) {
+      const found = findGsk(row.config);
+      if (found) { _cachedGroqKey = found; _cachedGroqKeyAt = Date.now(); return _cachedGroqKey; }
     }
   } catch {}
   return '';
 }
 
-const TS_WAKE_FIX_RE = /\b(j[aá]\s*vi[su]?|jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|carvis|garvis|jaires|jairbis|jarlb[iy]s?|j[aá]bi|jaips|gerbis|javascript)\b/gi;
+const TS_WAKE_FIX_RE = /\b(jar\s*vis|jair\s*viz|iarvis|yarvis|djarvis|jarbas|jarves|jaives|javes|darvis|charvis|carvis|garvis|jaires|jairbis|jarlb[iy]s?|jaips|gerbis)\b/gi;
 const TS_HALLUCINATION_RE = /^(o que [eé] o problema\??|o que [eé] isso\??|[eé],?\s*[eé]\.?|ah,?\s*ah\!?|n[aã]o [eé]\??|obrigad[oa]\.?|legendas.*|amara\.org.*|inscreva-se.*|tchau\.?|sil[eê]ncio\.?|you\.?|thank you\.?|bye\.?|am[eé]m\.?|t[aá]\.?|[.\s!?,-]+)$/i;
 
 function postCleanTranscript(raw: string): string {
@@ -664,19 +682,19 @@ const _lastReplyByDevice = new Map<string, { text: string; at: number }>();
 
 function isLikelyAcousticEcho(devKey: string, heardText: string): boolean {
   const last = _lastReplyByDevice.get(devKey);
-  if (!last || (Date.now() - last.at) > 18000) return false;
+  if (!last || (Date.now() - last.at) > 25000) return false;
   const clean = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ');
   const hWords = clean(heardText).split(/\s+/).filter((w) => w.length >= 3);
   if (hWords.length < 2) return false;
   const rSet = new Set(clean(last.text).split(/\s+/).filter((w) => w.length >= 3));
   let hits = 0;
   for (const w of hWords) if (rSet.has(w)) hits++;
-  return (hits / hWords.length) >= 0.55;
+  return (hits / hWords.length) >= 0.45;
 }
 
 async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ text: string; engine: string }> {
   const groqKey = await getGroqApiKeyCached();
-  if (groqKey) {
+  if (groqKey && process.env.GROQ_WHISPER_ENABLED === 'true') {
     try {
       const cleanB64 = audioBase64.replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
       const buf = Buffer.from(cleanB64, 'base64');
@@ -700,7 +718,10 @@ async function transcribeFastWithGroqOrLocal(audioBase64: string): Promise<{ tex
           signal: ctrl.signal
         });
         clearTimeout(t);
-        if (r.ok) {
+        if (!r.ok) {
+          const errTxt = await r.text().catch(() => '');
+          console.warn(`⚠️ [GroqWhisper] HTTP ${r.status}: ${errTxt.slice(0, 140)}`);
+        } else {
           const j: any = await r.json();
           const txt = postCleanTranscript(String(j?.text || ''));
           if (txt) return { text: txt, engine: 'groq-whisper-large-v3-turbo' };
@@ -742,7 +763,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       sourceChannel: 'voice_turn'
     };
 
-    const isAdminDev = Boolean(originDevice.isPrimary || String(originDevice.ownerProfile || '').toLowerCase().includes('admin'));
+    const isAdminDev = Boolean(originDevice.isPrimary || /admin|matheus/i.test(String(originDevice.ownerProfile || '')) || /s25|galaxy/i.test(String(originDevice.deviceId || '')));
     const hasGroq = Boolean(await getGroqApiKeyCached());
     if (requireWakeWord !== false && !hasGroq && isOllamaBusy()) {
       return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '', originDevice });
@@ -764,7 +785,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
           trustedAdminChannel: isAdminDev,
           hasWakeWord: quickWake
         })).catch(() => null),
-        new Promise((r) => setTimeout(() => r(null), 700))
+        new Promise((r) => setTimeout(() => r(null), 2500))
       ]);
     }
 
@@ -789,10 +810,15 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       return res.json({ success: true, woke: true, transcript, reply: '', originDevice });
     }
 
+    if (bio && bio.lockEnabled && bio.hasRegisteredProfiles && !bio.identified) {
+      console.log(`🛡️ [VoiceTurn | ${originDevice.customName}] Voz não cadastrada bloqueada (score=${bio.confidence}, pitch=${bio.pitchHz || 0}Hz): "${transcript}"`);
+      return res.json({ success: true, woke: false, ignored: true, reason: 'voice_lock_unregistered', transcript, reply: '', originDevice });
+    }
+
     const resolvedIdentity =
       bio && bio.identified
         ? (bio.role === 'admin' ? `${bio.name}-Admin` : bio.name)
-        : (originDevice.ownerProfile || identityToken || 'Matheus-Admin');
+        : (bio && bio.hasRegisteredProfiles ? 'Convidado' : (originDevice.ownerProfile || identityToken || 'Matheus-Admin'));
 
     const ingJson: any = await processarExecucaoWorkflowComCache(
       resolvedIdentity,
@@ -937,6 +963,28 @@ app.post('/api/v1/webhook/whatsapp', webhookRateLimiter, async (req: Request, re
     if (!text) return res.status(200).json({ success: true, ignored: true, reason: 'empty_text' });
 
     const senderNumber = remoteJid.split('@')[0].replace(/\D/g, '');
+    // __WHATSAPP_ANTI_LOOP_GUARD__
+    if (remoteJid.endsWith('@lid')) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'lid_ignored' });
+    }
+    const allowedWaEnv = String(process.env.ALLOWED_WHATSAPP_NUMBERS || process.env.ADMIN_WHATSAPP_SELF || '556791289607,5567991289607')
+      .split(',')
+      .map((n) => n.replace(/\D/g, '').slice(-8))
+      .filter(Boolean);
+    const senderLast8 = senderNumber.slice(-8);
+    if (!senderLast8 || !allowedWaEnv.includes(senderLast8)) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'sender_not_whitelisted' });
+    }
+    if (!/\bjarvis\b/i.test(text)) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'missing_wake_word' });
+    }
+    if (!(globalThis as any).__waSenderCooldown) (globalThis as any).__waSenderCooldown = new Map<string, number>();
+    const waCoolMap: Map<string, number> = (globalThis as any).__waSenderCooldown;
+    const lastWaAt = waCoolMap.get(senderLast8) || 0;
+    if (Date.now() - lastWaAt < 15000) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'sender_cooldown_anti_loop' });
+    }
+    waCoolMap.set(senderLast8, Date.now());
     const pushName = String(data.pushName || senderNumber || 'WhatsApp').trim();
     res.status(200).json({ success: true, accepted: true });
 

@@ -130,7 +130,7 @@ export async function processarBiometriaESaudacao(
     .replace(/[\u0300-\u036f]/g, '');
 
   const regexContemJarvis =
-    /(?:^|\s|\b)(jarvis|javis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas|chaves|ja\s+vi|ja\s+viu|ja\s+fiz)(?:\b|\s|[!.,?]|$)/i;
+    /(?:^|\s|\b)(jarvis|javis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas)(?:\b|\s|[!.,?]|$)/i;
 
   const falouJarvisAgora = regexContemJarvis.test(promptNormalizado);
 
@@ -240,7 +240,7 @@ export async function processarBiometriaESaudacao(
 
   // 6. Se o usuário chamou exclusivamente a Wake Word ("Jarvis", "Oi Jarvis")
   const padraoApenasWakeWord =
-    /^(?:oi|ol[aá]|ei|ok|fala|al[oô]|e a[ií])?\s*(?:jarvis|j[aá]rvis|j[aá]vis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas|chaves|j\s*\.?\s*a\s*\.?\s*r\s*\.?\s*v\s*\.?\s*i\s*\.?\s*s\b|j[aá]\s+fiz)[!.,?:\s]*$/i;
+    /^(?:oi|ol[aá]|ei|ok|fala|al[oô]|e a[ií])?\s*(?:jarvis|j[aá]rvis|j[aá]vis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas|j\s*\.?\s*a\s*\.?\s*r\s*\.?\s*v\s*\.?\s*i\s*\.?\s*s\b)[!.,?:\s]*$/i;
 
   if (padraoApenasWakeWord.test(promptEfetivo.trim())) {
     const saudacaoVoz = `Sim, ${activeSpeakerName}? Estou ouvindo. O que você precisa?`;
@@ -275,7 +275,7 @@ export async function processarBiometriaESaudacao(
 
   // 7. Extrai o comando real retirando a palavra de ativação do início
   const padraoWakeWordInicio =
-    /^(?:oi|ol[aá]|ei|ok|fala|al[oô]|e a[ií])?\s*(?:jarvis|j[aá]rvis|j[aá]vis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas|chaves|j\s*\.?\s*a\s*\.?\s*r\s*\.?\s*v\s*\.?\s*i\s*\.?\s*s\b|j[aá]\s+fiz)[,.:\s!?-]*/i;
+    /^(?:oi|ol[aá]|ei|ok|fala|al[oô]|e a[ií])?\s*(?:jarvis|j[aá]rvis|j[aá]vis|jarves|javes|iarvis|yarvis|darvis|charvis|jarbas|j\s*\.?\s*a\s*\.?\s*r\s*\.?\s*v\s*\.?\s*i\s*\.?\s*s\b)[,.:\s!?-]*/i;
 
   const comandoLimpo = promptEfetivo.replace(padraoWakeWordInicio, '').trim();
 

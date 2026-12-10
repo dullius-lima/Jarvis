@@ -1245,7 +1245,7 @@ export async function processarExecucaoWorkflowComCache(
       resultado?.success &&
       !ehMutacaoOuEstado &&
       resultado?.agentId &&
-      !["jarvis_core", "jarvis_vision", "fanout_parallel"].includes(resultado.agentId)
+      !["jarvis_core", "jarvis_vision", "fanout_parallel"].includes(resultado.agentId) && !/whatsapp|zap|solicitador/i.test(String(resultado.agentId || '') + ' ' + tools.join(' '))
     ) {
       await learnSemanticRoute({
         promptSample: userPrompt,
