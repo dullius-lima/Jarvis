@@ -11,7 +11,7 @@ public class JarvisVoiceInteractionSessionService extends VoiceInteractionSessio
             @Override
             public void onShow(Bundle args, int showFlags) {
                 super.onShow(args, showFlags);
-                JarvisVoiceService.wakeNow();
+                JarvisVoiceService.wakeNow(getContext());
                 hide();
             }
         };

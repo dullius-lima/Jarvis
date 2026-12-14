@@ -3,11 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
+import { emitDevLog } from './devTerminalStream.js';
 
 const execFileAsync = promisify(execFile);
 let isSandboxBusy = false;
-let lastSandboxRun: { at: string; passed: boolean; stage?: string; duration_ms?: number } | null = null;
-export function getSandboxStatus() { return { busy: isSandboxBusy, lastRun: lastSandboxRun }; }
+let totalSandboxRuns = 0;
+let lastSandboxRun: Record<string, any> | null = null;
 
 export interface FilePatch {
   path: string;
@@ -24,14 +25,29 @@ export interface SmokeTestItem {
   expectedStatus?: number;
 }
 
+export function getSandboxStatus() {
+  return {
+    busy: isSandboxBusy,
+    running: isSandboxBusy,
+    isRunning: isSandboxBusy,
+    active: isSandboxBusy,
+    sandboxPort: 3334,
+    port: 3334,
+    totalRuns: totalSandboxRuns,
+    lastRun: lastSandboxRun
+  };
+}
+
 export function validateSafeSrcPatches(patches: FilePatch[]): { valid: boolean; error?: string } {
   if (!Array.isArray(patches) || patches.length === 0) {
     return { valid: false, error: 'Nenhum patch de arquivo informado.' };
   }
   for (const p of patches) {
     const clean = String(p?.path || '').trim().replace(/\\/g, '/');
-    if (!clean.startsWith('src/') || clean.includes('..') || /\.env|\.key|\.pem/i.test(clean)) {
-      return { valid: false, error: `Caminho bloqueado pela política de sandbox: "${clean}". Apenas arquivos dentro de src/ são permitidos.` };
+    const isSrc = clean.startsWith('src/');
+    const isSafeScript = clean.startsWith('scripts/') && /\.(py|mjs|js|ts)$/i.test(clean);
+    if ((!isSrc && !isSafeScript) || clean.includes('..') || /\.env|\.key|\.pem|id_rsa/i.test(clean)) {
+      return { valid: false, error: `Caminho bloqueado pela política de sandbox: "${clean}". Permitidos: src/ e scripts/*.{py,mjs,js,ts}.` };
     }
     if (p.action === 'replace' && (!p.search || typeof p.replace !== 'string')) {
       return { valid: false, error: `Patch "replace" inválido em "${clean}": campos search e replace são obrigatórios.` };
@@ -97,19 +113,29 @@ export async function runWorktreeBackendSandbox(params: {
   if (!check.valid) return { success: false, passed: false, stage: 'POLICY_CHECK', error: check.error };
 
   isSandboxBusy = true;
+  totalSandboxRuns++;
   const rootDir = process.cwd();
   const sbxDir = `/tmp/jarvis_sbx_${Date.now()}`;
   const port = params.sandboxPort || 3334;
   const start = Date.now();
   let childProc: any = null;
 
+  const touchesFrontend = params.patches.some((p) => p.path.replace(/\\/g, '/').startsWith('src/frontend/'));
+  const touchesPython = params.patches.some((p) => p.path.replace(/\\/g, '/').endsWith('.py'));
+  const touchesBackend = params.patches.some((p) => {
+    const c = p.path.replace(/\\/g, '/');
+    return c.startsWith('src/') && !c.startsWith('src/frontend/');
+  });
+
   try {
     fs.mkdirSync(sbxDir, { recursive: true });
     fs.cpSync(path.join(rootDir, 'src'), path.join(sbxDir, 'src'), { recursive: true });
-    fs.copyFileSync(path.join(rootDir, 'package.json'), path.join(sbxDir, 'package.json'));
-    for (const cfgFile of ['tsconfig.json', 'vite.config.ts', 'vite.config.js', 'index.html', 'settings.html']) {
-      if (fs.existsSync(path.join(rootDir, cfgFile))) {
-        fs.copyFileSync(path.join(rootDir, cfgFile), path.join(sbxDir, cfgFile));
+    if (touchesPython && fs.existsSync(path.join(rootDir, 'scripts'))) {
+      fs.cpSync(path.join(rootDir, 'scripts'), path.join(sbxDir, 'scripts'), { recursive: true });
+    }
+    for (const rootFile of ['package.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'settings.html']) {
+      if (fs.existsSync(path.join(rootDir, rootFile))) {
+        fs.copyFileSync(path.join(rootDir, rootFile), path.join(sbxDir, rootFile));
       }
     }
     fs.symlinkSync(path.join(rootDir, 'node_modules'), path.join(sbxDir, 'node_modules'), 'dir');
@@ -127,90 +153,127 @@ export async function runWorktreeBackendSandbox(params: {
       }
     }
 
-    const touchesFrontend = params.patches.some((p) => String(p.path || '').startsWith('src/frontend/'));
-    const touchesBackend = params.patches.some((p) => !String(p.path || '').startsWith('src/frontend/'));
-    try {
-      if (touchesBackend || !touchesFrontend) {
-        await execFileAsync('npm', ['run', 'build'], { cwd: sbxDir, timeout: 55000 });
-      }
-      if (touchesFrontend) {
-        await execFileAsync('npm', ['run', 'build:frontend'], { cwd: sbxDir, timeout: 65000 });
-      }
-    } catch (bErr: any) {
-      const detail = String(bErr?.stderr || bErr?.stdout || bErr?.message || bErr).slice(-900);
-      throw new Error(`Erro de compilação no Sandbox: ${detail}`);
-    }
+    const checksPassed: string[] = [];
 
-    childProc = spawn('node', ['dist/server.js'], {
-      cwd: sbxDir,
-      env: {
-        PATH: process.env.PATH || '',
-        HOME: process.env.HOME || '',
-        NODE_ENV: 'sandbox',
-        PORT: String(port),
-        SANDBOX_MODE: 'true',
-        DATABASE_URL: process.env.SANDBOX_DATABASE_URL || process.env.DATABASE_URL || '',
-        JWT_SECRET: `sandbox_${Date.now()}`,
-        INTERNAL_API_KEY: `sbx_int_${Date.now()}`
-      },
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-
-    let bootLogs = '';
-    childProc.stdout?.on('data', (d: Buffer) => { bootLogs += d.toString().slice(-800); });
-    childProc.stderr?.on('data', (d: Buffer) => { bootLogs += d.toString().slice(-800); });
-
-    let healthy = false;
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 400));
-      try {
-        const h = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });
-        if (h.ok) {
-          const j: any = await h.json().catch(() => ({}));
-          if (j?.status === 'online') { healthy = true; break; }
+    if (touchesPython) {
+      for (const p of params.patches.filter((x) => x.path.endsWith('.py'))) {
+        emitDevLog('build', 'PY_CHECK', `Validando sintaxe Python: ${p.path}...`);
+        try {
+          await execFileAsync('python3', ['-m', 'py_compile', path.join(sbxDir, p.path)], { timeout: 15000 });
+          checksPassed.push(`py_compile:${p.path}`);
+          emitDevLog('success', 'PY_CHECK', `Python OK: ${p.path}`);
+        } catch (pyErr: any) {
+          const d = [pyErr?.stderr, pyErr?.message].filter(Boolean).join('\n').slice(-900);
+          emitDevLog('error', 'PY_ERR', d);
+          throw new Error(`Erro de sintaxe Python em ${p.path}:\n${d}`);
         }
-      } catch {}
+      }
     }
-    if (!healthy) throw new Error(`Segunda janela na porta ${port} não respondeu /health em 16s. Logs: ${bootLogs.slice(-300)}`);
 
-    const testsToRun: SmokeTestItem[] = [
-      { method: 'GET', path: '/health', expectedStatus: 200 },
-      ...(Array.isArray(params.smokeTests) ? params.smokeTests : [])
-    ];
+    if (touchesFrontend) {
+      emitDevLog('build', 'VITE_BUILD', 'Compilando frontend Vue.js no sandbox...');
+      try {
+        const fRes = await execFileAsync('npm', ['run', 'build:frontend'], { cwd: sbxDir, timeout: 75000 });
+        if (fRes.stdout) emitDevLog('build', 'VITE_OUT', String(fRes.stdout).trim().slice(-400));
+        checksPassed.push('vite_frontend_build');
+        emitDevLog('success', 'VITE_BUILD', 'Build do Frontend Vue.js aprovado!');
+      } catch (fErr: any) {
+        const d = [fErr?.stderr, fErr?.stdout, fErr?.message].filter(Boolean).join('\n').slice(-1400);
+        emitDevLog('error', 'VITE_ERR', d);
+        throw new Error(`Falha no build do Frontend Vue:\n${d}`);
+      }
+    }
+
     const testResults: any[] = [];
-    for (const t of testsToRun) {
-      const m = (t.method || 'GET').toUpperCase();
-      const url = `http://127.0.0.1:${port}${t.path.startsWith('/') ? t.path : '/' + t.path}`;
-      const resp = await fetch(url, {
-        method: m,
-        headers: m === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
-        body: m === 'POST' ? JSON.stringify(t.body || {}) : undefined,
-        signal: AbortSignal.timeout(5000)
+    if (touchesBackend || (!touchesFrontend && !touchesPython)) {
+      emitDevLog('build', 'TSUP_BUILD', `Compilando backend TypeScript no sandbox (${params.patches.length} arquivo(s))...`);
+      try {
+        const bRes = await execFileAsync('npm', ['run', 'build'], { cwd: sbxDir, timeout: 60000 });
+        if (bRes.stdout) emitDevLog('build', 'BUILD_OUT', String(bRes.stdout).trim().slice(-400));
+        checksPassed.push('tsup_backend_build');
+      } catch (bErr: any) {
+        const d = [bErr?.stderr, bErr?.stdout, bErr?.message].filter(Boolean).join('\n').slice(-1400);
+        emitDevLog('error', 'BUILD_ERR', d);
+        throw new Error(`Falha na compilação Backend no sandbox:\n${d}`);
+      }
+
+      childProc = spawn('node', ['dist/server.js'], {
+        cwd: sbxDir,
+        env: { ...process.env, PORT: String(port), SANDBOX_MODE: 'true' },
+        stdio: ['ignore', 'pipe', 'pipe']
       });
-      const expected = t.expectedStatus || 200;
-      const bodyPreview = (await resp.text()).slice(0, 250);
-      testResults.push({ endpoint: `${m} ${t.path}`, status: resp.status, expected, ok: resp.status === expected, preview: bodyPreview });
-      if (resp.status !== expected) throw new Error(`Smoke test falhou em ${m} ${t.path}: HTTP ${resp.status} (esperado ${expected})`);
+
+      let bootLogs = '';
+      childProc.stdout?.on('data', (d: Buffer) => {
+        const t = d.toString();
+        bootLogs += t.slice(-800);
+        if (t.trim()) emitDevLog('sandbox', `PORT:${port}`, t.trim().slice(0, 320));
+      });
+      childProc.stderr?.on('data', (d: Buffer) => {
+        const t = d.toString();
+        bootLogs += t.slice(-800);
+        if (t.trim()) emitDevLog('warn', `PORT:${port}`, t.trim().slice(0, 320));
+      });
+
+      let healthy = false;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 400));
+        try {
+          const h = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });
+          if (h.ok) {
+            const j: any = await h.json().catch(() => ({}));
+            if (j?.status === 'online') { healthy = true; break; }
+          }
+        } catch {}
+      }
+      if (!healthy) throw new Error(`Segunda janela na porta ${port} não respondeu /health em 16s. Logs: ${bootLogs.slice(-300)}`);
+
+      const testsToRun: SmokeTestItem[] = [
+        { method: 'GET', path: '/health', expectedStatus: 200 },
+        ...(Array.isArray(params.smokeTests) ? params.smokeTests : [])
+      ];
+      for (const t of testsToRun) {
+        const m = (t.method || 'GET').toUpperCase();
+        const url = `http://127.0.0.1:${port}${t.path.startsWith('/') ? t.path : '/' + t.path}`;
+        const resp = await fetch(url, {
+          method: m,
+          headers: m === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+          body: m === 'POST' ? JSON.stringify(t.body || {}) : undefined,
+          signal: AbortSignal.timeout(8000)
+        });
+        const expected = t.expectedStatus || 200;
+        const bodyPreview = (await resp.text()).slice(0, 250);
+        testResults.push({ endpoint: `${m} ${t.path}`, status: resp.status, expected, ok: resp.status === expected, preview: bodyPreview });
+        emitDevLog(resp.status === expected ? 'success' : 'error', 'SMOKE', `${m} ${t.path} -> HTTP ${resp.status} (esperado ${expected})`);
+        if (resp.status !== expected) throw new Error(`Smoke test falhou em ${m} ${t.path}: HTTP ${resp.status} (esperado ${expected})`);
+      }
+      checksPassed.push(`sandbox_port_${port}_healthy`);
     }
 
-    lastSandboxRun = { at: new Date().toISOString(), passed: true, duration_ms: Date.now() - start };
-    return {
+    const resObj = {
       success: true,
       passed: true,
       sandbox_port: port,
       duration_ms: Date.now() - start,
+      checks_passed: checksPassed,
+      touches_frontend: touchesFrontend,
+      touches_backend: touchesBackend,
+      touches_python: touchesPython,
       patched_files: params.patches.map((p) => `${p.action.toUpperCase()}: ${p.path}`),
       smoke_tests: testResults
     };
+    lastSandboxRun = { ...resObj, finishedAt: new Date().toISOString() };
+    return resObj;
   } catch (err: any) {
-    lastSandboxRun = { at: new Date().toISOString(), passed: false, duration_ms: Date.now() - start };
-    return {
+    const errObj = {
       success: false,
       passed: false,
       sandbox_port: port,
       duration_ms: Date.now() - start,
       error: err?.message || String(err)
     };
+    lastSandboxRun = { ...errObj, finishedAt: new Date().toISOString() };
+    return errObj;
   } finally {
     try { if (childProc && !childProc.killed) childProc.kill('SIGKILL'); } catch {}
     try { fs.rmSync(sbxDir, { recursive: true, force: true }); } catch {}

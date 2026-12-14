@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class JarvisSensoryHelper {
+    private static Context appCtx;
     private static TextView statusPill;
     private static WindowManager wmRef;
 
@@ -69,6 +70,7 @@ public class JarvisSensoryHelper {
     }
 
     public static void handleCaptureRequest(Context ctx, String deviceId, String requestId, String modality, String facing) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         boolean isScreen = "screen".equalsIgnoreCase(modality);
         
 
@@ -116,10 +118,15 @@ public class JarvisSensoryHelper {
 
     private static void postFrame(String requestId, String deviceId, String imageBase64) {
         try {
-            URL url = new URL("http://163.176.111.18/api/v1/sensory/frame");
+            URL url = new URL("https://163.176.111.18/api/v1/sensory/frame");
             HttpURLConnection c = (HttpURLConnection) url.openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
+            Context authCtx = appCtx != null ? appCtx : JarvisVoiceService.instance;
+            if (authCtx != null) {
+                c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(authCtx));
+                c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(authCtx));
+            }
             c.setConnectTimeout(3000);
             c.setReadTimeout(3000);
             c.setDoOutput(true);

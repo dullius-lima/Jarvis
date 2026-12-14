@@ -7,6 +7,7 @@ import android.graphics.Path;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.text.Normalizer;
@@ -18,6 +19,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     @Override public void onServiceConnected() { super.onServiceConnected(); instance = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+        @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        if (event != null) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_VOICE_ASSIST || code == KeyEvent.KEYCODE_ASSIST) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    JarvisVoiceService.wakeNow(this);
+                }
+                return true;
+            }
+        }
+        return super.onKeyEvent(event);
+    }
+
     @Override public void onInterrupt() {}
     @Override public void onDestroy() { instance = null; super.onDestroy(); }
 

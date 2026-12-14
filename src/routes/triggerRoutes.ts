@@ -1,3 +1,4 @@
+import { generateCodingPlan } from '../services/agents/engineerPlannerService.js';
 // src/routes/triggerRoutes.ts
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/database.js';
@@ -119,6 +120,58 @@ router.post('/hacker-proposals/:id/decision', async (req: Request, res: Response
       : await rejeitarPropostaHacker(req.params.id, String(notes), 'Matheus-Admin');
     return res.status(200).json(out);
   } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
+
+router.post('/dev-terminal/git-push', async (_req: Request, res: Response) => {
+  try {
+    emitDevLog('cmd', 'GIT_PUSH', 'Sincronizando commits locais com origin/main...');
+    const { stdout, stderr } = await execFileDevAsync('git', ['push', 'origin', 'main'], { cwd: process.cwd(), timeout: 30000 });
+    const out = redactSecrets([stdout, stderr].filter(Boolean).join('\n').trim() || 'Push concluído (origin/main atualizado).');
+    emitDevLog('success', 'GIT_PUSH', out);
+    return res.status(200).json({ success: true, message: out });
+  } catch (e: any) {
+    const errTxt = redactSecrets([e?.stderr, e?.stdout, e?.message].filter(Boolean).join('\n').trim());
+    emitDevLog('error', 'GIT_PUSH', errTxt);
+    return res.status(500).json({ success: false, error: errTxt });
+  }
+});
+
+router.get('/dev-terminal/sentinel', async (_req: Request, res: Response) => {
+  try {
+    const [ledgerRes, playRes] = await Promise.all([
+      pool.query(`SELECT id, error_signature, source_agent, summary, occurrences, status, last_seen_at FROM hacker_error_ledger ORDER BY CASE status WHEN 'OPEN' THEN 0 WHEN 'MONITORING' THEN 1 ELSE 2 END, occurrences DESC LIMIT 12;`).catch(() => ({ rows: [] as any[] })),
+      pool.query(`SELECT id, content, metadata FROM vector_documents WHERE metadata->>'category' = 'engineer_playbook' ORDER BY id DESC LIMIT 10;`).catch(() => ({ rows: [] as any[] }))
+    ]);
+    return res.status(200).json({ success: true, ledger: ledgerRes.rows, playbook: playRes.rows });
+  } catch (e: any) {
+    return res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+
+router.post('/dev-terminal/plan', async (req: Request, res: Response) => {
+  try {
+    const { instruction, targetFiles = [] } = req.body || {};
+    const cleanTargets = Array.isArray(targetFiles)
+      ? targetFiles.map((f: any) => String(f || '').trim()).filter(Boolean)
+      : String(targetFiles || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const out = await generateCodingPlan({ instruction: String(instruction || ''), targetFiles: cleanTargets });
+    return res.status(out.success ? 200 : 400).json(out);
+  } catch (e: any) {
+    return res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+router.delete('/dev-terminal/playbook/:id', async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID inválido.' });
+    await pool.query(`DELETE FROM vector_documents WHERE id = $1 AND metadata->>'category' = 'engineer_playbook';`, [id]);
+    return res.status(200).json({ success: true, deletedId: id });
+  } catch (e: any) {
+    return res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 export const triggerRoutes = router;

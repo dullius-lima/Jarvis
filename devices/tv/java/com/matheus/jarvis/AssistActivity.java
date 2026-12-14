@@ -13,7 +13,6 @@ public class AssistActivity extends Activity {
         svc.setAction("ACTION_WAKE_TV_MIC");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc);
         else startService(svc);
-        JarvisVoiceService.wakeNow();
         finish();
     }
 }

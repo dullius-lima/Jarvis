@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class JarvisUiController {
+    private static Context appCtx;
     private static String norm(String s) {
         if (s == null) return "";
         return Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
@@ -26,6 +27,7 @@ public class JarvisUiController {
     }
 
     public static void execute(Context ctx, JSONObject obj) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         String reqId = obj.optString("requestId", "");
         String action = obj.optString("action", "");
         JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
@@ -150,9 +152,14 @@ public class JarvisUiController {
         if (requestId == null || requestId.isEmpty()) return;
         new Thread(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL("http://163.176.111.18/api/v1/sensory/frame").openConnection();
+                HttpURLConnection c = (HttpURLConnection) new URL("https://163.176.111.18/api/v1/sensory/frame").openConnection();
                 c.setRequestMethod("POST");
                 c.setRequestProperty("Content-Type", "application/json");
+                Context authCtx = appCtx != null ? appCtx : JarvisVoiceService.instance;
+                if (authCtx != null) {
+                    c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(authCtx));
+                    c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(authCtx));
+                }
                 c.setConnectTimeout(2500);
                 c.setReadTimeout(2500);
                 c.setDoOutput(true);

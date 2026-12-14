@@ -80,9 +80,16 @@ public class DeviceCommandExecutor {
         new Thread(() -> {
             Socket sock = null;
             try {
-                sock = new Socket();
-                sock.connect(new InetSocketAddress(VM_HOST, 80), 6000);
-                sock.setKeepAlive(true);
+                Socket rawSock = new Socket();
+                rawSock.connect(new InetSocketAddress(VM_HOST, 443), 6000);
+                rawSock.setKeepAlive(true);
+                javax.net.ssl.SSLSocketFactory sf = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+                javax.net.ssl.SSLSocket sslSock = (javax.net.ssl.SSLSocket) sf.createSocket(rawSock, VM_HOST, 443, true);
+                sslSock.startHandshake();
+                if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(VM_HOST, sslSock.getSession())) {
+                    throw new javax.net.ssl.SSLPeerUnverifiedException("Hostname inválido: " + VM_HOST);
+                }
+                sock = sslSock;
                 InputStream in = sock.getInputStream();
                 OutputStream out = sock.getOutputStream();
 
@@ -180,7 +187,7 @@ public class DeviceCommandExecutor {
       }
       if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
                 if ("CAPTURE_SENSORY".equals(obj.optString("type")) || "CAPTURE_SENSORY".equals(obj.optString("action"))) {
-                    JarvisSensoryHelper.handleCaptureRequest(ctx, "tv_sala", obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"));
+                    JarvisSensoryHelper.handleCaptureRequest(ctx, currentDeviceId, obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"));
                     return;
                 }
 
@@ -304,6 +311,7 @@ public class DeviceCommandExecutor {
         conn.setConnectTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        conn.setRequestProperty("x-device-id", currentDeviceId);
         conn.setRequestProperty("x-device-token", getSafeDeviceToken());
         try (OutputStream os = conn.getOutputStream()) { os.write(json.getBytes(StandardCharsets.UTF_8)); }
         conn.getResponseCode();

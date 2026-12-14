@@ -76,6 +76,14 @@
         </button>
 
         <button
+          @click="abaAtiva = 'devterminal'"
+          :class="{ active: abaAtiva === 'devterminal' }"
+          class="nav-item"
+        >
+          🧑‍💻 Terminal Dev
+        </button>
+
+        <button
           @click="abaAtiva = 'manual'"
           :class="{ active: abaAtiva === 'manual' }"
           class="nav-item"
@@ -105,6 +113,7 @@
       <AbaObservabilidade v-else-if="abaAtiva === 'observabilidade'" />
       <AbaDispositivos v-else-if="abaAtiva === 'devices'" />
       <AbaPreferencias v-else-if="abaAtiva === 'prefs'" />
+      <AbaTerminalDev v-else-if="abaAtiva === 'devterminal'" />
       <AbaManual v-else-if="abaAtiva === 'manual'" />
     </main>
   </div>
@@ -123,14 +132,15 @@ import AbaMemoria from './components/settings/AbaMemoria.vue';
 import AbaObservabilidade from './components/settings/AbaObservabilidade.vue';
 import AbaPreferencias from './components/settings/AbaPreferencias.vue';
 import AbaDispositivos from './components/settings/AbaDispositivos.vue';
+import AbaTerminalDev from './components/settings/AbaTerminalDev.vue';
 import AbaManual from './components/settings/AbaManual.vue';
 
 if (typeof window !== 'undefined' && (localStorage.getItem('jarvis_authenticated_session') !== 'true' || !localStorage.getItem('jarvis_auth_jwt_token'))) {
   window.location.href = '/';
 }
 
-type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'network' | 'memory' | 'devices' | 'prefs' | 'manual' | 'observabilidade';
-const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'network', 'memory', 'devices', 'prefs', 'manual', 'observabilidade'];
+type TipoAba = 'brain' | 'security' | 'voices' | 'agents' | 'connectors' | 'network' | 'memory' | 'devices' | 'prefs' | 'devterminal' | 'manual' | 'observabilidade';
+const abasValidas: TipoAba[] = ['brain', 'security', 'voices', 'agents', 'connectors', 'network', 'memory', 'devices', 'prefs', 'devterminal', 'manual', 'observabilidade'];
 const abaSalva = localStorage.getItem('jarvis_settings_tab') as TipoAba;
 const abaInicial: TipoAba = abasValidas.includes(abaSalva) ? abaSalva : 'brain';
 
@@ -145,7 +155,7 @@ registrarFerramentaWebMcp({
   inputSchema: {
     type: "object",
     properties: {
-      aba: { type: "string", enum: ["brain", "security", "voices", "agents", "connectors", "memory", "prefs", "manual", "observabilidade"] }
+      aba: { type: "string", enum: ["brain", "security", "voices", "agents", "connectors", "memory", "prefs", "devterminal", "manual", "observabilidade"] }
     },
     required: ["aba"]
   },

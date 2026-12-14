@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import { execFile } from 'child_process';
+import { execFile, spawn, ChildProcessWithoutNullStreams } from 'child_process';
+import readline from 'readline';
 import { promisify } from 'util';
 import { pool } from '../config/database.js';
 
@@ -28,10 +29,86 @@ export interface SpeakerIdentificationResult {
   hasRegisteredProfiles: boolean;
   lockEnabled: boolean;
   continuousLearned?: boolean;
+  pitchHz?: number;
 }
 
 let schemaReady = false;
 const lastAdaptationByProfile = new Map<number, number>();
+
+
+let vpWorker: ChildProcessWithoutNullStreams | null = null;
+let vpReady = false;
+let vpQueue: Promise<any> = Promise.resolve();
+let vpResolver: ((line: string) => void) | null = null;
+
+function ensureVoiceprintWorker(): Promise<boolean> {
+  if (vpWorker && vpReady) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    try {
+      const scriptPath = path.join(process.cwd(), 'scripts', 'voiceprint_worker.py');
+      if (!fs.existsSync(scriptPath)) return resolve(false);
+      const proc = spawn(getPythonBinary(), [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      vpWorker = proc;
+      vpReady = false;
+      const rl = readline.createInterface({ input: proc.stdout });
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; resolve(false); } }, 8000);
+
+      rl.on('line', (line) => {
+        if (!vpReady) {
+          try {
+            const j = JSON.parse(line);
+            if (j.ready) {
+              vpReady = true;
+              console.log('🧬 [VoiceBiometric] Worker neural 256D aquecido em RAM.');
+              if (!settled) { settled = true; clearTimeout(timer); resolve(true); }
+              return;
+            }
+          } catch {}
+          if (!settled) { settled = true; clearTimeout(timer); resolve(false); }
+          return;
+        }
+        if (vpResolver) {
+          const fn = vpResolver;
+          vpResolver = null;
+          fn(line);
+        }
+      });
+
+      proc.on('exit', () => {
+        vpWorker = null;
+        vpReady = false;
+        if (vpResolver) { const fn = vpResolver; vpResolver = null; fn('{"ok":false,"error":"worker_exit"}'); }
+        if (!settled) { settled = true; clearTimeout(timer); resolve(false); }
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function runVoiceprintInRam(tmpFile: string): Promise<any | null> {
+  const task = vpQueue.then(async () => {
+    const ok = await ensureVoiceprintWorker();
+    if (!ok || !vpWorker) return null;
+    return await new Promise((resolve) => {
+      const t = setTimeout(() => { vpResolver = null; resolve(null); }, 2500);
+      vpResolver = (line: string) => {
+        clearTimeout(t);
+        try { resolve(JSON.parse(line)); } catch { resolve(null); }
+      };
+      try {
+        vpWorker!.stdin.write(tmpFile + '\n');
+      } catch {
+        clearTimeout(t);
+        vpResolver = null;
+        resolve(null);
+      }
+    });
+  });
+  vpQueue = task.catch(() => null);
+  return task;
+}
 
 function getPythonBinary(): string {
   const venvPy = path.join(process.cwd(), 'whisper-env', 'bin', 'python3');
@@ -161,9 +238,12 @@ export async function extractAcousticFeatures(rawPayload: string): Promise<{
     const tmpFile = path.join('/tmp', `vp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.audio`);
     try {
       fs.writeFileSync(tmpFile, Buffer.from(audioBase64, 'base64'));
-      const scriptPath = path.join(process.cwd(), 'scripts', 'voiceprint_extractor.py');
-      const { stdout } = await execFileAsync(getPythonBinary(), [scriptPath, tmpFile], { timeout: 6000 });
-      const parsed = JSON.parse(stdout.trim());
+      let parsed = await runVoiceprintInRam(tmpFile);
+      if (!parsed || !parsed.ok) {
+        const scriptPath = path.join(process.cwd(), 'scripts', 'voiceprint_extractor.py');
+        const { stdout } = await execFileAsync(getPythonBinary(), [scriptPath, tmpFile], { timeout: 6000 });
+        parsed = JSON.parse(stdout.trim());
+      }
       if (parsed && parsed.ok && Array.isArray(parsed.embedding) && parsed.embedding.length >= 200) {
         return {
           pitchHz: Number(parsed.pitchHz) || hintPitch || 130,
@@ -281,13 +361,13 @@ async function reinforceProfileContinuously(
   bestSimilarity: number
 ): Promise<boolean> {
   if (!isContinuousLearningEnabled()) return false;
-  if (incoming.embedding.length < 200 || incoming.activeFrames < 35) return false;
+  if (incoming.embedding.length < 200 || incoming.activeFrames < 20) return false;
   // Só adiciona um novo template se for claramente a mesma pessoa (0.58..0.86) cobrindo uma nova distância/acústica
-  if (bestSimilarity < 0.55 || bestSimilarity > 0.88) return false;
+  if (bestSimilarity < 0.37 || bestSimilarity > 0.88) return false;
 
   const now = Date.now();
   const lastAt = lastAdaptationByProfile.get(profile.id) || 0;
-  if (now - lastAt < 25000) return false;
+  if (now - lastAt < 10000) return false;
 
   const existingRefs = getProfileTemplates(profile);
   const nextRefs = [...existingRefs, incoming.embedding].slice(-12);
@@ -324,7 +404,8 @@ export async function identifySpeaker(
   );
   const hasRegisteredProfiles = calibratedProfiles.length > 0;
 
-  if (!hasRegisteredProfiles) {
+  const hasCalibratedAdmin = calibratedProfiles.some((pr) => pr.role === 'admin');
+  if (!hasRegisteredProfiles || !hasCalibratedAdmin) {
     if (opts?.trustedAdminChannel && opts?.hasWakeWord && audioPayload && audioPayload.length > 1000) {
       const enrolled = await enrollSpeakerVoice('Matheus', audioPayload, 'admin').catch(() => null);
       if (enrolled) {
@@ -364,6 +445,7 @@ export async function identifySpeaker(
       const sim = cosineSimilarity(incoming.embedding, tpl);
       if (sim > profileMax) profileMax = sim;
     }
+    if (profileMax < 0) continue;
 
     if (profileMax > bestScore) {
       secondBestScore = bestScore;
@@ -374,9 +456,10 @@ export async function identifySpeaker(
     }
   }
 
-  // Comparação Multi-Template 256D:
-  // Mesmo locutor (perto ou longe): 0.50 - 0.92 | TV / terceiros: 0.05 - 0.36
-  const THRESHOLD = opts?.hasWakeWord ? 0.38 : 0.42;
+  // Multi-template 256D (perto + médio + longe):
+  // Mesmo locutor de longe (sem template distante ainda): 0.38-0.54 | com template distante: 0.58-0.88
+  // Terceiros / TV: 0.05-0.31
+  const THRESHOLD = opts?.hasWakeWord ? 0.37 : 0.42;
   const MIN_MARGIN = calibratedProfiles.length > 1 ? 0.06 : 0;
 
   if (bestProfile && bestScore >= THRESHOLD && (bestScore - secondBestScore) >= MIN_MARGIN) {
@@ -388,7 +471,8 @@ export async function identifySpeaker(
       confidence: Number(bestScore.toFixed(3)),
       hasRegisteredProfiles: true,
       lockEnabled,
-      continuousLearned
+      continuousLearned,
+      pitchHz: incoming.pitchHz
     };
   }
 
@@ -398,7 +482,8 @@ export async function identifySpeaker(
     role: 'guest',
     confidence: Number(Math.max(0, bestScore).toFixed(3)),
     hasRegisteredProfiles: true,
-    lockEnabled
+    lockEnabled,
+    pitchHz: incoming.pitchHz
   };
 }
 

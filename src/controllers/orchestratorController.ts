@@ -2,7 +2,8 @@
 import { Request, Response } from 'express';
 import {
   processWorkflowExecution,
-  processOrchestratorWorkflow
+  processOrchestratorWorkflow,
+  processarExecucaoWorkflowComCache
 } from '../services/orchestratorService.js';
 import * as biometricService from '../services/biometricService.js';
 import { transcribeWithLocalWhisper } from '../services/whisperLocalService.js';
@@ -67,7 +68,7 @@ function safeEmit(eventPayload: any) {
  */
 export async function handleLocalAudioTranscribe(req: Request, res: Response) {
   try {
-    const { audioBase64, modelSize = 'small' } = req.body || {};
+    const { audioBase64, modelSize = process.env.WHISPER_MODEL_SIZE || 'base' } = req.body || {};
 
     if (!audioBase64) {
       return res.status(400).json({
@@ -133,7 +134,7 @@ export async function handleWebhookIngress(req: Request, res: Response) {
     // 1. Se vier áudio bruto sem texto pré-transcrito, aciona o Whisper Local
     if (!textPrompt && audioBase64) {
       console.log('🎙️ [Webhook Ingress] Áudio bruto recebido. Acionando Whisper Local (small)...');
-      const sttResult = await transcribeWithLocalWhisper(audioBase64, 'small');
+      const sttResult = await transcribeWithLocalWhisper(audioBase64, process.env.WHISPER_MODEL_SIZE || 'base');
       if (sttResult.success && sttResult.text) {
         textPrompt = sttResult.text;
       } else {
@@ -153,6 +154,11 @@ export async function handleWebhookIngress(req: Request, res: Response) {
 
     sensorData.textPrompt = textPrompt;
     sensorData.prompt = textPrompt;
+
+    const tvScreenContext = String(body.tvScreenContext || sensorData.tvScreenContext || '').trim().slice(0, 650);
+    if (tvScreenContext) {
+      sensorData.tvScreenContext = tvScreenContext;
+    }
 
     // 2. Validação e Governança Biométrica
     const isTrustedSession = Boolean(authUser?.role === 'admin' || authDev?.is_primary);
@@ -269,10 +275,18 @@ export async function handleWebhookIngress(req: Request, res: Response) {
 
     // 5. Executa o Orquestrador Central Multimodal
     let executionResult: any;
-    if (typeof processWorkflowExecution === 'function') {
-      executionResult = await processWorkflowExecution(
+    const effectivePrompt = (sensorData.tvScreenContext && !screenFrame)
+      ? `${textPrompt}\n[Painel visível agora na TV: ${sensorData.tvScreenContext}]`
+      : textPrompt;
+
+    const runOrchestrator = (!screenFrame && typeof processarExecucaoWorkflowComCache === 'function')
+      ? processarExecucaoWorkflowComCache
+      : processWorkflowExecution;
+
+    if (typeof runOrchestrator === 'function') {
+      executionResult = await runOrchestrator(
         identityToken,
-        textPrompt,
+        effectivePrompt,
         sessionId,
         {
           deviceId: devId,
@@ -324,7 +338,9 @@ export async function handleWebhookIngress(req: Request, res: Response) {
       biometricStatus,
       visionCaptured: Boolean(screenFrame),
       executionTimeMs: Date.now() - startTime,
-      data: executionResult
+      data: (executionResult && typeof executionResult === 'object')
+        ? { ...executionResult, audioBase64: replyAudioBase64 || executionResult.audioBase64 }
+        : executionResult
     });
   } catch (error: any) {
     console.error('❌ [Erro no Webhook Ingress]:', error?.message || error);

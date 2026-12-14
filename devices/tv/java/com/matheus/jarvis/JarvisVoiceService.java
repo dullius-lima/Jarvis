@@ -11,8 +11,11 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
+import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -52,6 +55,7 @@ public class JarvisVoiceService extends Service {
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
     private volatile boolean isListening = false;
+    private volatile long lastWakeTriggerMs = 0L;
     private String lastPartialText = "";
     private Runnable listenWatchdog;
 
@@ -61,6 +65,7 @@ public class JarvisVoiceService extends Service {
         instance = this;
         startLightweightForeground();
         if (JarvisDeviceIdentity.isPaired(this)) {
+            DeviceCommandExecutor.startMesh(this, JarvisDeviceIdentity.getDeviceId(this));
             DeviceCommandExecutor.forceReconnect(this);
         }
         initTts();
@@ -101,7 +106,7 @@ public class JarvisVoiceService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         instance = this;
         if (JarvisDeviceIdentity.isPaired(this)) {
-            DeviceCommandExecutor.forceReconnect(this);
+            DeviceCommandExecutor.startMesh(this, JarvisDeviceIdentity.getDeviceId(this));
         }
         if (intent != null && "ACTION_WAKE_TV_MIC".equals(intent.getAction())) {
             startOnDemandListening();
@@ -158,6 +163,9 @@ public class JarvisVoiceService extends Service {
     }
 
     public void startOnDemandListening() {
+        long now = System.currentTimeMillis();
+        if (isListening && (now - lastWakeTriggerMs) < 900L) return;
+        lastWakeTriggerMs = now;
         mainHandler.post(() -> {
             try {
                 if (tts != null) tts.stop();
@@ -252,8 +260,8 @@ public class JarvisVoiceService extends Service {
                 recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR");
                 recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-                recIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L);
-                recIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L);
+                recIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L);
+                recIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L);
                 speechRecognizer.startListening(recIntent);
 
                 // Garante que o microfone nunca fique aberto se travar (máx 11s)
@@ -291,76 +299,147 @@ public class JarvisVoiceService extends Service {
         }
     }
 
-    // Fallback sob demanda (só abre microfone por 4.5s e fecha imediatamente)
+    // Fallback sob demanda com AGC, detecção de canal mudo (VOICE_RECOGNITION -> MIC) e envio direto a /api/v1/voice/turn
     private void startAudioFallback() {
-        JarvisTvOverlayBar.show(this, "listening", "Ouvindo (modo direto)...");
+        JarvisTvOverlayBar.show(this, "listening", "Pode falar (microfone direto)...");
+        if (MainActivity.liveStatusView != null) {
+            mainHandler.post(() -> MainActivity.liveStatusView.setText("🎙️ Ouvindo (microfone direto)..."));
+        }
         netPool.execute(() -> {
             AudioRecord ar = null;
             try {
                 int rate = 16000;
                 int minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                ar = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 4096));
-                if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
-                    JarvisTvOverlayBar.update("speaking", "Microfone indisponível na TV.");
-                    JarvisTvOverlayBar.hideDelayed(2000L);
+                int bufSz = Math.max(minBuf * 2, 8192);
+                int[] sources = new int[]{
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.MIC,
+                        MediaRecorder.AudioSource.DEFAULT
+                };
+
+                byte[] capturedPcm = null;
+                int bestMaxAbs = 0;
+
+                for (int src : sources) {
+                    ar = new AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSz);
+                    if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
+                        ar.release();
+                        ar = null;
+                        continue;
+                    }
+                    try {
+                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(ar.getAudioSessionId()).setEnabled(true);
+                        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(ar.getAudioSessionId()).setEnabled(true);
+                    } catch (Exception ignored) {}
+
+                    ar.startRecording();
+                    ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+                    short[] buf = new short[1600];
+                    long start = System.currentTimeMillis();
+                    long lastVoice = start;
+                    boolean heard = false;
+                    int maxAbs = 0;
+                    boolean deadChannel = false;
+
+                    while (System.currentTimeMillis() - start < 6500L) {
+                        int n = ar.read(buf, 0, buf.length);
+                        if (n <= 0) continue;
+                        double sum = 0;
+                        for (int i = 0; i < n; i++) {
+                            int rawAbs = Math.abs(buf[i]);
+                            if (rawAbs > maxAbs) maxAbs = rawAbs;
+                            int v = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 2.8f)));
+                            sum += (double) v * v;
+                            pcm.write(v & 0xFF);
+                            pcm.write((v >> 8) & 0xFF);
+                        }
+                        double rms = Math.sqrt(sum / n);
+                        if (rms > 240.0) { heard = true; lastVoice = System.currentTimeMillis(); }
+                        // Se após 900ms o canal só entregou zeros digitais, troca para a próxima fonte de áudio
+                        if (!heard && maxAbs < 25 && (System.currentTimeMillis() - start) > 900L) {
+                            deadChannel = true;
+                            break;
+                        }
+                        if (heard && (System.currentTimeMillis() - lastVoice) > 650L && pcm.size() > 16000) break;
+                    }
+
+                    try { ar.stop(); } catch (Exception ignored) {}
+                    try { ar.release(); } catch (Exception ignored) {}
+                    ar = null;
+
+                    if (maxAbs > bestMaxAbs) bestMaxAbs = maxAbs;
+                    if (!deadChannel && pcm.size() >= 12800 && maxAbs >= 35) {
+                        capturedPcm = pcm.toByteArray();
+                        break;
+                    }
+                }
+
+                if (capturedPcm == null || bestMaxAbs < 35) {
+                    String msg = "Microfone da TV sem áudio (ative o serviço de voz da TV).";
+                    JarvisTvOverlayBar.update("speaking", msg);
+                    if (MainActivity.liveStatusView != null) {
+                        mainHandler.post(() -> MainActivity.liveStatusView.setText("⚠️ " + msg));
+                    }
+                    JarvisTvOverlayBar.hideDelayed(3500L);
                     return;
                 }
-                ar.startRecording();
-                ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-                short[] buf = new short[1024];
-                long start = System.currentTimeMillis();
-                long lastVoice = start;
-                boolean heard = false;
-                while (System.currentTimeMillis() - start < 5500L) {
-                    int n = ar.read(buf, 0, buf.length);
-                    if (n <= 0) continue;
-                    double sum = 0;
-                    for (int i = 0; i < n; i++) {
-                        int v = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 2.2f)));
-                        sum += v * v;
-                        pcm.write(v & 0xFF);
-                        pcm.write((v >> 8) & 0xFF);
-                    }
-                    double rms = Math.sqrt(sum / n);
-                    if (rms > 650) { heard = true; lastVoice = System.currentTimeMillis(); }
-                    if (heard && System.currentTimeMillis() - lastVoice > 1200L) break;
-                }
-                ar.stop();
-                ar.release();
-                ar = null;
 
-                byte[] wav = pcmToWav(pcm.toByteArray(), rate);
-                JarvisTvOverlayBar.update("thinking", "Transcrevendo...");
+                byte[] wav = pcmToWav(capturedPcm, rate);
+                JarvisTvOverlayBar.update("thinking", "Processando voz...");
                 String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
-                HttpURLConnection c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/audio/transcribe").openConnection();
+
+                HttpURLConnection c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/voice/turn").openConnection();
                 c.setRequestMethod("POST");
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(this));
                 c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(this));
                 c.setConnectTimeout(6000);
-                c.setReadTimeout(20000);
+                c.setReadTimeout(35000);
                 c.setDoOutput(true);
+
                 JSONObject req = new JSONObject();
                 req.put("audioBase64", b64);
                 req.put("mimeType", "audio/wav");
+                req.put("requireWakeWord", false);
+                req.put("sessionId", "sess_main_admin");
+                req.put("deviceId", JarvisDeviceIdentity.getDeviceId(this));
+                req.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(this));
+                req.put("deviceName", JarvisDeviceIdentity.getCustomName(this));
+                req.put("deviceType", "tv");
+                req.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
+
                 try (OutputStream os = c.getOutputStream()) {
                     os.write(req.toString().getBytes(StandardCharsets.UTF_8));
                 }
-                Scanner sc = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A");
+
+                int code = c.getResponseCode();
+                java.io.InputStream is = (code >= 200 && code < 300) ? c.getInputStream() : c.getErrorStream();
+                Scanner sc = new Scanner(is, "UTF-8").useDelimiter("\\A");
                 JSONObject res = new JSONObject(sc.hasNext() ? sc.next() : "{}");
                 c.disconnect();
-                String text = res.optString("text", "").trim();
-                if (!text.isEmpty()) {
-                    JarvisTvOverlayBar.update("thinking", text);
-                    dispatchTextToServer(text);
+
+                String transcript = res.optString("transcript", "").trim();
+                String reply = res.optString("reply", "").trim();
+                String audioB64 = res.optString("audioBase64", "");
+                if (!transcript.isEmpty() && MainActivity.liveStatusView != null) {
+                    mainHandler.post(() -> MainActivity.liveStatusView.setText("🗣️ " + transcript));
+                }
+                if (!reply.isEmpty()) {
+                    speakResponse(reply, audioB64);
+                } else if (res.optBoolean("ignored", false)) {
+                    JarvisTvOverlayBar.update("speaking", "Voz não autorizada.");
+                    JarvisTvOverlayBar.hideDelayed(2000L);
                 } else {
                     JarvisTvOverlayBar.update("speaking", "Não captei sua voz.");
-                    JarvisTvOverlayBar.hideDelayed(1800L);
+                    JarvisTvOverlayBar.hideDelayed(2000L);
                 }
             } catch (Exception e) {
-                JarvisTvOverlayBar.update("speaking", "Falha ao captar áudio.");
-                JarvisTvOverlayBar.hideDelayed(2000L);
+                String errMsg = "Falha de áudio/rede: " + e.getClass().getSimpleName();
+                JarvisTvOverlayBar.update("speaking", errMsg);
+                if (MainActivity.liveStatusView != null) {
+                    mainHandler.post(() -> MainActivity.liveStatusView.setText("❌ " + errMsg));
+                }
+                JarvisTvOverlayBar.hideDelayed(3000L);
             } finally {
                 if (ar != null) {
                     try { ar.stop(); } catch (Exception ignored) {}
@@ -394,6 +473,14 @@ public class JarvisVoiceService extends Service {
             body.put("deviceType", "tv");
             body.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
             body.put("wantAudio", true);
+            try {
+                if (JarvisAccessibilityService.instance != null) {
+                    String screenTxt = JarvisAccessibilityService.instance.dumpScreenText();
+                    if (screenTxt != null && !screenTxt.isEmpty() && !screenTxt.startsWith("Tela vazia")) {
+                        body.put("tvScreenContext", screenTxt.length() > 550 ? screenTxt.substring(0, 550) : screenTxt);
+                    }
+                }
+            } catch (Exception ignored) {}
 
             try (OutputStream os = c.getOutputStream()) {
                 os.write(body.toString().getBytes(StandardCharsets.UTF_8));
@@ -407,7 +494,8 @@ public class JarvisVoiceService extends Service {
             String reply = data != null
                     ? data.optString("response", res.optString("response", "Pronto."))
                     : res.optString("response", "Pronto.");
-            String audioB64 = data != null ? data.optString("audioBase64", "") : res.optString("audioBase64", "");
+            String audioB64 = res.optString("audioBase64", "");
+            if (audioB64.isEmpty() && data != null) audioB64 = data.optString("audioBase64", "");
 
             speakResponse(reply, audioB64);
         } catch (Exception e) {
@@ -430,6 +518,10 @@ public class JarvisVoiceService extends Service {
                     File tmp = File.createTempFile("jtv_", ".mp3", getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(bytes); }
                     MediaPlayer mp = new MediaPlayer();
+                    mp.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build());
                     mp.setDataSource(tmp.getAbsolutePath());
                     mp.setOnCompletionListener(p -> {
                         try { p.release(); } catch (Exception ignored) {}

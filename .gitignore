@@ -12,7 +12,6 @@ backups_prefs/
 user_preferences.json
 data/vision_snapshots/
 *.pt
-*.onnx
 *.bin
 *.gguf
 *.bak
@@ -21,6 +20,7 @@ data/vision_snapshots/
 *.enc
 *.log
 *.apk
+0.2
 .DS_Store
 Thumbs.db
 android/.gradle/

@@ -28,7 +28,46 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkgCs = e.getPackageName();
             if (pkgCs != null) {
-                SensitiveAppGuard.updateForegroundPackage(pkgCs.toString());
+                String pkgStr = pkgCs.toString();
+                SensitiveAppGuard.updateForegroundPackage(pkgStr);
+                String lowPkg = pkgStr.toLowerCase(Locale.ROOT);
+                if (!"com.matheus.jarvis".equals(lowPkg) && (
+                        lowPkg.contains("voicenote") || lowPkg.contains("soundrecorder") ||
+                        lowPkg.contains("voicerecorder") || lowPkg.contains("incallui") ||
+                        lowPkg.contains("dialer") || lowPkg.contains("meet") ||
+                        lowPkg.contains("zoom") || lowPkg.contains("teams") ||
+                        lowPkg.contains("videos") || lowPkg.contains("googlequicksearchbox")
+                )) {
+                    JarvisVoiceService.pauseMicForExternalApp(15000L);
+                }
+            }
+        }
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED || type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            CharSequence pkgCs = e.getPackageName();
+            String pkgStr = pkgCs != null ? pkgCs.toString() : "";
+            if (!"com.matheus.jarvis".equals(pkgStr)) {
+                StringBuilder meta = new StringBuilder();
+                if (e.getContentDescription() != null) meta.append(e.getContentDescription()).append(' ');
+                if (e.getText() != null) {
+                    for (CharSequence cs : e.getText()) if (cs != null) meta.append(cs).append(' ');
+                }
+                try {
+                    AccessibilityNodeInfo src = e.getSource();
+                    if (src != null) {
+                        if (src.getContentDescription() != null) meta.append(src.getContentDescription()).append(' ');
+                        if (src.getText() != null) meta.append(src.getText()).append(' ');
+                        if (src.getViewIdResourceName() != null) meta.append(src.getViewIdResourceName()).append(' ');
+                    }
+                } catch (Exception ignored) {}
+                String lowMeta = norm(meta.toString());
+                if (lowMeta.contains("microfone") || lowMeta.contains("mensagem de voz") ||
+                    lowMeta.contains("gravar") || lowMeta.contains("gravacao") ||
+                    lowMeta.contains("ditar") || lowMeta.contains("voice_note") ||
+                    lowMeta.contains("voice_input") || lowMeta.contains("audio_btn") ||
+                    lowMeta.contains("mic_button") || lowMeta.contains("microphone") ||
+                    lowMeta.contains("falar") || lowMeta.contains("record")) {
+                    JarvisVoiceService.pauseMicForExternalApp(18000L);
+                }
             }
         }
         long now = System.currentTimeMillis();

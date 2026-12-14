@@ -175,7 +175,7 @@ public class MainActivity extends Activity {
 
     private void triggerWakeSafe() {
         try {
-            JarvisVoiceService.class.getMethod("wakeNow").invoke(null);
+            JarvisVoiceService.wakeNow(this);
         } catch (Exception ignored) {}
     }
 

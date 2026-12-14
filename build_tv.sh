@@ -12,6 +12,8 @@ cp -f devices/tv/java/com/matheus/jarvis/* android/app/src/main/java/com/matheus
 cp -f devices/tv/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 mkdir -p android/app/src/main/res/xml
 cp -rf devices/tv/res/xml/* android/app/src/main/res/xml/ 2>/dev/null || true
+mkdir -p android/app/src/main/res/raw
+cp -rf devices/tv/res/raw/* android/app/src/main/res/raw/ 2>/dev/null || true
 
 (cd android && chmod +x gradlew && ./gradlew assembleDebug -PtvBuild=true -PtargetAbi=armeabi-v7a,arm64-v8a)
 
