@@ -77,6 +77,7 @@ function supportsVisionModel(provider: string, model: string): boolean {
   const p = String(provider || '').toLowerCase();
   const m = String(model || '').toLowerCase();
   if (p === 'gemini') return true;
+  if (p === 'deepseek') return /flash|vision|vl/i.test(m);
   if (p === 'openai') return !/^(o1-mini|text-)/i.test(m);
   if (p === 'openrouter') return /(gemini|claude-3|claude-sonnet|gpt-4o|gpt-5|vision|vl)/i.test(m);
   if (p === 'groq') return /(vision|scout|maverick)/i.test(m);
@@ -135,13 +136,13 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
   model: string;
   tier: string;
 }> = [
-  { provider: 'gemini', model: 'gemini-2.5-flash', tier: 'Cota Gratuita Google Gemini' },
+  { provider: 'gemini', model: 'gemini-3.5-flash-lite', tier: 'Cota Gratuita Google Gemini' },
   { provider: 'groq', model: 'openai/gpt-oss-20b', tier: 'Groq LPU Ultra-Econômico' },
   { provider: 'groq', model: 'llama-3.3-70b-versatile', tier: 'Groq LPU Tool Calling Nativo' },
-  { provider: 'deepseek', model: 'deepseek-chat', tier: 'Baixo Custo V3 (DeepSeek)' },
+  { provider: 'deepseek', model: 'deepseek-flash', tier: 'Baixo Custo V3 (DeepSeek)' },
   { provider: 'openai', model: 'gpt-4o-mini', tier: 'Econômico Estável (OpenAI)' },
   { provider: 'gemini', model: 'gemini-2.5-pro', tier: 'Raciocínio Avançado (Google)' },
-  { provider: 'openrouter', model: 'deepseek/deepseek-chat:free', tier: 'Multi-Hub Gratuito (OpenRouter)' },
+  { provider: 'openrouter', model: 'deepseek/deepseek-flash:free', tier: 'Multi-Hub Gratuito (OpenRouter)' },
   { provider: 'openrouter', model: 'anthropic/claude-3.5-sonnet', tier: 'Alta Precisão (Claude)' },
   { provider: 'openai', model: 'gpt-4o', tier: 'Reserva Premium (OpenAI)' },
   { provider: 'ollama', model: 'qwen2.5:3b', tier: 'Contingência Local Offline' }

@@ -1,3 +1,6 @@
+import { emitDevLog } from '../services/agents/devTerminalStream.js';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { generateCodingPlan } from '../services/agents/engineerPlannerService.js';
 // src/routes/triggerRoutes.ts
 import { Router, Request, Response } from 'express';
@@ -7,6 +10,8 @@ import { executeScheduledAgent, matchesCronExpression } from '../services/schedu
 
 import { listarPropostasHacker, aprovarEAplicarPropostaHacker, rejeitarPropostaHacker } from '../services/agents/hackerProposalExecutor.js';
 
+const execFileDevAsync = promisify(execFile);
+const redactSecrets = (s: string) => String(s || '').replace(/(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})/g, '[REDACTED]');
 const router = Router();
 
 // 1. Listar histórico recente do Schedule Trigger e do Error Trigger

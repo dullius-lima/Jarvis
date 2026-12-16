@@ -310,8 +310,8 @@ export async function runAutonomousCodingTask(opts: AutonomousCodingInput) {
 
       const sbxRes = await runWorktreeBackendSandbox({ patches, smokeTests, sandboxPort: 3334 });
       if (!sbxRes.passed) {
-        lastFeedback = `Tentativa ${buildAttempt}/${maxBuildCycles} falhou no Sandbox:\n${sbxRes.error}\nCorrija a causa raiz.`;
-        emitDevLog('error', `FALHA ${buildAttempt}/${maxBuildCycles}`, String(sbxRes.error || 'Erro no sandbox.'));
+        lastFeedback = `Tentativa ${buildAttempt}/${maxBuildCycles} falhou no Sandbox:\n${(sbxRes as any).error}\nCorrija a causa raiz.`;
+        emitDevLog('error', `FALHA ${buildAttempt}/${maxBuildCycles}`, String((sbxRes as any).error || 'Erro no sandbox.'));
         continue;
       }
 
@@ -340,7 +340,7 @@ export async function runAutonomousCodingTask(opts: AutonomousCodingInput) {
           vm_resource_impact: budget
         },
         proposedOutput: { sandbox_validation: sbxRes, code_review: review, vm_budget: budget.reason },
-        approvalPrompt: `🧑‍💻 [Engenheiro Sênior • Sandbox OK • Review ${review.score}/10] "${title}" validado em ${sbxRes.duration_ms}ms (${(sbxRes.checks_passed || []).join(', ')}). ${review.summary}`
+        approvalPrompt: `🧑‍💻 [Engenheiro Sênior • Sandbox OK • Review ${review.score}/10] "${title}" validado em ${(sbxRes as any).duration_ms}ms (${((sbxRes as any).checks_passed || []).join(', ')}). ${review.summary}`
       });
 
       endDevRun(true, `Proposta #${waitRec.id} ("${title}") aprovada no Sandbox + Review ${review.score}/10 e pronta para deploy!`);

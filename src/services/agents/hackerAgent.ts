@@ -370,7 +370,7 @@ Analise TODOS os logs (auditErrors, errorTriggerLogs e pm2Tail) e compare com ex
       triggerSource: 'hacker_code_patch',
       inputPayload: { proposal_type: 'source_code_patch', title, exact_change: { file_patches: patches }, vm_resource_impact: budget },
       proposedOutput: { sandbox_validation: sbxRes, vm_budget: budget.reason },
-      approvalPrompt: `🧪 [Agente Hacker - Sandbox 3334 OK] "${title}" passou na compilação e nos smoke tests em ${sbxRes.duration_ms}ms. ${budget.reason} Autorizar aplicação em produção?`
+      approvalPrompt: `🧪 [Agente Hacker - Sandbox 3334 OK] "${title}" passou na compilação e nos smoke tests em ${(sbxRes as any).duration_ms}ms. ${budget.reason} Autorizar aplicação em produção?`
     });
 
     return {

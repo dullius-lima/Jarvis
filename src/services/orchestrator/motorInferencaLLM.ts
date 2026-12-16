@@ -1,4 +1,4 @@
-import { executeWithEconomicFailover, isProviderCoolingDown, markProviderFailure, loadVaultKeys } from "./resilientLlmRouter.js";
+import { executeWithEconomicFailover, isProviderCoolingDown, markProviderFailure } from "./resilientLlmRouter.js";
 import { runCpuBoundTask } from '../cpuArbitrator.js';
 
 // __DEEPSEEK_400_GUARD__
@@ -213,34 +213,10 @@ export async function chamarLLMCompativelOpenAI(options: {
   }
   const temTools = Array.isArray(options.tools) && options.tools.length > 0;
 
-  // 0. AUTO-ROTEADOR DE VISÃO: se o modelo principal for somente-texto (ex: deepseek-chat),
-  // desvia automaticamente turnos com imagem para a melhor chave multimodal do Cofre.
+  // 0. DETECÇÃO DE IMAGEM NO TURNO (respeita 100% a LLM cadastrada, sem desviar para Gemini)
   const temImagemNoTurno = Array.isArray(options.messages) && options.messages.some(
     (m: any) => Array.isArray(m?.content) && m.content.some((pt: any) => pt?.type === 'image_url')
   );
-  const modeloSuportaVisao =
-    provider === 'gemini' ||
-    (provider === 'openai' && !/^(o1-mini|text-)/i.test(String(creds.model || ''))) ||
-    (provider === 'openrouter' && /(gemini|claude|gpt-4o|gpt-5|vision|vl)/i.test(String(creds.model || ''))) ||
-    (provider === 'ollama' && /(vl|vision|llava|gemma3|minicpm)/i.test(String(creds.model || '')));
-
-  if (temImagemNoTurno && !modeloSuportaVisao) {
-    try {
-      const vaultVis = await loadVaultKeys();
-      if (vaultVis.gemini) {
-        console.log('👁️ [Auto-Roteador Visão] Desviando turno com imagem para Gemini (gemini-2.5-flash).');
-        provider = 'gemini';
-        apiKey = vaultVis.gemini;
-        creds.model = 'gemini-2.5-flash';
-      } else if (vaultVis.openai) {
-        console.log('👁️ [Auto-Roteador Visão] Desviando turno com imagem para OpenAI (gpt-4o-mini).');
-        provider = 'openai';
-        apiKey = vaultVis.openai;
-        creds.baseURL = 'https://api.openai.com/v1';
-        creds.model = 'gpt-4o-mini';
-      }
-    } catch {}
-  }
 
   // 1. SUPORTE GOOGLE GEMINI NATIVO
   if (provider === 'gemini') {
@@ -249,7 +225,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       try {
         const fbGem = await executeWithEconomicFailover({
           provider: 'gemini',
-          model: creds.model || options.model || 'gemini-2.5-flash',
+          model: creds.model || options.model || 'gemini-3.5-flash-lite',
           apiKey,
           messages: options.messages,
           tools: options.tools,
@@ -259,8 +235,8 @@ export async function chamarLLMCompativelOpenAI(options: {
         return _stripThinkTags(_converterXmlToolCallsParaNativo(fbGem, Boolean(temTools)));
       } catch {}
     }
-    const rawGemModel = (creds.model || options.model || 'gemini-2.5-flash').trim();
-    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-2.5-flash' : rawGemModel;
+    const rawGemModel = (creds.model || options.model || 'gemini-3.5-flash-lite').trim();
+    const modeloPrimario = !rawGemModel.startsWith('gemini') ? 'gemini-3.5-flash-lite' : rawGemModel;
 
     const sysTexts: string[] = [];
     const contentsGemini: any[] = [];
@@ -449,10 +425,13 @@ export async function chamarLLMCompativelOpenAI(options: {
   if (provider === 'groq' && !modeloAlvo) {
     modeloAlvo = 'openai/gpt-oss-20b';
   } else if (provider === 'deepseek' && (!modeloAlvo || !modeloAlvo.startsWith('deepseek'))) {
-    modeloAlvo = 'deepseek-chat';
+    modeloAlvo = 'deepseek-flash';
   }
 
-  const modelosCandidatos = [modeloAlvo];
+  const modelosCandidatos =
+    provider === 'deepseek' && temImagemNoTurno && !/flash|vision/i.test(String(modeloAlvo || ''))
+      ? Array.from(new Set(['deepseek-flash', modeloAlvo]))
+      : [modeloAlvo];
 
   let ultimoErro: any = null;
   for (const modelo of modelosCandidatos) {
@@ -503,9 +482,22 @@ export async function chamarLLMCompativelOpenAI(options: {
         } catch (fbErr: any) {
           ultimoErro = fbErr;
         }
-      } else if (options.tools && options.tools.length > 0 && errStatus === 400) {
+      } else if (errStatus === 400) {
         try {
-          return await client.chat.completions.create({ model: modelo, messages: sanitizarToolMessages(options.messages) });
+          const msgsFallback = temImagemNoTurno
+            ? sanitizarToolMessages(options.messages).map((m: any) => {
+                if (!Array.isArray(m?.content)) return m;
+                const txt = m.content
+                  .map((pt: any) => (pt?.type === 'text' ? String(pt.text || '') : '[Captura visual da câmara/ecrã recebida]'))
+                  .join('\n')
+                  .trim();
+                return { ...m, content: txt || '[Captura visual da câmara/ecrã recebida]' };
+              })
+            : sanitizarToolMessages(options.messages);
+          const retryPayload: any = { model: modelo, messages: msgsFallback };
+          const semTempRetry = /^(o1|o3|o4|gpt-5)/i.test(modelo) || /deepseek-reasoner|\br1\b/i.test(modelo);
+          if (!semTempRetry) retryPayload.temperature = options.temperature ?? 0.2;
+          return await client.chat.completions.create(retryPayload);
         } catch (innerErr: any) {
           ultimoErro = innerErr;
         }
