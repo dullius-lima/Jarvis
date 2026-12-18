@@ -1,6 +1,7 @@
 import { pool, isPgVectorAvailable } from '../config/database.js';
 import { getCentralBrainConfig } from './orchestrator/brainConfigAndUtils.js';
 import { callOpenAICompatibleLLM } from './orchestrator/llmAndPipelineRunner.js';
+import { loadVaultKeys } from './orchestrator/resilientLlmRouter.js';
 import { executarGerenciamentoMemoria } from './orchestrator/brainMetaTools.js';
 import { upsertKnowledgeTriplet } from './knowledgeGraphService.js';
 import { recordConductLesson } from './conductMemoryService.js';
@@ -64,7 +65,7 @@ function shouldRunOrganicExtraction(userPrompt: string, executedTools: string[])
   const ehComandoTrivial = /^(oi|ol[aá]|bom dia|boa tarde|boa noite|obrigad[oa]|valeu|tudo bem|que horas|lig[ae]|deslig[ae]|apag[ae]|acend[ae]|aument[ae]|diminu[ae]|abr[ae]\s+o\s+|cota[cç][aã]o)/i.test(txt);
   if (ehComandoTrivial && txt.length < 65) return false;
 
-  const sinalOrganico = /\b(vou|vamos|preciso|tenho que|estou fazendo|estou planejando|projeto|reforma|viagem|or[cç]amento|comprar|lista de compras|consulta|exame|m[eé]dic[oa]|dentista|cl[ií]nica|hospital|escola|trabalho|empresa|escrit[oó]rio|minha esposa|meu filho|minha filha|minha m[aã]e|meu pai|meu irm[aã]o|minha irm[aã]|alergia|rotina|h[aá]bito|treino|toda semana|todo dia|prefiro|gosto de|moro em|endere[cç]o|carro|im[oó]vel|apartamento|casa nova|sou\s+al[eé]rgic|meu\s+tipo\s+sangu[ií]neo|anivers[aá]rio)\b/i.test(txt);
+  const sinalOrganico = /\b(estou planejando|novo projeto|reforma|viagem|or[cç]amento|lista de compras|consulta|exame|m[eé]dic[oa]|dentista|cl[ií]nica|hospital|escola|minha empresa|meu escrit[oó]rio|minha esposa|meu filho|minha filha|minha m[aã]e|meu pai|meu irm[aã]o|minha irm[aã]|alergia|rotina|h[aá]bito|treino|toda semana|todo dia|prefiro|gosto de|moro em|endere[cç]o|im[oó]vel|apartamento|casa nova|sou\s+al[eé]rgic|meu\s+tipo\s+sangu[ií]neo|anivers[aá]rio)\b/i.test(txt);
   return ehCorrecaoCurta || sinalOrganico;
 }
 
@@ -83,6 +84,22 @@ function extractFirstJsonObject(raw: string): any | null {
 /**
  * Extrator silencioso pós-turno (0 ms de impacto na resposta ao usuário).
  */
+
+async function resolveLightBackgroundLlm(cfg: any) {
+  // Respeita sempre a LLM escolhida pelo usuário no painel (só troca se JARVIS_BG_MODEL for definido no .env)
+  if (process.env.JARVIS_BG_MODEL && process.env.JARVIS_BG_PROVIDER) {
+    try {
+      const keys = await loadVaultKeys();
+      const p = process.env.JARVIS_BG_PROVIDER.toLowerCase().trim();
+      const k = (keys as any)[p] || cfg.api_key;
+      if (k || p === 'ollama') {
+        return { provider: p, model: process.env.JARVIS_BG_MODEL.trim(), apiKey: k, baseUrl: process.env.JARVIS_BG_BASE_URL || '' };
+      }
+    } catch {}
+  }
+  return { provider: cfg.provider, model: cfg.model, apiKey: cfg.api_key, baseUrl: cfg.base_url };
+}
+
 export async function extractOrganicMemoryPostTurn(params: {
   sessionId: string;
   userPrompt: string;
@@ -102,11 +119,12 @@ export async function extractOrganicMemoryPostTurn(params: {
     const cfg = brainConfig || (await getCentralBrainConfig());
     if (!cfg?.api_key && cfg?.provider !== 'ollama') return;
 
+    const bgLlm = await resolveLightBackgroundLlm(cfg);
     const out: any = await callOpenAICompatibleLLM({
-      provider: cfg.provider,
-      model: cfg.model,
-      apiKey: cfg.api_key,
-      baseUrl: cfg.base_url,
+      provider: bgLlm.provider,
+      model: bgLlm.model,
+      apiKey: bgLlm.apiKey,
+      baseUrl: bgLlm.baseUrl,
       temperature: 0.1,
       messages: [
         {
@@ -257,11 +275,12 @@ export async function maybeRefreshSessionSummary(
       .map((r: any) => `${r.role === 'user' ? 'Usuário' : 'JARVIS'}: ${String(r.content || '').replace(/\s+/g, ' ').slice(0, 260)}`)
       .join('\n');
 
+    const bgSumLlm = await resolveLightBackgroundLlm(cfg);
     const resLlm: any = await callOpenAICompatibleLLM({
-      provider: cfg.provider,
-      model: cfg.model,
-      apiKey: cfg.api_key,
-      baseUrl: cfg.base_url,
+      provider: bgSumLlm.provider,
+      model: bgSumLlm.model,
+      apiKey: bgSumLlm.apiKey,
+      baseUrl: bgSumLlm.baseUrl,
       temperature: 0.15,
       messages: [
         {

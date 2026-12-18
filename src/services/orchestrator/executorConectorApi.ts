@@ -1,3 +1,4 @@
+import { readDeviceLocationNode, resolveDeviceIdFromGeoNodeRef } from '../deviceLocationService.js';
 // [MCP_ARGS_NORMALIZER_START]
 function normalizarChamadaMcp(
   slugStr: string,
@@ -309,6 +310,28 @@ export async function executarConectorApiUniversal(
       }
     }
   }
+
+    // [DEVICE_GEO_EXEC_START]
+  const __isGeoExec =
+    String(connectorName || '').toLowerCase().startsWith('device_geo_') ||
+    String(endpointUrl || '').toLowerCase().startsWith('jarvis-node://device-geo/') ||
+    /\/api\/v1\/devices\/[^/]+\/location-node/i.test(String(endpointUrl || ''));
+  if (__isGeoExec) {
+    const __devId = await resolveDeviceIdFromGeoNodeRef({
+      providerKey: connectorName,
+      endpointUrl,
+      deviceId: taskArgs?.device_id || taskArgs?.deviceId || ''
+    });
+    const __geoOut = await readDeviceLocationNode(__devId, true);
+    return {
+      connector: connectorName,
+      status: __geoOut.success ? 200 : 404,
+      ok: Boolean(__geoOut.success),
+      url: endpointUrl || `jarvis-node://device-geo/${__devId}`,
+      data: __geoOut
+    };
+  }
+  // [DEVICE_GEO_EXEC_END]
 
   if (!endpointUrl) {
     return { error: `Conector ou API "${connectorName}" não possui Endpoint URL configurada.` };

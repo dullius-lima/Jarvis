@@ -136,7 +136,7 @@ export async function executarEsteiraEspecialistas(
   userPrompt = '',
   brainConfig?: any,
   connectorsMap?: Map<string, any>,
-  options?: { singleNodeOnly?: boolean; preVisitedSlugs?: string[] }
+  options?: { singleNodeOnly?: boolean; preVisitedSlugs?: string[]; parentSlug?: string }
 ) {
   let currentAgent = initialAgent;
   let currentPayload: any = {
@@ -146,7 +146,11 @@ export async function executarEsteiraEspecialistas(
     etapasAnteriores: Array.isArray(taskArgs?.etapasAnteriores) ? [...taskArgs.etapasAnteriores] : []
   };
   let hopCount = 0;
-  const visitedSlugsInChain = new Set<string>(options?.preVisitedSlugs || []);
+  const visitedSlugsInChain = new Set<string>((options?.preVisitedSlugs || []).map((sl) => String(sl || '').toLowerCase()));
+  const _agoraEsteira = new Date();
+  const _ctxTempoEsteira = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:\n- Data e Hora Atual do Servidor: ${_agoraEsteira.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' })}\n- ISO 8601: ${_agoraEsteira.toISOString()}\n- Fuso Horário Local: America/Campo_Grande (UTC-4)`;
+  const _assegurarTempoEsteira = (sp: string) =>
+    String(sp || '').includes('[CONTEXTO TEMPORAL ATUAL DO SISTEMA]') ? String(sp || '') : `${sp || ''}\n${_ctxTempoEsteira}`;
   const filaProximosSlugs: string[] = [];
   const argsDelegacaoPorSlug = new Map<string, Record<string, any>>();
   const MAX_HOPS = 6;
@@ -163,11 +167,11 @@ export async function executarEsteiraEspecialistas(
   const map = connectorsMap || new Map<string, any>();
 
   const trilhaCadeiaGlobal: any[] = [];
-  let eloAnteriorSlug = 'jarvis_core';
+  let eloAnteriorSlug = options?.parentSlug || 'jarvis_core';
 
   const __chamadasExecutadasNoTurno = new Set<string>(); // __DEDUP_TOOL_LOOP__
   while (currentAgent && hopCount < MAX_HOPS) {
-    if (visitedSlugsInChain.has(currentAgent.slug)) {
+    if (visitedSlugsInChain.has(String(currentAgent.slug || '').toLowerCase())) {
       console.warn(`🛑 [Anti-Loop] Agente ${currentAgent.slug} já executado nesta cadeia. Avançando fila.`);
       const nextFromQueue = filaProximosSlugs.shift();
       if (nextFromQueue) {
@@ -179,7 +183,7 @@ export async function executarEsteiraEspecialistas(
       }
       break;
     }
-    visitedSlugsInChain.add(currentAgent.slug);
+    visitedSlugsInChain.add(String(currentAgent.slug || '').toLowerCase());
 
     const inicioTrilhaElo = trilhaCadeiaGlobal.length;
 
@@ -312,10 +316,10 @@ export async function executarEsteiraEspecialistas(
           ? pool.query(`SELECT nome, telefone, apelidos FROM contatos_agenda WHERE LOWER(nome) IN ('matheus','mae','amor','estefana','clair','amanda','jorginho') OR EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(translate(LOWER($1),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc'),'[^a-z0-9]+')) w WHERE length(w)>=3 AND (translate(LOWER(nome),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%' OR translate(LOWER(COALESCE(array_to_string(apelidos,' '),'')),'áàãâäéèêëíìîïóòõôöúùûüç','aaaaaeeeeiiiiooooouuuuc') LIKE '%'||w||'%')) ORDER BY nome ASC LIMIT 15;`, [String(promptText || userPrompt)]).catch(() => ({ rows: [] as any[] }))
           : Promise.resolve({ rows: [] as any[] }),
         pool
-          .query(`SELECT categoria, titulo, conteudo FROM jarvis_episodic_memory WHERE expires_at > NOW() ORDER BY created_at DESC LIMIT 6;`)
+          .query(`SELECT categoria, titulo, LEFT(conteudo, 280) AS conteudo FROM jarvis_episodic_memory WHERE expires_at > NOW() ORDER BY created_at DESC LIMIT 4;`)
           .catch(() => ({ rows: [] as any[] })),
         pool
-          .query(`SELECT title, content FROM vector_documents WHERE category = 'permanente' ORDER BY id DESC LIMIT 6;`)
+          .query(`SELECT title, LEFT(content, 280) AS content FROM vector_documents WHERE category = 'permanente' ORDER BY id DESC LIMIT 4;`)
           .catch(() => ({ rows: [] as any[] }))
       ]);
 
@@ -328,21 +332,17 @@ export async function executarEsteiraEspecialistas(
         .map((r: any) => JSON.stringify(r.context_data))
         .join('\n');
 
+      const _promptJaTemEtapas = String(promptText || '').includes('[DADOS OBTIDOS NAS ETAPAS ANTERIORES');
       const contextoEtapasAnteriores =
-        Array.isArray(currentPayload?.etapasAnteriores) && currentPayload.etapasAnteriores.length > 0
+        !_promptJaTemEtapas && Array.isArray(currentPayload?.etapasAnteriores) && currentPayload.etapasAnteriores.length > 0
           ? '\n\n[DADOS JÁ COLETADOS PELOS AGENTES ANTERIORES NESTA CADEIA]:\n' +
             currentPayload.etapasAnteriores
-              .map(
-                (e: any, i: number) =>
-                  `${i + 1}. ${e.especialista}: ${
-                    typeof e.resultado === 'string' ? e.resultado : JSON.stringify(e.resultado)
-                  }`
-              )
+              .map((e: any, i: number) => `${i + 1}. ${e.especialista}: ${(typeof e.resultado === 'string' ? e.resultado : JSON.stringify(e.resultado)).slice(0, 2000)}`)
               .join('\n')
           : '';
 
       const contextoEnriquecidoSubagente = [
-        currentAgent.system_prompt || `Você é o especialista ${currentAgent.name}.`,
+        _assegurarTempoEsteira(currentAgent.system_prompt || `Você é o especialista ${currentAgent.name}.`),
         contextoEtapasAnteriores,
         resumoContatosSubagente ? `\n[CONTACTOS SALVOS NA AGENDA]: ${resumoContatosSubagente}` : '',
         resumoMemoriaTecnica ? `\n[SUAS ÚLTIMAS EXECUÇÕES NESTA SESSÃO]:\n${resumoMemoriaTecnica}` : '',
@@ -559,7 +559,11 @@ Tarefa específica para você agora: ${
           let resultadoTool: any;
           if (subagenteAlvoRes.rows.length > 0 && subagenteAlvoRes.rows[0].slug !== currentAgent.slug && !map.has(fnName)) {
             const subAlvo = subagenteAlvoRes.rows[0];
-            if (!visitedSlugsInChain.has(subAlvo.slug)) filaProximosSlugs.push(subAlvo.slug);
+              const subKey = String(subAlvo.slug || '').toLowerCase();
+              if (!visitedSlugsInChain.has(subKey) && !filaProximosSlugs.some((sl) => sl.toLowerCase() === subKey)) {
+                filaProximosSlugs.push(subAlvo.slug);
+              }
+              argsDelegacaoPorSlug.set(subKey, { ...(argsDelegacaoPorSlug.get(subKey) || {}), ...fnArgs });
             resultadoTool = {
               status: 'delegated_to_subagent',
               subagent: subAlvo.slug,
@@ -727,6 +731,11 @@ Tarefa específica para você agora: ${
               content: JSON.stringify(oc.resultadoTool)
             });
           }
+          const _somenteDelegacao = _toolOutcomes.length > 0 && _toolOutcomes.every((oc: any) => oc?.resultadoTool?.status === 'delegated_to_subagent');
+          if (_somenteDelegacao && filaProximosSlugs.length > 0) {
+            respostaTextualEspecialista = String(specChoice.content || '').trim() || `Encaminhando para ${filaProximosSlugs.join(', ')}.`;
+            break;
+          }
           continue;
         }
 
@@ -846,7 +855,7 @@ Tarefa específica para você agora: ${
       if (
         cleanCand &&
         cleanCand.toLowerCase() !== currentAgent.slug.toLowerCase() &&
-        !visitedSlugsInChain.has(cleanCand) &&
+        !visitedSlugsInChain.has(cleanCand.toLowerCase()) &&
         !filaProximosSlugs.includes(cleanCand)
       ) {
         filaProximosSlugs.push(cleanCand);
@@ -865,7 +874,7 @@ Tarefa específica para você agora: ${
         basePayload: { ...currentPayload, previousAgent: currentAgent.slug, previousOutput: stepOutput, etapasAnteriores: etapasBase, userPrompt },
         visitedSlugs: visitedSlugsInChain,
         executeBranch: async (branchAg, branchPay) => {
-          const sub = await executarEsteiraEspecialistas(branchAg, branchPay, sessionId, identityToken, conversationThread, serverBaseUrl, userPrompt, brainConfig, map, { singleNodeOnly: true, preVisitedSlugs: Array.from(visitedSlugsInChain).filter((sl) => sl.toLowerCase() !== String(branchAg.slug).toLowerCase()) });
+          const sub = await executarEsteiraEspecialistas(branchAg, branchPay, sessionId, identityToken, conversationThread, serverBaseUrl, userPrompt, brainConfig, map, { singleNodeOnly: true, parentSlug: currentAgent.slug, preVisitedSlugs: Array.from(visitedSlugsInChain).filter((sl) => sl.toLowerCase() !== String(branchAg.slug).toLowerCase()) });
           const last = sub[0];
           return { output: last?.output, executedTools: last?.executedTools, traceSteps: last?.traceSteps };
         }
@@ -899,16 +908,17 @@ Tarefa específica para você agora: ${
 
         currentAgent = nextRes.rows[0];
         const argsDelegados = argsDelegacaoPorSlug.get(String(currentAgent.slug || '').toLowerCase()) || {};
+        const _saidaAnteriorStr = (typeof stepOutput === 'string' ? stepOutput : JSON.stringify(stepOutput)).slice(0, 2800);
+        const _basePayloadSemBranch = { ...currentPayload };
+        delete _basePayloadSemBranch.__isMultiBranch;
+        const _instrucaoDelegada = argsDelegados?.task_details ? String(argsDelegados.task_details) : userPrompt;
         currentPayload = {
-          ...currentPayload,
+          ..._basePayloadSemBranch,
           ...argsDelegados,
           previousAgent: cadeiaExecucao[cadeiaExecucao.length - 1].agentSlug,
           previousOutput: stepOutput,
           etapasAnteriores: etapasAcumuladas,
-          task_details:
-            typeof stepOutput === 'string'
-              ? `${userPrompt}\n\n[Dados obtidos na etapa anterior por ${eloAnteriorSlug}]: ${stepOutput}`
-              : JSON.stringify(stepOutput),
+          task_details: `${_instrucaoDelegada}\n\n[Dados obtidos na etapa anterior por ${eloAnteriorSlug}]: ${_saidaAnteriorStr}`,
           userPrompt
         };
         continue;

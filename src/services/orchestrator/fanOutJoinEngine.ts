@@ -11,6 +11,7 @@ export interface FanOutBranchResult {
   traceSteps: any[];
   durationMs: number;
   nextAgentSlug?: string | null;
+  nextAgentSlugs?: string[];
 }
 
 export interface FanOutJoinOutcome {
@@ -56,7 +57,21 @@ export async function executarFanOutJoin(params: {
   }>;
   timeoutMs?: number;
 }): Promise<FanOutJoinOutcome> {
-  const { parentAgent, branchSlugs, basePayload, visitedSlugs, executeBranch, timeoutMs = 45000 } = params;
+  const { parentAgent, branchSlugs, basePayload, visitedSlugs, executeBranch, timeoutMs = 35000 } = params;
+  const _hasVisited = (sl: string) => {
+    const low = String(sl || '').toLowerCase();
+    for (const v of visitedSlugs) if (String(v || '').toLowerCase() === low) return true;
+    return false;
+  };
+  const _parseNextSlugs = (ag: any): string[] => {
+    const out: string[] = [];
+    if (ag?.next_agent_slug) out.push(String(ag.next_agent_slug).trim());
+    let arr: any[] = [];
+    if (Array.isArray(ag?.next_agent_slugs)) arr = ag.next_agent_slugs;
+    else if (typeof ag?.next_agent_slugs === 'string') { try { arr = JSON.parse(ag.next_agent_slugs || '[]'); } catch {} }
+    for (const x of arr) if (x && String(x).trim()) out.push(String(x).trim());
+    return Array.from(new Set(out.map((x) => x.toLowerCase())));
+  };
 
   const agentsRes = await pool
     .query(`SELECT * FROM ai_agents WHERE LOWER(slug) = ANY($1) AND is_active = TRUE;`, [
@@ -66,7 +81,7 @@ export async function executarFanOutJoin(params: {
 
   const branchAgents = branchSlugs
     .map((sl) => agentsRes.rows.find((r: any) => String(r.slug).toLowerCase() === sl.toLowerCase()))
-    .filter((ag: any) => ag && !visitedSlugs.has(ag.slug));
+    .filter((ag: any) => ag && !_hasVisited(ag.slug));
 
   if (branchAgents.length === 0) {
     return { branchEntries: [], joinAgent: null, mergedPayload: basePayload };
@@ -74,7 +89,7 @@ export async function executarFanOutJoin(params: {
 
   const tasks = branchAgents.map((ag: any) => async (): Promise<FanOutBranchResult> => {
     const t0 = Date.now();
-    visitedSlugs.add(ag.slug);
+    visitedSlugs.add(String(ag.slug || '').toLowerCase());
     try {
       emitBrainLinkEvent({
         axon_id: `axon_fanout_${parentAgent.slug}_${ag.slug}`,
@@ -103,7 +118,8 @@ export async function executarFanOutJoin(params: {
         executedTools: res.executedTools || [],
         traceSteps: res.traceSteps || [],
         durationMs: Date.now() - t0,
-        nextAgentSlug: (ag.next_agent_slug || '').trim() || null
+        nextAgentSlug: (ag.next_agent_slug || '').trim() || null,
+        nextAgentSlugs: _parseNextSlugs(ag)
       };
     } catch (err: any) {
       return {
@@ -115,7 +131,8 @@ export async function executarFanOutJoin(params: {
         executedTools: [],
         traceSteps: [],
         durationMs: Date.now() - t0,
-        nextAgentSlug: (ag.next_agent_slug || '').trim() || null
+        nextAgentSlug: (ag.next_agent_slug || '').trim() || null,
+        nextAgentSlugs: _parseNextSlugs(ag)
       };
     }
   });
@@ -141,9 +158,11 @@ export async function executarFanOutJoin(params: {
   if (!joinSlug) {
     const counts = new Map<string, number>();
     for (const br of branchResults) {
-      if (br.nextAgentSlug && !visitedSlugs.has(br.nextAgentSlug)) {
-        const k = br.nextAgentSlug.toLowerCase();
-        counts.set(k, (counts.get(k) || 0) + 1);
+      const candNexts = Array.isArray(br.nextAgentSlugs) && br.nextAgentSlugs.length > 0
+        ? br.nextAgentSlugs
+        : (br.nextAgentSlug ? [br.nextAgentSlug.toLowerCase()] : []);
+      for (const k of candNexts) {
+        if (k && !_hasVisited(k)) counts.set(k, (counts.get(k) || 0) + 1);
       }
     }
     for (const [slugCand, qtd] of counts.entries()) {
@@ -155,7 +174,7 @@ export async function executarFanOutJoin(params: {
   }
 
   let joinAgent: any = null;
-  if (joinSlug && !visitedSlugs.has(joinSlug)) {
+  if (joinSlug && !_hasVisited(joinSlug)) {
     const jRes = await pool
       .query(`SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;`, [joinSlug])
       .catch(() => ({ rows: [] as any[] }));
@@ -191,11 +210,13 @@ export async function executarFanOutJoin(params: {
   }));
 
   const resumoJoin = branchResults
-    .map((br, i) => `[Ramo ${i + 1} - ${br.name} (${br.status}, ${br.durationMs}ms)]: ${typeof br.output === 'string' ? br.output : JSON.stringify(br.output)}`)
+    .map((br, i) => `[Ramo ${i + 1} - ${br.name} (${br.status}, ${br.durationMs}ms)]: ${(typeof br.output === 'string' ? br.output : JSON.stringify(br.output)).slice(0, 2400)}`)
     .join('\n\n');
 
+  const _cleanBase = { ...basePayload };
+  delete (_cleanBase as any).__isMultiBranch;
   const mergedPayload = {
-    ...basePayload,
+    ..._cleanBase,
     fanoutCompleted: true,
     resultadosParalelos: branchResults,
     etapasAnteriores: [...(Array.isArray(basePayload.etapasAnteriores) ? basePayload.etapasAnteriores : []), ...etapasParalelas],

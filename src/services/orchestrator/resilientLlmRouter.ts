@@ -137,8 +137,8 @@ export const ECONOMIC_FAILOVER_LADDER: Array<{
   tier: string;
 }> = [
   { provider: 'gemini', model: 'gemini-3.5-flash-lite', tier: 'Cota Gratuita Google Gemini' },
-  { provider: 'groq', model: 'openai/gpt-oss-20b', tier: 'Groq LPU Ultra-Econômico' },
   { provider: 'groq', model: 'llama-3.3-70b-versatile', tier: 'Groq LPU Tool Calling Nativo' },
+  { provider: 'groq', model: 'openai/gpt-oss-20b', tier: 'Groq LPU Ultra-Econômico' },
   { provider: 'deepseek', model: 'deepseek-flash', tier: 'Baixo Custo V3 (DeepSeek)' },
   { provider: 'openai', model: 'gpt-4o-mini', tier: 'Econômico Estável (OpenAI)' },
   { provider: 'gemini', model: 'gemini-2.5-pro', tier: 'Raciocínio Avançado (Google)' },
@@ -236,6 +236,7 @@ export async function executeWithEconomicFailover(options: {
   const pushCandidate = (provider: string, model: string, tier: string, customBase?: string) => {
     const p = provider.toLowerCase().trim();
     if (skipSet.has(p)) return;
+    if (p !== primaryProvider && isProviderCoolingDown(p)) return;
     const m = model.trim();
     if (!p || !m) return;
     const key = p === 'ollama' ? (vault.ollama || 'ollama') : (vault[p] || '');
@@ -267,13 +268,19 @@ export async function executeWithEconomicFailover(options: {
   }
 
   let lastError: any = null;
+  const failoverStartMs = Date.now();
+  const MAX_FAILOVER_BUDGET_MS = 28000;
+  const MAX_FAILOVER_ATTEMPTS = 3;
 
-  for (let i = 0; i < queue.length; i++) {
+  for (let i = 0; i < queue.length && i < MAX_FAILOVER_ATTEMPTS; i++) {
+    const remainingBudgetMs = MAX_FAILOVER_BUDGET_MS - (Date.now() - failoverStartMs);
+    if (i > 0 && remainingBudgetMs < 5000) break;
     const candidate = queue[i];
     const client = new OpenAI({
       apiKey: candidate.apiKey,
       baseURL: candidate.baseURL,
-      timeout: candidate.provider === 'ollama' ? 65000 : 35000
+      timeout: Math.max(8000, Math.min(candidate.provider === 'ollama' ? 22000 : 18000, remainingBudgetMs)),
+      maxRetries: 0
     });
 
     const _noTemp = /^(o1|o3|o4|gpt-5)/i.test(candidate.model) || /deepseek-reasoner|\br1\b/i.test(candidate.model);

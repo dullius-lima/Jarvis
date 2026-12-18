@@ -119,6 +119,7 @@ export async function processarChamadasDeFerramentas(params: {
 
   let filaToolCallsAtual: any[] = Array.isArray(toolCalls) ? [...toolCalls] : [];
   let cicloOrquestrador = 0;
+  const _inicioDespachoMs = Date.now();
   const MAX_ORCHESTRATOR_CYCLES = 6;
   let textoFinal = '';
   let autoWhatsDisparado = false;
@@ -129,7 +130,7 @@ export async function processarChamadasDeFerramentas(params: {
       .replace(/\n*SOLICITA[ÇC][ÃA]O DE DISPARO AO JARVIS:[\s\S]*$/i, "")
       .trim();
 
-  while (filaToolCallsAtual.length > 0 && cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES) {
+  while (filaToolCallsAtual.length > 0 && cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES && (Date.now() - _inicioDespachoMs) < 62000) {
     cicloOrquestrador++;
 
     // __FANOUT_REACT_PARALELO__
@@ -190,14 +191,28 @@ export async function processarChamadasDeFerramentas(params: {
         const _resParalelos = await _runPool(
           _pares.map((p: any) => async () => {
             const tB = Date.now();
-            const cad = await Promise.race([
+          let cad: any[];
+          try {
+            cad = await Promise.race([
               executeSpecialistPipeline(
                 { ...p.ag, system_prompt: `${p.ag.system_prompt || ''}\n${contextoTemporal}` },
                 p.agArgs, sessionId, activeSpeakerName, threadConversa,
                 configuracaoCerebro.server_base_url, p.agArgs.task_details, configuracaoCerebro, connectorsMap
               ),
-              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (32s) em ${p.ag.slug}`)), 32000))
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (38s) em ${p.ag.slug}`)), 38000))
             ]);
+          } catch (branchErr: any) {
+            const bErrMsg = String(branchErr?.message || 'Erro no ramo paralelo');
+            emitPipelineEvent({
+              phase: 'branch_done', sessionId,
+              branch: {
+                agentSlug: p.ag.slug, agentName: p.ag.name, subRequest: p.subLabel,
+                status: bErrMsg.includes('Timeout') ? 'timeout' : 'error',
+                durationMs: Date.now() - tB, executedTools: [], previewText: bErrMsg.slice(0, 140)
+              }
+            });
+            throw branchErr;
+          }
             const durMs = Date.now() - tB;
             const ultLive = cad[cad.length - 1];
             const prevTxt = typeof ultLive?.output === 'string'
@@ -225,7 +240,7 @@ export async function processarChamadasDeFerramentas(params: {
           const r = _resParalelos[idx];
           const ok = r.status === 'fulfilled';
           const cad = ok ? r.value.cad : [];
-          const durationMs = ok ? r.value.durationMs : 32000;
+          const durationMs = ok ? r.value.durationMs : 38000;
           const ult = cad[cad.length - 1];
           const errMsg = !ok ? String((r as PromiseRejectedResult).reason?.message || 'Erro') : '';
           const stBranch = ok ? 'ok' : (errMsg.includes('Timeout') ? 'timeout' : 'error');
@@ -340,11 +355,11 @@ export async function processarChamadasDeFerramentas(params: {
       if (saidasFerramentasParaSintese.length > 0) {
         argsParsed.etapasAnteriores = saidasFerramentasParaSintese.map((s) => ({
           especialista: s.agentName || s.toolName,
-          resultado: s.result
+          resultado: (typeof s.result === 'string' ? s.result : JSON.stringify(s.result)).slice(0, 2200)
         }));
         const contextoAcumuladoTexto = saidasFerramentasParaSintese
-          .map((s, idx) => `[Etapa ${idx + 1} - ${s.agentName || s.toolName}]: ${typeof s.result === "string" ? s.result : JSON.stringify(s.result)}`)
-          .join("\n");
+          .map((s, idx) => `[Etapa ${idx + 1} - ${s.agentName || s.toolName}]: ${(typeof s.result === "string" ? s.result : JSON.stringify(s.result)).slice(0, 2200)}`)
+          .join("\n").slice(0, 5500);
         argsParsed.task_details = `${argsParsed.task_details}\n\n[DADOS OBTIDOS NAS ETAPAS ANTERIORES - USE ESTES DADOS E O CONTEÚDO ORIGINAL]:\n${contextoAcumuladoTexto}`;
       }
 
@@ -635,17 +650,28 @@ export async function processarChamadasDeFerramentas(params: {
           system_prompt: `${agenteCorrespondente.system_prompt || ''}\n${contextoTemporal}`
         };
 
-        const resultadoCadeia = await executeSpecialistPipeline(
-          agenteComTempo,
-          argsParsed,
-          sessionId,
-          activeSpeakerName,
-          threadConversa,
-          configuracaoCerebro.server_base_url,
-          userPrompt,
-          configuracaoCerebro,
-          connectorsMap
-        );
+        // __SEQ_TIMEOUT_GUARD__
+        let resultadoCadeia: any[] = [];
+        let _seqBranchStatus: 'ok' | 'error' | 'timeout' = 'ok';
+        try {
+          resultadoCadeia = await Promise.race([
+            executeSpecialistPipeline(
+              agenteComTempo, argsParsed, sessionId, activeSpeakerName, threadConversa,
+              configuracaoCerebro.server_base_url, userPrompt, configuracaoCerebro, connectorsMap
+            ),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (38s) em ${agenteCorrespondente.slug}`)), 38000))
+          ]);
+        } catch (seqErr: any) {
+          const seqMsg = String(seqErr?.message || 'Erro no especialista');
+          _seqBranchStatus = seqMsg.includes('Timeout') ? 'timeout' : 'error';
+          resultadoCadeia = [{
+            agentSlug: agenteCorrespondente.slug, agentName: agenteCorrespondente.name,
+            agentType: agenteCorrespondente.agent_type || 'llm',
+            output: { status: 'error', timeout: _seqBranchStatus === 'timeout', error: seqMsg },
+            executedTools: [],
+            traceSteps: [{ kind: 'agent', slug: agenteCorrespondente.slug, name: agenteCorrespondente.name, nodeType: agenteCorrespondente.agent_type || 'llm', parentSlug: 'jarvis_core', status: _seqBranchStatus }]
+          }];
+        }
 
         const ultimoElo = resultadoCadeia[resultadoCadeia.length - 1];
         triggeredAgentName = ultimoElo?.agentName || agenteCorrespondente.name;
@@ -664,7 +690,7 @@ export async function processarChamadasDeFerramentas(params: {
           agentName: agenteCorrespondente.name,
           agentType: agenteCorrespondente.agent_type || 'llm',
           mode: 'sequential',
-          status: 'ok',
+          status: _seqBranchStatus,
           durationMs: Date.now() - _tSeqBranch,
           executedTools: _seqUniqueTools,
           steps: _seqSteps
@@ -790,7 +816,7 @@ export async function processarChamadasDeFerramentas(params: {
             typeof s.result === 'string' ? s.result : JSON.stringify(s.result)
           }`
       )
-      .join('\n\n');
+      .join('\n\n').slice(0, 12000);
 
     const mensagensAvaliacaoReAct = [
       {
@@ -845,8 +871,8 @@ ${textoAgenda ? `\n[AGENDA DE CONTATOS DISPONÍVEL]:\n${textoAgenda}\n` : ''}
           id: `react_fb_${Date.now()}_${i}`,
           type: "function",
           function: {
-            name: sanitizeToolName(b.slug || b.tool || b.name || b.agent || ""),
-            arguments: JSON.stringify(b.payload || b.params || b.arguments || b)
+            name: sanitizeToolName((b?.parsed || b)?.slug || (b?.parsed || b)?.tool || (b?.parsed || b)?.name || (b?.parsed || b)?.agent || ""),
+            arguments: JSON.stringify((b?.parsed || b)?.payload || (b?.parsed || b)?.params || (b?.parsed || b)?.arguments || (b?.parsed || b))
           }
         }))
         .filter((tc: any) => tc.function.name);

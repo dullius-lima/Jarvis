@@ -271,7 +271,13 @@ export async function chamarLLMCompativelOpenAI(options: {
         } catch {
           respObj = { result: String(msg.content || '') };
         }
-        contentsGemini.push({ role: 'user', parts: [{ functionResponse: { name: fnNm, response: respObj } }] });
+        const fnRespPart = { functionResponse: { name: fnNm, response: respObj } };
+      const lastGemMsg = contentsGemini[contentsGemini.length - 1];
+      if (lastGemMsg && lastGemMsg.role === 'user' && Array.isArray(lastGemMsg.parts) && lastGemMsg.parts.every((pt: any) => pt.functionResponse)) {
+        lastGemMsg.parts.push(fnRespPart);
+      } else {
+        contentsGemini.push({ role: 'user', parts: [fnRespPart] });
+      }
         continue;
       }
       const parts: any[] = [];
@@ -328,11 +334,16 @@ export async function chamarLLMCompativelOpenAI(options: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payloadGemini),
-        signal: AbortSignal.timeout(90000)
+        signal: AbortSignal.timeout(24000)
       });
 
       if (resp.ok) {
         const data: any = await resp.json();
+        // __TOKEN_TELEMETRY__
+        if (data?.usageMetadata) {
+          const u = data.usageMetadata;
+          console.log(`📊 [Tokens] GEMINI/${modeloPrimario} | in=${u.promptTokenCount || 0} (cached=${u.cachedContentTokenCount || 0}) | out=${u.candidatesTokenCount || 0} | total=${u.totalTokenCount || 0}`);
+        }
         const candidateParts = data?.candidates?.[0]?.content?.parts || [];
         const fnCallParts = candidateParts.filter((pt: any) => pt.functionCall);
 
@@ -418,7 +429,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     apiKey: apiKey || 'ollama',
     baseURL: resolvedBaseURL,
     defaultHeaders,
-    timeout: provider === 'ollama' ? 35000 : 45000
+    timeout: provider === 'ollama' ? 28000 : 24000, maxRetries: 0
   });
 
   let modeloAlvo = creds.model;
@@ -453,7 +464,9 @@ export async function chamarLLMCompativelOpenAI(options: {
         rawResp,
         Boolean(temTools || payload?.tools?.length)
       ));
-      console.log('🧠 [LLM Real] Provedor: ' + provider.toUpperCase() + ' | Solicitado: ' + modelo + ' | Respondido: ' + (respLLM?.model || modelo));
+      const _u = (respLLM as any)?.usage;
+      const _tokStr = _u ? ` | 📊 in=${_u.prompt_tokens || 0} (cached=${_u.prompt_cache_hit_tokens ?? _u.prompt_tokens_details?.cached_tokens ?? 0}) out=${_u.completion_tokens || 0} total=${_u.total_tokens || 0}` : '';
+      console.log('🧠 [LLM Real] Provedor: ' + provider.toUpperCase() + ' | Solicitado: ' + modelo + ' | Respondido: ' + (respLLM?.model || modelo) + _tokStr);
       return respLLM;
     } catch (err: any) {
       ultimoErro = err;
@@ -509,7 +522,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     const groqBackupKey = obterChaveContingenciaEnv('groq');
     if (groqBackupKey) {
       try {
-        const groqClient = new OpenAI({ apiKey: groqBackupKey, baseURL: 'https://api.groq.com/openai/v1', timeout: 30000 });
+        const groqClient = new OpenAI({ apiKey: groqBackupKey, baseURL: 'https://api.groq.com/openai/v1', timeout: 20000, maxRetries: 0 });
         const backupPayload: any = { model: 'openai/gpt-oss-20b', messages: options.messages, temperature: options.temperature ?? 0.2 };
         if (options.tools && options.tools.length > 0) {
           backupPayload.tools = options.tools;

@@ -1,3 +1,4 @@
+import { tryHandleDeviceLocationPrompt } from './deviceLocationService.js';
 import { tryHandlePersonalAssistantFastPath, getDrivingModeInstruction } from "./personalAssistantService.js";
 import { extractOrganicMemoryPostTurn, maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import { recordTrainingTurn } from "./trainingDatasetService.js";
@@ -389,7 +390,23 @@ export async function processarExecucaoWorkflow(
     }
 
     // 3. Montagem do Contexto, Memória e Ferramentas
-    const dadosContexto = await montarContextoEConexoes(
+    
+  const geoDirectReply = await tryHandleDeviceLocationPrompt(userPrompt, originDev).catch(() => null);
+  if (geoDirectReply) {
+    return {
+      success: true,
+      triggeredSuccess: true,
+      agent: 'JARVIS (Geolocalização)',
+      agentId: 'jarvis_geolocation',
+      nodeType: 'core',
+      executedTools: ['device_geolocation'],
+      response: geoDirectReply,
+      executionTimeMs: Date.now() - inicioExecucao,
+      data: null as any
+    };
+  }
+
+  const dadosContexto = await montarContextoEConexoes(
       userPrompt,
       sessionId,
       activeSpeakerName,
@@ -399,7 +416,8 @@ export async function processarExecucaoWorkflow(
     );
 
     // 3.05 Registra Ferramenta Global de Controle de Dispositivos (Celular, TV, PC, Watch)
-    if (!dadosContexto.tools.some((t: any) => t.function?.name === 'controlar_dispositivo')) {
+    const _ehDemandaDispositivo = /\b(celular|galaxy|s25|tv|televis[aã]o|pc|computador|windows|rel[oó]gio|watch|tela|aparelho|dispositivo|app|aplicativo|abr[aei]|clica|clique|digita|digite|rola|role|alarme|despertador|timer|cron[oô]metro|pasta|arquivos?|voltar|fechar|neste\s+aparelho|nesse\s+aparelho|aqui)\b/i.test(userPrompt);
+  if (_ehDemandaDispositivo && !dadosContexto.tools.some((t: any) => t.function?.name === 'controlar_dispositivo')) {
       dadosContexto.tools.push({
         type: 'function',
         function: {
@@ -419,13 +437,7 @@ export async function processarExecucaoWorkflow(
     }
 
     // 3.1 Aprendizado unificado via gerenciar_memoria_cognitiva e update_persona_and_behavior
-    const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}
-
-[DIRETRIZES DE DELEGAÇÃO E APRENDIZADO DO JARVIS]:
-1. DELEGAÇÃO INTELIGENTE: Em conversas naturais, continuidade de assunto ou dúvidas gerais, responda diretamente como JARVIS de forma fluida. Acione um Agente Especialista SOMENTE quando o pedido exigir ação externa real (casa, WhatsApp, e-mail, Drive, agenda, cotação ou banco) e nunca invente dados.
-2. APRENDIZADO ATIVO: Sempre que o usuário disser como deseja ser tratado, estilo de resposta (ex: "seja mais direto", "responda em tópicos") ou pedir para memorizar algo ("guarde na sua memória", "lembre-se disso"), invoque "gerenciar_memoria_cognitiva" (para fatos/tarefas/regras) ou "update_persona_and_behavior" (para tom de voz/estilo).
-3. HUMANIZAÇÃO: Fale de forma inteligente, polida, empática e objetiva em português. NUNCA gere mensagens em branco nem responda com comandos técnicos soltos.
-4. CONSCIÊNCIA DO DISPOSITIVO DE ORIGEM: Consulte sempre [ORIGEM DO CONTATO] para saber exatamente em qual aparelho o usuário está falando agora (celular, TV, relógio, PC ou navegador). Se o usuário perguntar qual dispositivo está usando ou de onde está falando, informe o nome exato do aparelho. Para ações locais ('aqui', 'neste aparelho', 'nesta tela'), use o dispositivo de origem como alvo padrão.`;
+    const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}`;
 
     const mensagensBase = [
       { role: 'system', content: promptSistemaBlindado },
@@ -570,9 +582,10 @@ export async function processarExecucaoWorkflow(
           (tc: any) => sanitizeToolName(tc.function?.name) === 'controlar_dispositivo'
         );
 
-        if (callDevControl) {
-          const loopMsgs: any[] = [...mensagensBase, mensagemEscolha];
+        const _parciais5: string[] = [];
+      if (callDevControl) {
           let currentCalls = mensagemEscolha.tool_calls.filter((tc: any) => sanitizeToolName(tc.function?.name) === 'controlar_dispositivo');
+        const loopMsgs: any[] = [...mensagensBase, { ...mensagemEscolha, tool_calls: currentCalls }];
           let stepCount = 0;
 
           while (currentCalls.length > 0 && stepCount < 5) {
@@ -624,7 +637,9 @@ export async function processarExecucaoWorkflow(
           triggeredAgentName = 'JARVIS (Controle Global de Dispositivos)';
           triggeredAgentId = 'jarvis_device_navigator';
           triggeredNodeType = 'api';
-        } else if (callMemoria) {
+          if (textoRespostaFinal) _parciais5.push(textoRespostaFinal);
+      }
+      if (callMemoria) {
         let argsMem: any = {};
         try { argsMem = JSON.parse(callMemoria.function?.arguments || '{}'); } catch { argsMem = {}; }
 
@@ -654,8 +669,12 @@ export async function processarExecucaoWorkflow(
         triggeredAgentId = 'jarvis_core';
         triggeredNodeType = 'core';
         executedTools.push('salvar_memoria_permanente');
-      } else {
-        for (const tc of mensagemEscolha.tool_calls) {
+        _parciais5.push(textoRespostaFinal);
+        textoRespostaFinal = _parciais5.join('\n\n');
+      }
+      const _otherCalls = mensagemEscolha.tool_calls.filter((tc: any) => !['controlar_dispositivo', 'salvar_memoria_permanente'].includes(sanitizeToolName(tc.function?.name)));
+      if (_otherCalls.length > 0) {
+        for (const tc of _otherCalls) {
           const rawName = tc.function?.name || '';
           const matchAg = encontrarAgenteResiliente(rawName, dadosContexto.agentesAtivos);
           if (matchAg && tc.function) {
@@ -665,7 +684,7 @@ export async function processarExecucaoWorkflow(
 
         // [NOVO] Chamada do despachante capturando executedTools
         const resultadoDespacho = await processarChamadasDeFerramentas({
-          toolCalls: mensagemEscolha.tool_calls,
+          toolCalls: _otherCalls,
           configuracaoCerebro: dadosContexto.configuracaoCerebro,
           contextoTemporal: dadosContexto.contextoTemporal,
           textoAgenda: dadosContexto.textoAgenda,
@@ -695,11 +714,11 @@ export async function processarExecucaoWorkflow(
         });
       }
 
-        textoRespostaFinal = resultadoDespacho.textoFinal;
+        textoRespostaFinal = [..._parciais5, resultadoDespacho.textoFinal].filter(Boolean).join('\n\n');
         triggeredAgentName = resultadoDespacho.triggeredAgentName;
         triggeredAgentId = resultadoDespacho.triggeredAgentId;
         triggeredNodeType = resultadoDespacho.triggeredNodeType;
-        executedTools = resultadoDespacho.executedTools || [];
+        executedTools = Array.from(new Set([...executedTools, ...(resultadoDespacho.executedTools || [])]));
       if (Array.isArray((resultadoDespacho as any).pipelineBranches)) pipelineBranchesFinal.push(...(resultadoDespacho as any).pipelineBranches);
       }
     } else {
@@ -1157,7 +1176,19 @@ export async function processarExecucaoWorkflowComCache(
   const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela|qual\s+dispositivo|qual\s+aparelho|de\s+onde|neste\s+aparelho|nesse\s+aparelho|aqui)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
 
-  const ehComandoComposto = /(?:,|;|\be\b|\btamb[eé]m\b|\bdepois\b)/i.test(userPrompt) && (userPrompt.match(/\b(ver|veja|olh[ae]|apag[au]|lig[au]|deslig[au]|agend[ae]|mand[ae]|envi[ae]|l[eê]|busc[au]|consult[ae]|abr[ae]|cri[ae])\w*\b/gi) || []).length >= 2;
+  const _hasCoord = /(?:,|;|\be\b|\btamb[eé]m\b|\bdepois\b|\bem\s+seguida\b|\bal[eé]m\s+disso\b)/i.test(userPrompt);
+  const _verbHits = (userPrompt.match(/\b(ver|veja|olh[ae]|cheq\w*|verifi\w*|apag[au]\w*|lig[au]\w*|deslig[au]\w*|ajust[ae]\w*|coloc[au]\w*|deix[ae]\w*|agend[ae]\w*|marc[au]\w*|mand[ae]\w*|envi[ae]\w*|encaminh\w*|l[eê]\w*|busc[au]\w*|pesquis\w*|consult[ae]\w*|abr[ae]\w*|cri[ae]\w*|salv[ae]\w*|cotac\w*)\b/gi) || []).length;
+  const _domainHits = [
+    /\b(luz|l[aâ]mpada|ar[-\s]?condicionado|temperatura|sensor|casa|sala|quarto|tomada|c[aâ]mera)\b/i,
+    /\b(agenda|calend[aá]rio|compromisso|reuni[aã]o|evento)\b/i,
+    /\b(whatsapp|zap|mensagem|recado)\b/i,
+    /\b(e-?mail|gmail|inbox|correio)\b/i,
+    /\b(a[cç][aã]o|a[cç][oõ]es|b3|bolsa|cota[cç][aã]o|d[oó]lar|bitcoin|[A-Z]{4}\d{1,2})\b/i,
+    /\b(sql|banco|tabela|postgres|contato)\b/i,
+    /\b(drive|docs|planilha|sheets|arquivo)\b/i,
+    /\b(celular|tv|computador|pc|app|aplicativo|tela)\b/i
+  ].filter((rx) => rx.test(userPrompt)).length;
+  const ehComandoComposto = _hasCoord && (_verbHits >= 2 || _domainHits >= 2);
   if (!ehMutacaoOuEstado && !ehComandoComposto && !temMidia && userPrompt.trim().length >= 18) {
     try {
       const hit = await lookupSemanticRoute(userPrompt, 0.92);
@@ -1226,12 +1257,12 @@ export async function processarExecucaoWorkflowComCache(
     _execucaoOriginalWorkflow(identityToken, userPrompt, sessionId, sensoryInput),
     new Promise((resolve) => setTimeout(() => resolve({
       success: false, triggeredSuccess: false,
-      agent: 'JARVIS (Timeout 65s)', agentId: 'jarvis_core', nodeType: 'core',
+      agent: 'JARVIS (Timeout 80s)', agentId: 'jarvis_core', nodeType: 'core',
       executedTools: [], memoryStored: false, identity: identityToken, sessionId,
-      response: 'O processamento excedeu 65 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
+      response: 'O processamento excedeu 80 segundos na VM. Tente novamente ou verifique o agente acionado nos logs.',
       executionTimeMs: Date.now() - t0,
-      data: { response: 'O processamento excedeu 65 segundos na VM. Tente novamente.' }
-    }), 65000))
+      data: { response: 'O processamento excedeu 80 segundos na VM. Tente novamente.' }
+    }), 80000))
   ]);
 
   try {

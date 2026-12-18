@@ -1,3 +1,4 @@
+import { stripJsonNoise } from './tokenCompressor.js';
 // src/services/orchestrator/toolHooksMiddleware.ts
 // Middleware deterministico PreToolUse / PostToolUse (0 tokens de LLM)
 
@@ -22,7 +23,7 @@ export interface PostToolHookInput {
 
 const MAX_POST_TOOL_CHARS = Math.max(
   2000,
-  Number(process.env.JARVIS_TOOL_MAX_CHARS || 6500)
+  Number(process.env.JARVIS_TOOL_MAX_CHARS || 3600)
 );
 
 const CONFIRMATION_RE =
@@ -279,7 +280,8 @@ export function runPostToolUseHooks(input: PostToolHookInput): any {
   }
 
   // 2. Poda inteligente de payloads gigantes
-  const { value: prunedVal, truncated, originalChars } = prunePayload(safeVal, MAX_POST_TOOL_CHARS);
+  const _cleanVal = stripJsonNoise(safeVal);
+  const { value: prunedVal, truncated, originalChars } = prunePayload(_cleanVal, MAX_POST_TOOL_CHARS);
   if (truncated) {
     console.log(`✂️ [PostToolHook] Saida de ${tool} podada (${originalChars} -> <=${MAX_POST_TOOL_CHARS} chars)`);
   }

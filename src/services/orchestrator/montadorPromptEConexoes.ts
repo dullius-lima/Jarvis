@@ -1,3 +1,4 @@
+import { compressConversationThread, compactToolsCatalog, compactMemoryLines, selectDynamicToolsForTurn } from './tokenCompressor.js';
 import { formatCompactInstinctsBlock } from './instinctSelector.js';
 import { inferDomainFromText } from "../trainingDatasetService.js";
 import { getSessionSummary, searchPastConversations } from "../organicMemoryService.js";
@@ -36,16 +37,16 @@ export async function montarContextoEConexoes(
     dadosCatalogoTools, subgrafoRel, licoesRes, propostasHackerRes, alertasRes] = await Promise.all([
     getCentralBrainConfig(),
     pool
-      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 AND COALESCE(content, '') NOT LIKE '[ALERTA%' ORDER BY id DESC LIMIT 16;`, [sessionId])
+      .query(`SELECT role, content FROM jarvis_chat_memory WHERE session_id = $1 AND COALESCE(content, '') NOT LIKE '[ALERTA%' ORDER BY id DESC LIMIT 8;`, [sessionId])
       .catch(() => ({ rows: [] as any[] })),
-    searchVectorDocuments(userPrompt, 6).catch(() => []),
+    searchVectorDocuments(userPrompt, 4).catch(() => []),
     pool
       .query(
         `SELECT id, title, category, content
          FROM vector_documents
          WHERE category = 'permanente'
         ORDER BY id DESC
-        LIMIT 12;`
+        LIMIT 8;`
       )
       .catch(() => ({ rows: [] as any[] })),
     pool
@@ -74,10 +75,7 @@ export async function montarContextoEConexoes(
   , pool.query(`SELECT id, execution_id, agent_name, approval_prompt FROM workflow_wait_states WHERE status = 'WAITING' AND trigger_source LIKE 'hacker_%' ORDER BY created_at DESC LIMIT 5;`).catch(() => ({ rows: [] as any[] })), pool.query(`SELECT content, created_at FROM jarvis_chat_memory WHERE session_id = $1 AND content LIKE '[ALERTA%' ORDER BY id DESC LIMIT 3;`, [sessionId]).catch(() => ({ rows: [] as any[] }))]);
 
   const agora = new Date();
-  const contextoTemporal = `\n[CONTEXTO TEMPORAL ATUAL DO SISTEMA]:
-- Data e Hora Atual do Servidor: ${agora.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' })}
-- ISO 8601: ${agora.toISOString()}
-- Fuso Horário Local: America/Campo_Grande (UTC-4)`;
+  const contextoTemporal = `\n[DATA/HORA LOCAL]: ${agora.toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande', dateStyle: 'short', timeStyle: 'short' })} (America/Campo_Grande UTC-4)`;
 
   const historicoCronologico = [...historicoRes.rows].reverse();
   const threadConversa: Array<{ role: string; content: string }> = [];
@@ -104,8 +102,8 @@ export async function montarContextoEConexoes(
   for (const c of contatosRes.rows) {
     const chave = String(c.nome || '').toLowerCase().trim();
     if (!chave) continue;
-    const apelidosTxt = Array.isArray(c.apelidos) && c.apelidos.length > 0 ? ` | Apelidos/Vínculos: ${c.apelidos.join(', ')}` : '';
-    mapaContatos.set(chave, `- Nome: ${c.nome} | Telefone: ${c.telefone}${apelidosTxt}`);
+    const apelidosTxt = Array.isArray(c.apelidos) && c.apelidos.length > 0 ? ` (${c.apelidos.join(',')})` : '';
+    mapaContatos.set(chave, `- ${c.nome}: ${c.telefone}${apelidosTxt}`);
   }
   const textoAgenda =
     mapaContatos.size > 0
@@ -119,7 +117,7 @@ export async function montarContextoEConexoes(
   for (const e of episodicaRes.rows) {
     if (!_epMergedMap.has(Number(e.id))) _epMergedMap.set(Number(e.id), { ...e, _semHit: false });
   }
-  const _epFinalList = Array.from(_epMergedMap.values()).slice(0, 14);
+  const _epFinalList = Array.from(_epMergedMap.values()).slice(0, 7);
   const textoMedioPrazo =
     _epFinalList.length > 0
       ? _epFinalList
@@ -145,7 +143,7 @@ export async function montarContextoEConexoes(
 
   const listaRag = Array.isArray(linhasRag) ? linhasRag : (linhasRag as any)?.matches || [];
   for (const m of listaRag) {
-    if ((m.similarity ?? 1) <= 0.14) continue;
+    if ((m.similarity ?? 1) < 0.42) continue;
     const txt = String(m.content || '').trim();
     if (txt && !seenRag.has(txt)) {
       seenRag.add(txt);
@@ -167,19 +165,12 @@ export async function montarContextoEConexoes(
     ? `[MEMÓRIAS DE CONVERSAS PASSADAS (ARQUIVO FRIO / OUTRAS SESSÕES)]:\n` +
       pastConvHits.map((p: any) => `- [${p.created_at || p.source} | ${p.role === 'user' ? 'Usuário' : p.role === 'summary' ? 'Resumo' : 'JARVIS'}] ${p.content}`).join('\n')
     : '';
-  const contextoMemoriaCompleto = [
-    `[CRITÉRIO RIGOROSO DE ESCOLHA DE MEMÓRIA — LEIA ANTES DE SALVAR]:
-- NÃO SALVAR (0 gravações): conversa comum, saudações, comandos pontuais de casa/luz/ar, cotações momentâneas ou perguntas avulsas.
-- CURTO PRAZO (automático na sessão): fio da conversa atual e referências imediatas ("repita", "desliga isso"). Não precisa chamar ferramenta.
-- MÉDIO PRAZO (gerenciar_memoria_cognitiva, tipo_memoria="medio_prazo"): SOMENTE itens temporários com fim previsível — listas de compras/recados (contexto_semanal: 15-30d), pendências/orçamentos/prestadores pontuais (tarefa_ativa: 45-60d) ou projetos/reformas/viagens (projeto: 90-180d). Se já existir abaixo, use acao="atualizar" ou acao="concluir".
-- GRAFO RELACIONAL (registrar_grafo_conhecimento): entidades e vínculos duráveis (pessoas, família, hospitais, clínicas, empresas, imóveis, ativos B3, câmeras/dispositivos).
-- LONGO PRAZO (gerenciar_memoria_cognitiva, tipo_memoria="longo_prazo" ou salvar_contato_agenda): fatos imutáveis, preferências definitivas, contratos/regras fixas e telefones permanentes.
-
-REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; só acione ferramentas de memória ao salvar, atualizar ou concluir.`,
-    `[MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS]:\n${textoAgenda}`,
-    `[MEMÓRIA DE MÉDIO PRAZO - EPISÓDICA ATIVA]:\n${textoMedioPrazo}`,
-    `[MEMÓRIA DE LONGO PRAZO - FATOS E DOCUMENTOS (RAG)]:\n${textoLongoPrazo}`,
-    (subgrafoRel ? `[GRAFO DE CONHECIMENTO RELACIONAL]:\n${subgrafoRel}` : ''),
+  const _ehPapoTrivial = /^\s*(oi|ol[aá]|e\s+a[ií]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|voc[eê]\s+est[aá]\s+bem|como\s+voc[eê]\s+est[aá]|obrigad[oa]|valeu|beleza|show|ok|certo|perfeito|legal|massa|top|blz|t[aá]\s+bom|jarvis)[\s,!?.-]*$/i.test(userPrompt.trim());
+  const contextoMemoriaCompleto = _ehPapoTrivial ? [] : [
+    (/\b(whatsapp|zap|mensag|recado|mand[ae]|envi[ae]|encaminh|lig[aeu]|telefon|n[uú]mero|contato|agenda|e-?mail|gmail|m[aã]e|pai|amor|esposa|estefana|clair|amanda|jorginho|irm[aã]|filh[oa])\b/i.test(userPrompt) ? `[CONTATOS]:\n${compactMemoryLines(textoAgenda, 550)}` : ''),
+    `[MÉDIO PRAZO]:\n${compactMemoryLines(textoMedioPrazo, 650)}`,
+    `[LONGO PRAZO / RAG]:\n${compactMemoryLines(textoLongoPrazo, 850)}`,
+    (subgrafoRel ? `[GRAFO RELACIONAL]:\n${compactMemoryLines(subgrafoRel, 500)}` : ''),
     formatCompactInstinctsBlock(licoesRes.rows, userPrompt, inferDomainFromText(userPrompt)),
     (sessionSummary ? `[RESUMO ROLANTE DA SESSÃO (CONVERSAS ANTERIORES)]:\n${sessionSummary}` : ''),
     blocoPassado,
@@ -371,39 +362,19 @@ REGRA DE LEITURA: Consulte os contatos, memórias e grafo abaixo diretamente; s�
   
   const blocoPropostasHacker = propostasHackerRes.rows.length > 0 ? `\n\n[PROPOSTAS DO AGENTE HACKER AGUARDANDO AUTORIZAÇÃO]:\n${propostasHackerRes.rows.map((p: any) => `- [#${p.id} | ${p.execution_id}] ${p.agent_name}: ${p.approval_prompt}`).join('\n')}\nREGRA: Discuta com o usuário e NUNCA chame gerenciar_propostas_hacker(acao="aprovar") sem ordem explícita.` : '';
   let promptSistemaCompleto = `${configuracaoCerebro.system_prompt}
-URL Base do Servidor: ${configuracaoCerebro.server_base_url}
+URL Base: ${configuracaoCerebro.server_base_url}
+Locutor: ${activeSpeakerName} (${speakerRole})${agentesInativos.length > 0 ? ` | Pausados: ${agentesInativos.map((a: any) => a.name).join(', ')}` : ''}
 
---- AGENTES ESPECIALISTAS INTEGRADOS AO ECOSSISTEMA ---
-${resumoAgentesAtivos}
+--- MEMÓRIA DO SISTEMA ---
+${contextoMemoriaCompleto}
 
---- AGENTES INATIVOS / PAUSADOS ---
-${resumoAgentesInativos}
-
-[DIRETRIZES FUNDAMENTAIS DO ORQUESTRADOR CENTRAL]:
-1. AUTONOMIA MÁXIMA EM AÇÕES DO DIA A DIA:
-   - Execute imediatamente sem pedir permissão prévia: consultas, casa inteligente, agenda, WhatsApp, e-mail, finanças, gastos pessoais, memória, controle de dispositivos e delegação a subagentes.
-   - Só peça confirmação prévia quando a ação colocar o servidor, banco de dados ou código de produção em risco destrutivo.
-2. ACESSO DIRETO ÀS 3 CAMADAS DE MEMÓRIA:
-   - Você TEM acesso completo às memórias de Curto Prazo, Médio Prazo e Longo Prazo (incluindo a Agenda de Contatos) listadas abaixo.
-   - Se o usuário perguntar sobre contatos, listas, lembretes ou fatos já presentes nas memórias abaixo, responda diretamente com exatidão. NÃO delegue para subagentes apenas para ler dados que já estão abaixo.
-   - Quando o usuário pedir para enviar WhatsApp/mensagem/e-mail para um contato salvo (ex: "meu número", "minha mãe", "amor"), localize o telefone em [MEMÓRIA DE LONGO PRAZO - AGENDA DE CONTATOS] e acione imediatamente o especialista passando o número já resolvido em "task_details".
-3. REGRA CRÍTICA MULTI-AGENTE (EMITA TODAS AS TOOL CALLS INDEPENDENTES NO MESMO TURNO):
-   - Se o pedido tiver 2 ou mais ações independentes na mesma frase (ex: ver agenda + apagar luz + mandar oi no WhatsApp), emita TODAS as Tool Calls separadas EM PARALELO no mesmo turno (1 Tool Call por especialista).
-   - Em cada Tool Call preencha "sub_request_label" (3 a 7 palavras) e "task_details" SOMENTE com a tarefa daquele especialista.
-   - Para ações externas (WhatsApp, Gmail, Google Calendar, Home Assistant, B3, SQL), acione sempre a TOOL CALL NATIVA do especialista responsável.
-4. PROIBIÇÃO DE COMANDOS CRUS EM TEXTO:
-   - NUNCA escreva comandos como "consultar_mercado_de_valores query=..." ou JSON solto. Use sempre Function/Tool Calling nativo.
-
---- CONTEXTO DINÂMICO DO TURNO ---
-${contextoTemporal}
-Identidade Autenticada / Locutor: ${activeSpeakerName} (${speakerRole})${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}
-
---- MEMÓRIA E CONHECIMENTO DO SISTEMA (CURTO, MÉDIO E LONGO PRAZO) ---
-${contextoMemoriaCompleto}`;
+--- CONTEXTO DO TURNO ---
+${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}`;
 
   // [WEBMCP_MONTADOR_START]
   try {
-    const _liveWmcp = await ensureActiveWebMcpTools(0);
+    const _ehDemandaUiWebMcp = /\b(aba|tela|painel|configura[cç][aã]o|configura[cç][oõ]es|interface|c[eé]rebro\s*3d|globo|abrir|abra|voltar|volte|naveg|mudar\s+aba|trocar\s+aba|hud|sandbox|dashboard|menu)\b/i.test(userPrompt);
+    const _liveWmcp = _ehDemandaUiWebMcp ? await ensureActiveWebMcpTools(0) : [];
     if (_liveWmcp.length > 0 && typeof tools !== 'undefined' && Array.isArray(tools)) {
       for (const _wt of _liveWmcp) {
         const _wName = sanitizeToolName(_wt.name);
@@ -435,16 +406,23 @@ ${contextoMemoriaCompleto}`;
   if (ehDemandaHacker && typeof promptSistemaCompleto === 'string') {
     promptSistemaCompleto += `\n\n[ROTEAMENTO E MAPA DO AGENTE HACKER]: Para telemetria da VM Oracle (CPU/RAM/disco/PM2), auditoria de src/, depuração ou propostas, acione EXCLUSIVAMENTE "hacker_sec_agent". Projeto 100% TypeScript (src/) + PostgreSQL (tabela ai_agents). Rode mode='codebase_audit' sem target_path antes de abrir ou alterar arquivos em src/.`;
   }
+  const ehDemandaAdminTools = /\b(criar|crie|novo|nova|editar|edite|modificar|alterar|excluir|exclua|deletar|remover|apagar|conector|conex[aã]o|subagente|especialista|agente|webhook|mcp|api)\b/i.test(userPrompt);
   const _seenTools = new Set<string>();
   const toolsUnicas = tools.filter((t: any) => {
     const nm = t?.function?.name;
     if (!nm || _seenTools.has(nm)) return false;
     if (nm === 'execute_external_integration' && agentesAtivos.length > 0) return false;
+    if (!ehDemandaHacker && (nm === 'hacker_sec_agent' || nm === 'execute_ssh_command' || nm === 'gerenciar_propostas_hacker')) return false;
+    const ehDemandaMemWrite = /\b(salv[ae]|grav[ae]|guard[ae]|lembr[ae]|memoriz|aprenda|anot[ae]|lista|atualiz|conclu|esquec|prefiro|me\s+chame|responda|seja\s+mais|fale\s+mais|n[aã]o\s+fa[cç]a|errou|corrig|grafo|v[ií]nculo|contato|telefone|n[uú]mero)\b/i.test(userPrompt);
+    if (!ehDemandaMemWrite && (nm === 'registrar_grafo_conhecimento' || nm === 'registrar_licao_conduta' || nm === 'salvar_contato_agenda' || nm === 'update_persona_and_behavior')) return false;
+    if (!ehDemandaAdminTools && (nm === 'create_or_update_tool_connector' || nm === 'delete_tool_connector' || nm === 'delegar_criacao_ou_ajuste_de_subagente' || nm === 'fabrica_agentes')) return false;
     _seenTools.add(nm);
     return true;
   });
   tools.length = 0;
-  tools.push(...toolsUnicas);
+  const _compactAll = compactToolsCatalog(toolsUnicas);
+  const _agentSlugs = agentesAtivos.map((a: any) => sanitizeToolName(a.slug));
+  tools.push(...selectDynamicToolsForTurn(_compactAll, _agentSlugs, userPrompt, threadConversa, 5));
 
   const _normQ = String(userPrompt || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const _qWords = _normQ.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
@@ -513,7 +491,7 @@ ${contextoMemoriaCompleto}`;
     configuracaoCerebro,
     contextoTemporal,
     textoAgenda,
-    threadConversa,
+    threadConversa: compressConversationThread(threadConversa),
     historicoLinhas: historicoCronologico.length,
     agentesAtivos,
     catalogoAoVivo,
