@@ -304,12 +304,13 @@ export async function executarEsteiraEspecialistas(
       const _precisaAgenda = /(whatsapp|gmail|email|mail|calendar|agenda|contato|contact|sql|postgres|mensagem|recado)/i.test(
         `${currentAgent.slug || ''} ${currentAgent.name || ''} ${JSON.stringify(currentAgent.tools || [])}`
       );
+      const _precisaMemPessoal = /(whatsapp|calendar|agenda|pessoal|assistente|memor|saude|rotina|tarefa|docs|drive|financ|gasto|reuni)/i.test(`${currentAgent.slug || ''} ${currentAgent.name || ''} ${JSON.stringify(currentAgent.tools || [])}`);
       const [specMemRes, agendaRes, epSubRes, lpSubRes] = await Promise.all([
         pool
           .query(
             `SELECT context_data FROM specialist_context_memory 
              WHERE session_id = $1 AND specialist_slug = $2 
-             ORDER BY id DESC LIMIT 5;`,
+             ORDER BY id DESC LIMIT 2;`,
             [sessionId, currentAgent.slug]
           )
           .catch(() => ({ rows: [] as any[] })),
@@ -330,7 +331,7 @@ export async function executarEsteiraEspecialistas(
 
       const resumoMemoriaTecnica = specMemRes.rows
         .reverse()
-        .map((r: any) => JSON.stringify(r.context_data))
+        .map((r: any) => JSON.stringify(r.context_data).slice(0, 350))
         .join('\n');
 
       const _promptJaTemEtapas = String(promptText || '').includes('[DADOS OBTIDOS NAS ETAPAS ANTERIORES');
@@ -343,12 +344,13 @@ export async function executarEsteiraEspecialistas(
           : '';
 
       const contextoEnriquecidoSubagente = [
-        _assegurarTempoEsteira(currentAgent.system_prompt || `Você é o especialista ${currentAgent.name}.`),
+        currentAgent.system_prompt || `Você é o especialista ${currentAgent.name}.`,
         contextoEtapasAnteriores,
         resumoContatosSubagente ? `\n[CONTACTOS SALVOS NA AGENDA]: ${resumoContatosSubagente}` : '',
         resumoMemoriaTecnica ? `\n[SUAS ÚLTIMAS EXECUÇÕES NESTA SESSÃO]:\n${resumoMemoriaTecnica}` : '',
-        (epSubRes?.rows || []).length ? `\n[MEMÓRIA DE MÉDIO PRAZO ATIVA]:\n` + (epSubRes?.rows || []).map((e: any) => `- [${e.categoria}] ${e.titulo}: ${e.conteudo}`).join('\n') : '',
-        (lpSubRes?.rows || []).length ? `\n[MEMÓRIA DE LONGO PRAZO]:\n` + (lpSubRes?.rows || []).map((d: any) => `- [${d.title || 'Fato'}] ${d.content}`).join('\n') : ''
+        (_precisaMemPessoal && (epSubRes?.rows || []).length) ? `\n[MEMÓRIA DE MÉDIO PRAZO]:\n` + (epSubRes?.rows || []).slice(0, 4).map((e: any) => `- [${e.categoria}] ${e.titulo}: ${String(e.conteudo || '').slice(0, 180)}`).join('\n') : '',
+        (_precisaMemPessoal && (lpSubRes?.rows || []).length) ? `\n[MEMÓRIA DE LONGO PRAZO]:\n` + (lpSubRes?.rows || []).slice(0, 4).map((d: any) => `- [${d.title || 'Fato'}] ${String(d.content || '').slice(0, 180)}`).join('\n') : '',
+        `\n[DATA/HORA LOCAL]: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande', dateStyle: 'short', timeStyle: 'short' })} (UTC-4)`
       ]
         .filter(Boolean)
         .join('\n');
@@ -409,15 +411,14 @@ export async function executarEsteiraEspecialistas(
           content: `${contextoEnriquecidoSubagente}
 
 REGRAS TÉCNICAS DE EXECUÇÃO DE FERRAMENTAS:
-1. [FERRAMENTAS AUTORIZADAS — USE EXCLUSIVAMENTE ESTAS]:
-${enabledTools.map((tId: string) => { const cid = sanitizeToolName(tId); const c = buscarConectorResiliente(tId, map); const desc = (c?.description || c?.config?.description || 'Sem descrição').trim(); return `   - ${cid}: ${desc}`; }).join('\n') || '   - Nenhuma ferramenta externa.'}
+1. [FERRAMENTAS AUTORIZADAS]: [${enabledTools.map((tId: string) => sanitizeToolName(tId)).join(', ') || 'nenhuma'}]
    Escolha SEMPRE a ferramenta cuja descrição corresponde exatamente à ação pedida (ex: leitura/sensor vs. acionamento/envio).
 2. Se você for o Especialista SQL / MCP PostgreSQL, passe sempre consultas SQL válidas no parâmetro "sql" (ex: SELECT nome, telefone, apelidos FROM contatos_agenda;).
 3. Utilize os dados em [DADOS JÁ COLETADOS PELOS AGENTES ANTERIORES NESTA CADEIA] ou [CONTACTOS SALVOS NA AGENDA] sempre que disponíveis.
 4. PARALELISMO DE FERRAMENTAS: Quando a tarefa exigir múltiplas consultas ou ações independentes nas suas ferramentas autorizadas (vários dispositivos, sensores, ativos ou buscas), emita TODAS as tool_calls no mesmo turno para execução paralela em ondas; só aguarde o turno seguinte quando uma ferramenta depender do resultado da outra.
 5. NUNCA exiba código JSON cru na resposta final ao utilizador. Responda sempre em português natural, claro e direto.`
         },
-        ...conversationThread.slice(-8),
+        ...conversationThread.slice(currentPayload?.__isMultiBranch ? -2 : -4),
         {
           role: 'user',
           content: currentPayload?.__isMultiBranch ? `[ESCOPO ESTRITO DESTE RAMO]: Execute EXCLUSIVAMENTE a tarefa abaixo e ignore tarefas de outros especialistas.
@@ -745,7 +746,7 @@ Tarefa específica para você agora: ${
               role: 'tool',
               tool_call_id: oc.tcId,
               name: oc.fnName,
-              content: JSON.stringify(oc.resultadoTool)
+              content: (() => { const _s = JSON.stringify(oc.resultadoTool); return _s.length > 3500 ? _s.slice(0, 3500) + '... [truncado]' : _s; })()
             });
           }
           const _somenteDelegacao = _toolOutcomes.length > 0 && _toolOutcomes.every((oc: any) => oc?.resultadoTool?.status === 'delegated_to_subagent');
@@ -825,7 +826,7 @@ Tarefa específica para você agora: ${
     pool
       .query(
         `INSERT INTO specialist_context_memory (session_id, specialist_slug, context_data) VALUES ($1, $2, $3);`,
-        [sessionId, currentAgent.slug, JSON.stringify({ lastInput: String(promptText || '').slice(0, 400), lastOutput: (typeof stepOutput === 'string' ? stepOutput : JSON.stringify(stepOutput)).slice(0, 1200) })]
+        [sessionId, currentAgent.slug, JSON.stringify({ lastInput: String(promptText || '').slice(0, 220), lastOutput: (typeof stepOutput === 'string' ? stepOutput : JSON.stringify(stepOutput)).slice(0, 450) })]
       )
       .catch(() => {});
 

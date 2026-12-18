@@ -124,6 +124,8 @@ export async function processarChamadasDeFerramentas(params: {
   let textoFinal = '';
   let autoWhatsDisparado = false;
   const assinaturasExecutadas = new Set<string>();
+  const _memConsultCount = new Map<string, number>();
+  let _memConsultTotal = 0;
   const limparRelatorioInterno = (txt: string) =>
     String(txt || "")
       .replace(/\n*RELAT[ÓO]RIO DE EXECU[ÇC][ÃA]O AO JARVIS:[\s\S]*$/i, "")
@@ -132,6 +134,25 @@ export async function processarChamadasDeFerramentas(params: {
 
   while (filaToolCallsAtual.length > 0 && cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES && (Date.now() - _inicioDespachoMs) < 62000) {
     cicloOrquestrador++;
+    // __UNWRAP_DELEGATED_TOOL__
+    filaToolCallsAtual = filaToolCallsAtual.map((tc: any) => {
+      if (sanitizeToolName(tc?.function?.name || '') !== 'acionar_especialista') return tc;
+      try {
+        const rawA = tc?.function?.arguments;
+        const a = typeof rawA === 'string' ? JSON.parse(rawA || '{}') : (rawA || {});
+        const slugRaw = String(a.slug || a.agent_slug || a.especialista || a.agente || a.name || a.target || '').trim();
+        const normT = normalizar(sanitizeToolName(slugRaw));
+        let cands = normT ? agentesAtivos.filter((ag: any) => normalizar(ag.slug) === normT || normalizar(ag.name) === normT) : [];
+        if (!cands.length && normT.length >= 3) cands = agentesAtivos.filter((ag: any) => normalizar(ag.slug).includes(normT) || normalizar(ag.name).includes(normT));
+        if (!cands.length && /(financ|cfo|analista|b3|bolsa|invest|acao|acoes|carteira)/i.test(slugRaw)) cands = agentesAtivos.filter((ag: any) => /(cfo_buy_hold|agente_de_financas)/i.test(String(ag.slug || '')));
+        cands.sort((x: any, y: any) => (String(x.agent_type || '').toLowerCase() === 'code' ? 0 : 1) - (String(y.agent_type || '').toLowerCase() === 'code' ? 0 : 1));
+        const target = cands[0] ? sanitizeToolName(cands[0].slug) : sanitizeToolName(slugRaw);
+        if (!target) { console.warn('[Unwrap] sem slug:', JSON.stringify(a).slice(0, 140)); return tc; }
+        console.log('[Unwrap] acionar_especialista -> ' + target + ' (raw=' + slugRaw + ')');
+        const { slug: _1, agent_slug: _2, especialista: _3, agente: _4, name: _5, target: _6, ...rest } = a;
+        return { ...tc, function: { name: target, arguments: JSON.stringify(rest) } };
+      } catch (e: any) { console.warn('[Unwrap] erro parse:', e?.message || e); return tc; }
+    });
 
     // __FANOUT_REACT_PARALELO__
     const _temConectorSequencial = /\b(depois|em seguida|ap[oó]s|ent[aã]o|com base nisso|usando o resultado)\b/i.test(userPrompt);
@@ -338,6 +359,34 @@ export async function processarChamadasDeFerramentas(params: {
         continue;
       }
       assinaturasExecutadas.add(assinaturaChamada);
+      if (fnName === 'acionar_especialista') {
+        const sl = agentesAtivos.map((ag: any) => sanitizeToolName(ag.slug)).join(', ');
+        saidasFerramentasParaSintese.push({ step: saidasFerramentasParaSintese.length + 1, toolName: fnName, agentName: 'Roteador', result: { status: 'error', error: 'Slug invalido em acionar_especialista. Use: ' + sl } });
+        continue;
+      }
+      if (fnName === 'acionar_especialista') {
+        const validSlugsTxt = agentesAtivos.map((ag: any) => sanitizeToolName(ag.slug)).join(', ');
+        saidasFerramentasParaSintese.push({
+          step: saidasFerramentasParaSintese.length + 1,
+          toolName: 'acionar_especialista',
+          agentName: 'Roteador de Especialistas',
+          result: {
+            status: 'error',
+            error: 'Slug ausente ou invalido em acionar_especialista. Passe o parametro "slug" com um destes valores: ' + validSlugsTxt
+          }
+        });
+        continue;
+      }
+      if (fnName === 'gerenciar_memoria_cognitiva' && String(argsParsed?.acao || '').toLowerCase() === 'consultar') {
+        const _mKey = String(argsParsed?.tipo_memoria || 'all');
+        const _mN = (_memConsultCount.get(_mKey) || 0) + 1;
+        _memConsultCount.set(_mKey, _mN);
+        _memConsultTotal++;
+        if (_mN > 1 || _memConsultTotal > 2) {
+          console.warn('🛑 [Anti-Loop Memoria] Consulta repetida ignorada:', _mKey);
+          continue;
+        }
+      }
 
       const tickerMatch = String(userPrompt || '')
         .toUpperCase()
@@ -818,29 +867,29 @@ export async function processarChamadasDeFerramentas(params: {
       )
       .join('\n\n').slice(0, 12000);
 
+    const podeChamarMaisTools = cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES;
+    const _precisaAgendaReAct = /\b(whatsapp|zap|mensag|recado|mand[ae]|envi[ae]|encaminh|lig[aeu]|telefon|n[uú]mero|contato|agenda|e-?mail|gmail|m[aã]e|pai|amor|esposa)\b/i.test(userPrompt);
+    const _blocoAgendaReAct = (textoAgenda && _precisaAgendaReAct) ? `\n[CONTATOS]:\n${textoAgenda.slice(0, 600)}\n` : '';
+    const _sysPromptReAct = podeChamarMaisTools
+      ? `${String(configuracaoCerebro.system_prompt || 'Você é o JARVIS.').replace(/REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/, '')}\n${contextoTemporal}\n${_blocoAgendaReAct}
+[ORQUESTRAÇÃO REACT]:
+1. Avalie o pedido ("${userPrompt}") e os passos já executados.
+2. Se ainda faltar alguma etapa indispensável, emita a Tool Call nativa do especialista com os dados obtidos em "task_details". Não repita etapas já feitas nem afirme envio sem execução real.
+3. Se tudo estiver concluído, responda diretamente a ${activeSpeakerName} em português natural, sem JSON nem tags de ferramenta.`
+      : `${String(configuracaoCerebro.system_prompt || 'Você é o JARVIS.').replace(/REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/, '')}\n${contextoTemporal}
+[SÍNTESE FINAL OBRIGATÓRIA — SEM FERRAMENTAS]:
+- Todas as chamadas de ferramentas deste turno já encerraram.
+- É PROIBIDO emitir tool calls, <DSML>, <tool_call>, JSON ou comandos técnicos.
+- Responda diretamente a ${activeSpeakerName} em português natural consolidando apenas os dados reais abaixo. Se alguma parte do pedido não tiver sido executada ou tiver falhado, informe isso claramente de forma breve.`;
+
+    const _usrPromptReAct = podeChamarMaisTools
+      ? `Pedido original: "${userPrompt}"\n\n[PASSOS EXECUTADOS]:\n${resumoPassosExecutados.slice(0, 6000)}\n\nSe faltar acionar outro especialista, chame a tool dele agora. Caso contrário, escreva a resposta final para ${activeSpeakerName}.`
+      : `Pedido original: "${userPrompt}"\n\n[PASSOS EXECUTADOS]:\n${resumoPassosExecutados.slice(0, 6000)}\n\nEscreva agora apenas a resposta final consolidada para ${activeSpeakerName}, sem tentar chamar ferramentas.`;
+
     const mensagensAvaliacaoReAct = [
-      {
-        role: 'system',
-        content: `${String(configuracaoCerebro.system_prompt || 'Você é o JARVIS.').replace(
-          /REGRA CRÍTICA DE EXECUÇÃO:[\s\S]*?\n\n/,
-          ''
-        )}\n${contextoTemporal}\n
-${textoAgenda ? `\n[AGENDA DE CONTATOS DISPONÍVEL]:\n${textoAgenda}\n` : ''}
-[MOTOR DE ORQUESTRAÇÃO DINÂMICA MULTI-AGENTE (REACT)]:
-1. Analise o pedido original do utilizador ("${userPrompt}") e os passos que JÁ FORAM EXECUTADOS abaixo.
-2. SE O PEDIDO EXIGIR MÚLTIPLAS ETAPAS (ex: ler e-mail ou cotação -> consultar telefone de contacto no banco SQL -> enviar mensagem no WhatsApp / gravar ficheiro / acionar dispositivo) e alguma etapa AINDA NÃO FOI EXECUTADA:
-   - Acione IMEDIATAMENTE a Tool Call do próximo Especialista necessário passando em "task_details" os dados obtidos nos passos anteriores!
-   - NUNCA peça ao utilizador um número ou dado que pode ser consultado pelo Especialista SQL (mcp_postgres).
-   - NUNCA afirme que enviou uma mensagem se a ferramenta de envio ainda não constar nos passos executados.
-3. SE TODAS AS ETAPAS DO PEDIDO JÁ FORAM CONCLUÍDAS COM SUCESSO:
-   - NÃO chame mais nenhuma ferramenta.
-   - Responda diretamente ao utilizador (${activeSpeakerName}) em português natural, fluido, inteligente e objetivo, consolidando o resultado final.`
-      },
-      ...threadConversa.slice(-10),
-      {
-        role: 'user',
-        content: `Pedido original: "${userPrompt}"\n\n[PASSOS E DADOS JÁ EXECUTADOS NESTE TURNO]:\n${resumoPassosExecutados}\n\nSe ainda faltar acionar outro especialista para concluir o pedido completo, dispare a tool call dele agora. Caso contrário, escreva a resposta final para ${activeSpeakerName}.`
-      }
+      { role: 'system', content: _sysPromptReAct },
+      ...threadConversa.slice(-4),
+      { role: 'user', content: _usrPromptReAct }
     ];
 
     const avaliacaoPassada: any = await callOpenAICompatibleLLM({
@@ -849,7 +898,7 @@ ${textoAgenda ? `\n[AGENDA DE CONTATOS DISPONÍVEL]:\n${textoAgenda}\n` : ''}
       apiKey: configuracaoCerebro.api_key,
       baseUrl: configuracaoCerebro.base_url,
       messages: mensagensAvaliacaoReAct,
-      tools: cicloOrquestrador < MAX_ORCHESTRATOR_CYCLES ? toolsSubagentesParaReAct : undefined,
+      tools: podeChamarMaisTools ? toolsSubagentesParaReAct : undefined,
       temperature: configuracaoCerebro.temperature
     });
 
