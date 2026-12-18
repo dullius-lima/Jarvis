@@ -221,6 +221,53 @@ async function captureScreenJpeg() {
   return b64 ? `data:image/jpeg;base64,${b64}` : null;
 }
 
+
+async function getWindowsLocation() {
+  try {
+    const out = await runPs(`
+      Add-Type -AssemblyName System.Device
+      $w = New-Object System.Device.Location.GeoCoordinateWatcher
+      $w.Start()
+      for ($i=0; $i -lt 12; $i++) {
+        if (-not $w.Position.Location.IsUnknown) { break }
+        Start-Sleep -Milliseconds 350
+      }
+      $loc = $w.Position.Location
+      $w.Stop()
+      if (-not $loc.IsUnknown) {
+        Write-Output "$($loc.Latitude)|$($loc.Longitude)|$($loc.HorizontalAccuracy)"
+      }
+    `);
+    if (out && out.includes('|')) {
+      const [lat, lng, acc] = out.split('|').map((v) => Number(String(v).replace(',', '.')));
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return { lat, lng, accuracy: Number.isFinite(acc) ? acc : 50, source: 'windows_location' };
+      }
+    }
+  } catch {}
+  try {
+    const r = await fetch('http://ip-api.com/json/?fields=status,lat,lon,city,regionName,country', { signal: AbortSignal.timeout(4500) });
+    const j = await r.json();
+    if (j?.status === 'success' && Number.isFinite(j.lat) && Number.isFinite(j.lon)) {
+      return {
+        lat: j.lat,
+        lng: j.lon,
+        accuracy: 2500,
+        source: 'ip_geo',
+        address: [j.city, j.regionName, j.country].filter(Boolean).join(' - ')
+      };
+    }
+  } catch {}
+  return null;
+}
+
+async function sendPcLocation(ws, cfg, requestId = '') {
+  const loc = await getWindowsLocation();
+  if (!loc) return;
+  const payload = { type: requestId ? 'location_result' : 'location_update', deviceId: cfg.deviceId, requestId, ...loc };
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(payload));
+}
+
 async function connectLoop(cfg) {
   const ws = new WebSocket(SERVER_WS);
   let hbTimer = null;
@@ -235,9 +282,12 @@ async function connectLoop(cfg) {
       const msg = JSON.parse(String(ev.data || '{}'));
       if (msg.type === 'device_auth_status') {
         console.log(`Conectado na malha JARVIS como "${msg.customName || cfg.customName}"!`);
+        sendPcLocation(ws, cfg).catch(() => {});
       } else if (msg.type === 'UI_CONTROL' || msg.type === 'device_command') {
         const result = await executePcAction(msg.action, msg.payload || msg).catch((e) => `ACK:Erro no PC: ${e.message}`);
         if (msg.requestId) ws.send(JSON.stringify({ type: 'ui_ack', requestId: msg.requestId, result }));
+      } else if (msg.type === 'GET_LOCATION') {
+        sendPcLocation(ws, cfg, msg.requestId || '').catch(() => {});
       } else if (msg.type === 'CAPTURE_SENSORY' && msg.requestId) {
         const img = await captureScreenJpeg().catch(() => null);
         ws.send(JSON.stringify({ type: 'sensory_frame', requestId: msg.requestId, imageBase64: img }));

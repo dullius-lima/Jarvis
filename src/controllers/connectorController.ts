@@ -1,3 +1,4 @@
+import { testDeviceGeolocationNodeDirect } from '../services/deviceLocationService.js';
 // src/controllers/connectorController.ts
 import { Request, Response } from 'express';
 import { pool } from '../config/database.js';
@@ -389,7 +390,31 @@ export const saveConnector = saveConnectorConfig;
 // 3. TESTAR CONEXÃO / TOOL EM TEMPO REAL (UNIFICADO)
 // ============================================================================
 export async function testExternalConnector(req: Request, res: Response) {
-  const startTime = Date.now();
+  
+    // [DEVICE_GEO_NODE_TEST_START]
+    const __geoStart = Date.now();
+    const __geoBody: any = req.body || {};
+    const __geoCfg: any = __geoBody.config && typeof __geoBody.config === 'object' ? __geoBody.config : {};
+    const __geoKey = String(__geoBody.provider_key || __geoBody.provider || '').trim();
+    const __geoUrl = String(__geoBody.endpoint_url || __geoBody.url || __geoCfg.endpoint_url || '').trim();
+    const __isDeviceGeoNode =
+      __geoKey.toLowerCase().startsWith('device_geo_') ||
+      __geoCfg.tool_type === 'device_geolocation_node' ||
+      __geoUrl.toLowerCase().startsWith('jarvis-node://device-geo/') ||
+      /\/api\/v1\/devices\/[^/]+\/location-node/i.test(__geoUrl);
+    if (__isDeviceGeoNode) {
+      const __nodeRes = await testDeviceGeolocationNodeDirect({
+        providerKey: __geoKey,
+        endpointUrl: __geoUrl,
+        deviceId: __geoCfg.device_id || __geoBody.device_id || ''
+      });
+      return res.status(200).json({
+        ...__nodeRes,
+        latencyMs: Date.now() - __geoStart
+      });
+    }
+    // [DEVICE_GEO_NODE_TEST_END]
+const startTime = Date.now();
   try {
     const body = req.body || {};
     const cfg = typeof body.config === 'object' && body.config !== null ? body.config : {};

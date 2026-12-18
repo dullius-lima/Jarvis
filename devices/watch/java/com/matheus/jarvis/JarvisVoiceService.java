@@ -96,6 +96,7 @@ public class JarvisVoiceService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        JarvisLocationTracker.startPeriodic(this);
         DeviceCommandExecutor.startMesh(this, "galaxy_watch");
         instance = this;
         mainHandler = new Handler(Looper.getMainLooper());
@@ -410,6 +411,7 @@ public class JarvisVoiceService extends Service {
         return out.toByteArray();
     }
 
-    @Override public void onDestroy() { running = false; hideGlow(); if (tts != null) tts.shutdown(); super.onDestroy(); }
+    @Override public void onDestroy() {
+        JarvisLocationTracker.stopPeriodic(); running = false; hideGlow(); if (tts != null) tts.shutdown(); super.onDestroy(); }
     @Override public IBinder onBind(Intent i) { return null; }
 }

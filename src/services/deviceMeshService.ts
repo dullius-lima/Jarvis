@@ -1,3 +1,19 @@
+import {
+  buildDeviceNodeKey,
+  generateOrSyncDeviceNode,
+  removeDeviceNode,
+  syncAllRegisteredDeviceNodes
+} from './deviceNodeGeneratorService.js';
+import {
+  ensureDeviceLocationSchema,
+  saveDeviceLocation,
+  resolvePendingLocationRequest,
+  getDeviceLocationsSummary,
+  getDeviceLocationHistory,
+  requestLiveLocationFromDevice,
+  toggleDeviceLocationSharing,
+  readDeviceLocationNode
+} from './deviceLocationService.js';
 import fs from 'fs';
 import path from 'path';
 import type { Express, Request, Response } from 'express';
@@ -130,6 +146,25 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
           return;
         }
 
+                if ((msg.type === 'location_update' || msg.type === 'location_result') && (registeredId || msg.deviceId)) {
+          const targetId = registeredId || String(msg.deviceId);
+          const saved = await saveDeviceLocation({
+            deviceId: targetId,
+            lat: Number(msg.lat),
+            lng: Number(msg.lng),
+            accuracy: msg.accuracy != null ? Number(msg.accuracy) : null,
+            speed: msg.speed != null ? Number(msg.speed) : null,
+            altitude: msg.altitude != null ? Number(msg.altitude) : null,
+            batteryLevel: msg.batteryLevel != null ? Number(msg.batteryLevel) : null,
+            source: String(msg.source || 'gps'),
+            address: msg.address ? String(msg.address) : undefined
+          }).catch(() => ({ saved: false, location: undefined }));
+          if (msg.requestId) {
+            resolvePendingLocationRequest(String(msg.requestId), saved.location || null);
+          }
+          return;
+        }
+
         if (msg.type === 'ping' && registeredId) {
           ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
         }
@@ -225,6 +260,114 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     return res.send(bat);
   });
 
+  
+  ensureDeviceLocationSchema().catch(() => {});
+
+  
+  syncAllRegisteredDeviceNodes().catch((e: any) =>
+    console.warn('⚠️ [DeviceNodeGen] Aviso na sincronização inicial:', e?.message || e)
+  );
+
+  app.post('/api/v1/devices/sync-nodes', async (_req: Request, res: Response) => {
+    try {
+      const result = await syncAllRegisteredDeviceNodes();
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao sincronizar nós dos dispositivos' });
+    }
+  });
+
+  app.post('/api/v1/devices/:deviceId/generate-node', async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(req.params.deviceId);
+      const list = await listAllRegisteredDevices();
+      const dev = list.find((d: any) => d.device_id === id);
+      if (!dev) return res.status(404).json({ success: false, error: 'Dispositivo não encontrado' });
+      const node = await generateOrSyncDeviceNode(dev);
+      return res.json({ success: true, node });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao gerar nó do dispositivo' });
+    }
+  });
+
+  app.get('/api/v1/devices/:deviceId/location-node', async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(req.params.deviceId);
+      const forceLive = String(req.query.live || '').toLowerCase() === 'true';
+      const out = await readDeviceLocationNode(id, forceLive);
+      return res.status(out.success ? 200 : 404).json(out);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao ler nó de localização' });
+    }
+  });
+
+  app.get('/api/v1/devices/locations', async (_req: Request, res: Response) => {
+    try {
+      const rawData = await getDeviceLocationsSummary();
+      const data = rawData.map((d: any) => ({ ...d, node_key: buildDeviceNodeKey(d.device_id) }));
+      return res.json({ success: true, data });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao buscar localizações' });
+    }
+  });
+
+  app.post('/api/v1/devices/location', async (req: Request, res: Response) => {
+    try {
+      if (!(await isAuthorizedDeviceOrAdmin(req))) {
+        return res.status(401).json({ success: false, error: 'Dispositivo não autorizado' });
+      }
+      const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
+      const result = await saveDeviceLocation({
+        deviceId,
+        lat: Number(req.body?.lat),
+        lng: Number(req.body?.lng),
+        accuracy: req.body?.accuracy != null ? Number(req.body.accuracy) : null,
+        speed: req.body?.speed != null ? Number(req.body.speed) : null,
+        altitude: req.body?.altitude != null ? Number(req.body.altitude) : null,
+        batteryLevel: req.body?.batteryLevel != null ? Number(req.body.batteryLevel) : null,
+        source: String(req.body?.source || 'gps'),
+        address: req.body?.address ? String(req.body.address) : undefined
+      });
+      if (req.body?.requestId) {
+        resolvePendingLocationRequest(String(req.body.requestId), result.location || null);
+      }
+      return res.json({ success: result.saved, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao salvar localização' });
+    }
+  });
+
+  app.post('/api/v1/devices/:deviceId/locate', async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(req.params.deviceId);
+      const out = await requestLiveLocationFromDevice(id, 8000);
+      return res.status(out.ok ? 200 : 404).json({ success: out.ok, ...out });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao localizar dispositivo' });
+    }
+  });
+
+  app.get('/api/v1/devices/:deviceId/locations/history', async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(req.params.deviceId);
+      const limit = Number(req.query.limit || 40);
+      const rows = await getDeviceLocationHistory(id, limit);
+      return res.json({ success: true, data: rows });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao buscar histórico' });
+    }
+  });
+
+  app.patch('/api/v1/devices/:deviceId/location-sharing', async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(req.params.deviceId);
+      const ok = await toggleDeviceLocationSharing(id, Boolean(req.body?.enabled));
+      return res.json({ success: ok });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Erro ao atualizar privacidade' });
+    }
+  });
+
   app.get('/api/v1/devices', requireJwtAuth, async (_req: Request, res: Response) => {
     try {
       const list = await listAllRegisteredDevices();
@@ -244,6 +387,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       const { custom_name, device_type, owner_profile, is_primary } = req.body || {};
       if (!custom_name || !String(custom_name).trim()) return res.status(400).json({ success: false, error: 'Informe um nome para o dispositivo.' });
       const created = await createDeviceInvite({ custom_name, device_type, owner_profile, is_primary });
+      if (created?.device_id) await generateOrSyncDeviceNode(created).catch(() => {});
       return res.json({ success: true, data: created });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Erro ao gerar código de acesso' });
@@ -256,6 +400,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       const ipAddress = req.ip || req.socket.remoteAddress || '';
       const paired = await pairDeviceWithCode({ pairingCode, hardwareId, platform, deviceType, modelInfo, ipAddress });
       if (!paired) return res.status(401).json({ success: false, error: 'Código de acesso inválido ou revogado.' });
+      await generateOrSyncDeviceNode(paired).catch(() => {});
       return res.json({ success: true, deviceId: paired.device_id, deviceToken: paired.device_token, customName: paired.custom_name, ownerProfile: paired.owner_profile, isPrimary: paired.is_primary });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Erro ao vincular dispositivo' });
@@ -268,6 +413,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       if (connectedDevices.has(id)) { try { connectedDevices.get(id)?.ws.close(4003, 'Token regenerated'); } catch {} connectedDevices.delete(id); }
       const updated = await regenerateDeviceCode(id);
       if (!updated) return res.status(404).json({ success: false, error: 'Dispositivo não encontrado' });
+      await generateOrSyncDeviceNode(updated).catch(() => {});
       return res.json({ success: true, data: updated });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Erro ao gerar novo código' });
@@ -279,6 +425,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       const id = decodeURIComponent(req.params.deviceId);
       const updated = await updateRegisteredDevice(id, req.body || {});
       if (!updated) return res.status(404).json({ success: false, error: 'Dispositivo não encontrado' });
+      await generateOrSyncDeviceNode(updated).catch(() => {});
       if (updated.status !== 'approved' && connectedDevices.has(id)) { try { connectedDevices.get(id)?.ws.close(4003, 'Device revoked'); } catch {} connectedDevices.delete(id); }
       return res.json({ success: true, data: updated });
     } catch (err: any) {
@@ -291,6 +438,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
       const id = decodeURIComponent(req.params.deviceId);
       if (connectedDevices.has(id)) { try { connectedDevices.get(id)?.ws.close(4003, 'Device deleted'); } catch {} connectedDevices.delete(id); }
       await deleteRegisteredDevice(id);
+      await removeDeviceNode(id).catch(() => {});
       return res.json({ success: true });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Erro ao excluir dispositivo' });

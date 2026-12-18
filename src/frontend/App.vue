@@ -360,7 +360,7 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
 
   const reqCtrl = new AbortController();
   if (!isBackgroundVoiceCheck) activeRequestController = reqCtrl;
-  const reqTimeout = setTimeout(() => reqCtrl.abort(), 52000);
+  const reqTimeout = setTimeout(() => reqCtrl.abort(), 95000);
   try {
     const webClient = detectWebClientIdentity();
     const res = await fetch('/api/v1/webhook/ingress', {
@@ -431,7 +431,7 @@ async function sendCommand(overrideText?: string, audioSnippetBase64?: string) {
       console.error('Falha no envio do comando:', err);
       const isAbort = err?.name === 'AbortError';
       const msg = isAbort
-        ? 'Requisição cancelada ou tempo limite (52s) atingido. Pode enviar novamente.'
+        ? 'Requisição cancelada ou tempo limite (95s) atingido. Pode enviar novamente.'
         : 'Erro de comunicação com o núcleo do JARVIS.';
       lastResponse.value = { agent: 'JARVIS', text: msg, executionTimeMs: 0 };
       if (!isAbort) speakJarvisResponse(msg, false);

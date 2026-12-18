@@ -185,7 +185,12 @@ public class DeviceCommandExecutor {
         }
         return;
       }
-      if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
+      if ("GET_LOCATION".equalsIgnoreCase(obj.optString("type", "")) || "get_location".equalsIgnoreCase(obj.optString("action", ""))) {
+                    String locReqId = obj.optString("requestId", "");
+                    JarvisLocationTracker.fetchAndSendNow(ctx, locReqId);
+                    return;
+                }
+                if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
                 if ("CAPTURE_SENSORY".equals(obj.optString("type")) || "CAPTURE_SENSORY".equals(obj.optString("action"))) {
                     JarvisSensoryHelper.handleCaptureRequest(ctx, currentDeviceId, obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"));
                     return;

@@ -351,52 +351,77 @@ export async function runAgentPipelineWithWaitSupport(
       proximosSlugs = [currentAgent.next_agent_slug];
     }
 
+    // __WH_FANOUT_GUARD__
+    proximosSlugs = proximosSlugs.filter((sl) => sl && !visitedPipelineSlugs.has(String(sl).toLowerCase()));
     if (proximosSlugs.length > 1) {
-      // Ramificação concorrente para múltiplos agentes subsequentes
       const subRes = await pool.query(
-        'SELECT * FROM ai_agents WHERE slug = ANY($1) AND is_active = TRUE;',
-        [proximosSlugs]
+        'SELECT * FROM ai_agents WHERE LOWER(slug) = ANY($1) AND is_active = TRUE;',
+        [proximosSlugs.map((sl) => String(sl).toLowerCase())]
       );
-
-      const ramificacoes = await Promise.allSettled(
-        subRes.rows.map((subAgent: any) =>
-          executeSingleAgentLogic(
-            subAgent,
-            {
-              previous_agent: currentAgent.slug,
-              previous_output: stepExecution.output,
-              original_input: initialPayload
-            },
-            environment
-          )
-        )
+      const _runPoolWh = async <T>(tasks: Array<() => Promise<T>>, lim = 4): Promise<PromiseSettledResult<T>[]> => {
+        const out: PromiseSettledResult<T>[] = new Array(tasks.length);
+        let cur = 0;
+        await Promise.all(Array.from({ length: Math.min(lim, Math.max(tasks.length, 1)) }, async () => {
+          while (cur < tasks.length) {
+            const idx = cur++;
+            try { out[idx] = { status: 'fulfilled', value: await tasks[idx]() }; }
+            catch (reason) { out[idx] = { status: 'rejected', reason }; }
+          }
+        }));
+        return out;
+      };
+      const ramificacoes = await _runPoolWh(
+        subRes.rows.map((subAgent: any) => async () => {
+          visitedPipelineSlugs.add(String(subAgent.slug || '').toLowerCase());
+          if (subAgent.requires_approval) {
+            const waitRec = await createWorkflowWaitState({
+              agentSlug: subAgent.slug, agentName: subAgent.name, environment, triggerSource,
+              inputPayload: { previous_agent: currentAgent.slug, previous_output: stepExecution.output, original_input: initialPayload },
+              nextAgentSlug: subAgent.next_agent_slug,
+              approvalPrompt: subAgent.approval_message || `O agente "${subAgent.name}" aguarda aprovação humana.`
+            });
+            return { output: { status: 'WAITING_APPROVAL', executionId: waitRec.execution_id, resumeToken: waitRec.resume_token }, executionTimeMs: 0 };
+          }
+          return await Promise.race([
+            executeSingleAgentLogic(subAgent, {
+              previous_agent: currentAgent.slug, previous_output: stepExecution.output,
+              original_input: initialPayload, etapasAnteriores: [{ especialista: currentAgent.name, resultado: stepExecution.output }]
+            }, environment),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout (35s) no ramo ${subAgent.slug}`)), 35000))
+          ]);
+        }), 4
       );
-
       subRes.rows.forEach((subAgent: any, idx: number) => {
         const r = ramificacoes[idx];
         pipelineHistory.push({
-          hop: hop + 2,
-          agent: subAgent.name,
-          slug: subAgent.slug,
-          environment,
+          hop: hop + 2, agent: subAgent.name, slug: subAgent.slug, environment,
           output: r.status === 'fulfilled' ? r.value.output : (r as PromiseRejectedResult).reason?.message
         });
       });
-
       // __JOIN_WEBHOOK_SUPPORT__
-      let joinSlug = String(currentAgent.join_agent_slug || "").trim();
+      let joinSlug = String(currentAgent.join_agent_slug || '').trim().toLowerCase();
       if (!joinSlug) {
         const cnt = new Map<string, number>();
         for (const s of subRes.rows) {
-          const nx = String(s.next_agent_slug || "").trim();
-          if (nx) cnt.set(nx, (cnt.get(nx) || 0) + 1);
+          const nxList: string[] = [];
+          if (s.next_agent_slug) nxList.push(String(s.next_agent_slug).trim().toLowerCase());
+          let arr: any[] = [];
+          if (Array.isArray(s.next_agent_slugs)) arr = s.next_agent_slugs;
+          else if (typeof s.next_agent_slugs === 'string') { try { arr = JSON.parse(s.next_agent_slugs || '[]'); } catch {} }
+          for (const x of arr) if (x) nxList.push(String(x).trim().toLowerCase());
+          for (const nx of new Set(nxList)) if (nx && !visitedPipelineSlugs.has(nx)) cnt.set(nx, (cnt.get(nx) || 0) + 1);
         }
         for (const [k, v] of cnt.entries()) { if (v >= 2) { joinSlug = k; break; } }
       }
-      if (joinSlug) {
-        const jRes = await pool.query("SELECT * FROM ai_agents WHERE slug = $1 AND is_active = TRUE LIMIT 1;", [joinSlug]);
+      if (joinSlug && !visitedPipelineSlugs.has(joinSlug)) {
+        const jRes = await pool.query('SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;', [joinSlug]);
         if (jRes.rows.length > 0) {
-          currentPayload = { previous_agent: currentAgent.slug, fanout_results: pipelineHistory.slice(-subRes.rows.length), original_input: initialPayload };
+          const fanRes = pipelineHistory.slice(-subRes.rows.length);
+          currentPayload = {
+            previous_agent: currentAgent.slug, fanout_results: fanRes,
+            etapasAnteriores: fanRes.map((f: any) => ({ especialista: f.agent, resultado: f.output })),
+            original_input: initialPayload
+          };
           currentAgent = jRes.rows[0];
           hop += 2;
           continue;
@@ -405,7 +430,7 @@ export async function runAgentPipelineWithWaitSupport(
       break; // Conclui este branch após ramificar
     } else if (proximosSlugs.length === 1) {
       const nextRes = await pool.query(
-        'SELECT * FROM ai_agents WHERE slug = $1 AND is_active = TRUE LIMIT 1;',
+        'SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;',
         [proximosSlugs[0]]
       );
       if (nextRes.rows.length > 0) {
@@ -806,7 +831,7 @@ export async function handleAgentProductionWebhook(req: Request, res: Response) 
 
   try {
     const agentRes = await pool.query(
-      'SELECT * FROM ai_agents WHERE slug = $1 AND is_active = TRUE LIMIT 1;',
+      'SELECT * FROM ai_agents WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1;',
       [slug]
     );
 

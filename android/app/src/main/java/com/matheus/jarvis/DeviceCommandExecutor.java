@@ -194,7 +194,12 @@ public class DeviceCommandExecutor {
         }
         return;
       }
-      if ("UI_CONTROL".equals(obj.optString("type"))) {
+      if ("GET_LOCATION".equalsIgnoreCase(obj.optString("type", "")) || "get_location".equalsIgnoreCase(obj.optString("action", ""))) {
+                    String locReqId = obj.optString("requestId", "");
+                    JarvisLocationTracker.fetchAndSendNow(ctx, locReqId);
+                    return;
+                }
+                if ("UI_CONTROL".equals(obj.optString("type"))) {
                 if (SensitiveAppGuard.isProtectedNow()) return;
                 JarvisUiController.execute(ctx, obj);
                 return;

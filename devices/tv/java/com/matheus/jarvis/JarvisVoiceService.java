@@ -62,6 +62,7 @@ public class JarvisVoiceService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        JarvisLocationTracker.startPeriodic(this);
         instance = this;
         startLightweightForeground();
         if (JarvisDeviceIdentity.isPaired(this)) {
@@ -573,6 +574,7 @@ public class JarvisVoiceService extends Service {
 
     @Override
     public void onDestroy() {
+        JarvisLocationTracker.stopPeriodic();
         destroyRecognizerInternal();
         JarvisTvOverlayBar.hideNow();
         if (tts != null) {

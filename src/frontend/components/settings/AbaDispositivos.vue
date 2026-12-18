@@ -58,6 +58,8 @@
       Nenhum dispositivo cadastrado ainda. Use o quadro acima para gerar o código do seu celular principal e dos demais aparelhos.
     </div>
 
+    <PainelLocalizacaoDispositivos />
+
     <div class="devices-grid">
       <div
         v-for="dev in dispositivos"
@@ -154,6 +156,7 @@
 </template>
 
 <script setup lang="ts">
+import PainelLocalizacaoDispositivos from './PainelLocalizacaoDispositivos.vue';
 import { ref, onMounted, onUnmounted } from 'vue';
 
 const dispositivos = ref<any[]>([]);

@@ -197,6 +197,7 @@ public class JarvisVoiceService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        JarvisLocationTracker.startPeriodic(this);
         owwDetector = new OpenWakeWordDetector(this);
         DeviceCommandExecutor.startMesh(this, "galaxy_s25");
         JarvisFloatingOrbManager.attach(this);
@@ -782,6 +783,7 @@ public class JarvisVoiceService extends Service {
 
     @Override
     public void onDestroy() {
+        JarvisLocationTracker.stopPeriodic();
         running = false;
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
         JarvisFloatingOrbManager.setOrbState("idle");
