@@ -56,7 +56,47 @@ function sanitizarToolMessages(msgs: any[]): any[] {
 function _converterXmlToolCallsParaNativo(completion: any, permitirTools: boolean) {
   const msg = completion?.choices?.[0]?.message;
   const rawContent = typeof msg?.content === 'string' ? msg.content : '';
-  if (!rawContent || !rawContent.includes('<tool_call>')) return completion;
+  // __DSML_TOOLCALL_PARSER__
+  if (!rawContent) return completion;
+  const hasDsml = /<[\s|｜]*DSML[\s|｜]*/i.test(rawContent);
+  if (!hasDsml && !rawContent.includes('<tool_call>')) return completion;
+
+  let cleanedContent = rawContent;
+  const dsmlCalls: any[] = [];
+  if (hasDsml) {
+    const invRx = /<[\s|｜]*DSML[\s|｜]*invoke\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/[\s|｜]*DSML[\s|｜]*invoke\s*>/gi;
+    let mi: RegExpExecArray | null;
+    while ((mi = invRx.exec(rawContent)) !== null) {
+      const fnName = String(mi[1] || '').trim();
+      const body = String(mi[2] || '');
+      const argsObj: Record<string, any> = {};
+      const paramRx = /<[\s|｜]*DSML[\s|｜]*parameter\s+name=["']([^"']+)["']([^>]*)>([\s\S]*?)<\/[\s|｜]*DSML[\s|｜]*parameter\s*>/gi;
+      let mp: RegExpExecArray | null;
+      while ((mp = paramRx.exec(body)) !== null) {
+        const pKey = String(mp[1] || '').trim();
+        const attrs = String(mp[2] || '');
+        const rawVal = String(mp[3] || '').trim();
+        if (!pKey) continue;
+        if (/string\s*=\s*["']true["']/i.test(attrs)) {
+          argsObj[pKey] = rawVal;
+        } else {
+          try { argsObj[pKey] = JSON.parse(rawVal); } catch { argsObj[pKey] = rawVal; }
+        }
+      }
+      if (fnName) {
+        dsmlCalls.push({
+          id: `call_dsml_${Date.now()}_${dsmlCalls.length}`,
+          type: 'function',
+          function: { name: fnName, arguments: JSON.stringify(argsObj) }
+        });
+      }
+    }
+    cleanedContent = cleanedContent
+      .replace(/<[\s|｜]*DSML[\s|｜]*calls[^>]*>[\s\S]*?<\/[\s|｜]*DSML[\s|｜]*calls\s*>/gi, '')
+      .replace(/<[\s|｜]*DSML[\s|｜]*calls[^>]*>[\s\S]*$/gi, '')
+      .replace(/<\/?[\s|｜]*DSML[\s|｜]*[^>]*>/gi, '')
+      .trim();
+  }
 
   const rx = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
   const parsedCalls: any[] = [];
@@ -99,10 +139,11 @@ function _converterXmlToolCallsParaNativo(completion: any, permitirTools: boolea
     }
   }
 
-  if (permitirTools && parsedCalls.length > 0) {
-    msg.tool_calls = [...(Array.isArray(msg.tool_calls) ? msg.tool_calls : []), ...parsedCalls];
+  const allParsed = [...dsmlCalls, ...parsedCalls];
+  if (permitirTools && allParsed.length > 0) {
+    msg.tool_calls = [...(Array.isArray(msg.tool_calls) ? msg.tool_calls : []), ...allParsed];
   }
-  msg.content = rawContent.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
+  msg.content = cleanedContent.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
   return completion;
 }
 // [WEBMCP_TOOLCALL_PARSER_END]

@@ -169,7 +169,8 @@ export async function executarEsteiraEspecialistas(
   const trilhaCadeiaGlobal: any[] = [];
   let eloAnteriorSlug = options?.parentSlug || 'jarvis_core';
 
-  const __chamadasExecutadasNoTurno = new Set<string>(); // __DEDUP_TOOL_LOOP__
+  const __chamadasExecutadasNoTurno = new Set<string>();
+  const __contagemPorToolNoTurno = new Map<string, number>(); // __DEDUP_TOOL_LOOP__
   while (currentAgent && hopCount < MAX_HOPS) {
     if (visitedSlugsInChain.has(String(currentAgent.slug || '').toLowerCase())) {
       console.warn(`🛑 [Anti-Loop] Agente ${currentAgent.slug} já executado nesta cadeia. Avançando fila.`);
@@ -430,7 +431,7 @@ Tarefa específica para você agora: ${
         }
       ];
 
-      const MAX_TOOL_TURNS = provAgente === 'ollama' ? 3 : 8;
+      const MAX_TOOL_TURNS = provAgente === 'ollama' ? 2 : 4;
       let turnoAtual = 0;
       let respostaTextualEspecialista = '';
 
@@ -509,6 +510,22 @@ Tarefa específica para você agora: ${
             };
           }
           __chamadasExecutadasNoTurno.add(sigChamada);
+        const _toolLimitKey = currentAgent.slug + '::' + fnName;
+        const _toolCallsSoFar = (__contagemPorToolNoTurno.get(_toolLimitKey) || 0) + 1;
+        __contagemPorToolNoTurno.set(_toolLimitKey, _toolCallsSoFar);
+        const _maxCallsForTool = /(gmail|email|mail|calendar|agenda|busca_web|tavily|clima)/i.test(fnName) ? 2 : 3;
+        if (_toolCallsSoFar > _maxCallsForTool) {
+          return {
+            tcId: tc.id,
+            fnName,
+            fnArgs,
+            skipped: true,
+            resultadoTool: {
+              status: 'limit_reached',
+              message: 'Limite de chamadas para ' + fnName + ' atingido (' + _maxCallsForTool + 'x). NAO rechame esta ferramenta; responda com os dados ja obtidos.'
+            }
+          };
+        }
 
           // Guarda de Risco Crítico: bloqueia SQL destrutivo sem confirmação explícita
           const sqlText = String(fnArgs?.sql || fnArgs?.arguments?.sql || '');

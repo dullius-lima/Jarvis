@@ -227,7 +227,7 @@ function prunePayload(val: any, maxChars: number): { value: any; truncated: bool
     const tail = val.slice(-Math.floor(maxChars * 0.1));
     const omitted = originalChars - head.length - tail.length;
     return {
-      value: `${head}\n\n[...TRUNCADO PELO POST-HOOK: ${omitted} chars omitidos para economia de tokens...]\n\n${tail}`,
+      value: `${head}\n\n[...TRUNCADO PELO POST-HOOK: ${omitted} chars omitidos — NAO rechame esta ferramenta; responda com os dados acima...]\n\n${tail}`,
       truncated: true,
       originalChars
     };
@@ -247,7 +247,8 @@ function prunePayload(val: any, maxChars: number): { value: any; truncated: bool
       _hook_truncated: true,
       total_items: val.length,
       kept_items: kept.length,
-      omitted_items: Math.max(0, val.length - kept.length)
+      omitted_items: Math.max(0, val.length - kept.length),
+      nota: 'NAO rechame a ferramenta; sintetize os itens retornados.'
     });
     return { value: kept, truncated: true, originalChars };
   }

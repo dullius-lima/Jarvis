@@ -120,7 +120,7 @@ export async function processarChamadasDeFerramentas(params: {
   let filaToolCallsAtual: any[] = Array.isArray(toolCalls) ? [...toolCalls] : [];
   let cicloOrquestrador = 0;
   const _inicioDespachoMs = Date.now();
-  const MAX_ORCHESTRATOR_CYCLES = 6;
+  const MAX_ORCHESTRATOR_CYCLES = 3;
   let textoFinal = '';
   let autoWhatsDisparado = false;
   const assinaturasExecutadas = new Set<string>();
