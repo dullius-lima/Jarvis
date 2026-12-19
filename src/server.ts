@@ -639,7 +639,12 @@ const DEFAULT_USER_PREFS = {
   bio_extra_mode: 'auto_night',
   bio_ecg_enabled: true,
   bio_ecg_mode: 'manual_only',
-  bio_history_retention_days: 730,
+    bio_history_retention_days: 730,
+  bio_storage_profile: 'high_res',
+  bio_intraday_retention_days: 30,
+  bio_bpm_delta_threshold: 5,
+  bio_heartbeat_min: 15,
+  bio_daily_point_cap: 360,
   listen_only_unlocked: false,
   listen_only_app_open: false,
   push_to_talk_only: false,
@@ -1062,6 +1067,135 @@ function formatCompactBioLine(person: any): string {
 }
 
 
+
+// ==================== MOTOR ALTA RESOLUÇÃO (PERFIL C: 30D INTRADIÁRIO + 2 ANOS HORÁRIO/ANOMALIAS) ====================
+const lastIntradaySavedMap = new Map<string, { ts: number; bpm: number | null; spo2: number | null; activity: string; dayKey: string; countToday: number }>();
+const anomalyStreakMap = new Map<string, { type: string; count: number; lastAlertTs: number }>();
+
+function getLocalHourBR(date = new Date()): string {
+  try {
+    const h = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Campo_Grande',
+      hour: '2-digit',
+      hour12: false
+    }).format(date).padStart(2, '0');
+    return h === '24' ? '00' : h;
+  } catch {
+    return String(date.getHours()).padStart(2, '0');
+  }
+}
+
+async function recordHighResIntradayAndAnomalies(entry: any): Promise<{ intradaySaved: boolean; anomalyRecorded: string | null }> {
+  const result = { intradaySaved: false, anomalyRecorded: null as string | null };
+  try {
+    if (!entry || entry.sourceType === 'manual_daily') return result;
+    const prefs = readLocalSensorPrefs();
+    const m = entry.metrics || {};
+
+    // Higiene: ignora leitura óptica fora do pulso ou artefatos impossíveis
+    if (m.on_wrist === false) return result;
+    const rawBpm = m.heart_rate_bpm != null ? Number(m.heart_rate_bpm) : null;
+    const bpm = (rawBpm != null && rawBpm > 30 && rawBpm < 230) ? rawBpm : null;
+    const spo2 = (m.spo2_pct != null && Number(m.spo2_pct) >= 70 && Number(m.spo2_pct) <= 100) ? Number(m.spo2_pct) : null;
+    const actType = String(m.activity_type || 'Repouso');
+    const isWorkout = Boolean(m.workout_active) || /treino|academia|corrida|muscula|ciclismo|esporte/i.test(actType);
+    const isManual = String(m.trigger_reason || '') === 'manual_check';
+
+    const personName = String(entry.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+    const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const today = getLocalDateKeyBR();
+    const nowIso = entry.recordedAt || new Date().toISOString();
+    const nowMs = new Date(nowIso).getTime();
+
+    // A) Detector determinístico de anomalias (2 leituras seguidas fora da faixa segura -> 2 anos)
+    let detectedType: string | null = null;
+    let detectedDesc = '';
+    if (!isWorkout && /repouso/i.test(actType) && bpm != null) {
+      if (bpm > 105) { detectedType = 'tachycardia_rest'; detectedDesc = `BPM alto em repouso (${bpm} BPM)`; }
+      else if (bpm < 45) { detectedType = 'bradycardia_rest'; detectedDesc = `BPM baixo em repouso (${bpm} BPM)`; }
+    }
+    if (!detectedType && spo2 != null && spo2 < 93) {
+      detectedType = 'low_spo2';
+      detectedDesc = `Oxigenação reduzida (SpO2 ${spo2}%)`;
+    }
+
+    const prevStreak = anomalyStreakMap.get(slug) || { type: '', count: 0, lastAlertTs: 0 };
+    if (detectedType) {
+      const nextCount = prevStreak.type === detectedType ? prevStreak.count + 1 : 1;
+      const cooldownOk = (nowMs - prevStreak.lastAlertTs) >= 30 * 60 * 1000;
+      if (nextCount >= 2 && cooldownOk) {
+        const anomalyKey = `bio_anomaly:${slug}:${nowMs}`;
+        const anomalyEntry = {
+          eventKey: anomalyKey,
+          personName,
+          type: detectedType,
+          description: detectedDesc,
+          bpm,
+          spo2,
+          activity_type: actType,
+          deviceName: entry.deviceName || entry.deviceId,
+          recordedAt: nowIso
+        };
+        await pool.query(
+          `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+           VALUES ('bio_anomalies', $1, $2::jsonb, $3, 'ALERT')
+           ON CONFLICT (event_id) DO NOTHING;`,
+          [anomalyKey, JSON.stringify(anomalyEntry), slug]
+        ).catch(() => {});
+        anomalyStreakMap.set(slug, { type: detectedType, count: nextCount, lastAlertTs: nowMs });
+        result.anomalyRecorded = detectedDesc;
+      } else {
+        anomalyStreakMap.set(slug, { type: detectedType, count: nextCount, lastAlertTs: prevStreak.lastAlertTs });
+      }
+    } else if (prevStreak.count > 0) {
+      anomalyStreakMap.set(slug, { type: '', count: 0, lastAlertTs: prevStreak.lastAlertTs });
+    }
+
+    // B) Filtro fino intradiário (Alta Resolução: delta >= 5 bpm ou 15 min; em treino: >= 3 bpm ou 2 min; teto 360/dia)
+    const bpmDeltaMin = isWorkout ? 3 : Math.max(2, Number(prefs.bio_bpm_delta_threshold || 5));
+    const heartbeatMs = (isWorkout ? 2 : Math.max(5, Number(prefs.bio_heartbeat_min || 15))) * 60 * 1000;
+    const dailyCap = Math.max(60, Number(prefs.bio_daily_point_cap || 360));
+
+    const prev = lastIntradaySavedMap.get(slug);
+    const sameDay = prev && prev.dayKey === today;
+    const countToday = sameDay ? prev.countToday : 0;
+
+    const bpmChanged = bpm != null && (!prev || prev.bpm == null || Math.abs(bpm - prev.bpm) >= bpmDeltaMin);
+    const spo2Changed = spo2 != null && (!prev || prev.spo2 == null || Math.abs(spo2 - prev.spo2) >= 2);
+    const actChanged = !prev || prev.activity !== actType;
+    const heartbeatDue = !prev || (nowMs - prev.ts) >= heartbeatMs;
+    const withinCap = countToday < dailyCap;
+
+    const shouldSave = isManual || Boolean(result.anomalyRecorded) || (withinCap && (bpmChanged || spo2Changed || actChanged || heartbeatDue));
+    if (shouldSave && (bpm != null || spo2 != null || m.steps_today != null)) {
+      const pointKey = `bio_pt:${slug}:${nowMs}`;
+      const pointDoc = {
+        dateKey: today,
+        hour: getLocalHourBR(new Date(nowMs)),
+        recordedAt: nowIso,
+        personName,
+        sourceType: entry.sourceType,
+        deviceName: entry.deviceName || entry.deviceId,
+        bpm,
+        spo2,
+        steps_today: m.steps_today != null ? Number(m.steps_today) : null,
+        calories_kcal: m.calories_kcal != null ? Number(m.calories_kcal) : null,
+        activity_type: actType,
+        trigger: result.anomalyRecorded ? 'anomaly' : (isManual ? 'manual_check' : (isWorkout ? 'workout_hires' : 'delta_hires'))
+      };
+      await pool.query(
+        `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+         VALUES ('bio_intraday_points', $1, $2::jsonb, $3, 'POINT')
+         ON CONFLICT (event_id) DO NOTHING;`,
+        [pointKey, JSON.stringify(pointDoc), slug]
+      ).catch(() => {});
+      lastIntradaySavedMap.set(slug, { ts: nowMs, bpm, spo2, activity: actType, dayKey: today, countToday: countToday + 1 });
+      result.intradaySaved = true;
+    }
+  } catch {}
+  return result;
+}
+
 // Consolida 1 registro por dia + sessões de academia/treino (nunca polui vector_documents nem jarvis_chat_memory)
 async function updateDailyBioArchive(entry: any): Promise<void> {
   try {
@@ -1102,9 +1236,18 @@ async function updateDailyBioArchive(entry: any): Promise<void> {
       || /treino|academia|corrida|muscula|ciclismo|esporte/i.test(actType)
       || (bpm != null && bpm >= 115 && Number(m.steps_today ?? 0) >= d.steps_today);
 
-    if (bpm != null && bpm > 25 && bpm < 240) {
+    if (bpm != null && bpm > 30 && bpm < 230 && m.on_wrist !== false) {
       d.bpm_min = d.bpm_min == null ? bpm : Math.min(d.bpm_min, bpm);
       d.bpm_max = d.bpm_max == null ? bpm : Math.max(d.bpm_max, bpm);
+      const hrSlot = getLocalHourBR(new Date(nowMs));
+      d.hourly_bpm = d.hourly_bpm || {};
+      const hb = d.hourly_bpm[hrSlot] || { sum: 0, count: 0, avg: bpm, min: bpm, max: bpm };
+      hb.sum += bpm;
+      hb.count += 1;
+      hb.avg = Math.round(hb.sum / hb.count);
+      hb.min = Math.min(hb.min, bpm);
+      hb.max = Math.max(hb.max, bpm);
+      d.hourly_bpm[hrSlot] = hb;
       if (!isWorkoutNow && /repouso/i.test(actType)) {
         d.resting_bpm_sum = Number(d.resting_bpm_sum || 0) + bpm;
         d.resting_bpm_count = Number(d.resting_bpm_count || 0) + 1;
@@ -1216,7 +1359,8 @@ app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
     const eventKey = `sensor:${entry.sourceType}:${entry.deviceId}`;
     await upsertWearableRecord(eventKey, entry);
     await updateDailyBioArchive(entry);
-    return res.json({ success: true, data: { ...entry, eventKey } });
+    const hiResMeta = await recordHighResIntradayAndAnomalies(entry);
+    return res.json({ success: true, data: { ...entry, eventKey, ...hiResMeta } });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao gravar sensor.' });
   }
@@ -1240,9 +1384,16 @@ async function purgeOldBioHistory(): Promise<void> {
   lastBioPurgeMs = now;
   const prefs = readLocalSensorPrefs();
   const days = Math.min(730, Math.max(30, Number(prefs?.bio_history_retention_days || 730)));
+  const intradayDays = Math.min(90, Math.max(7, Number(prefs?.bio_intraday_retention_days || 30)));
   await pool.query(
     `DELETE FROM dynamic_collections
-     WHERE collection_name IN ('bio_daily_history', 'bio_ecg_records')
+     WHERE collection_name = 'bio_intraday_points'
+       AND created_at < NOW() - ($1 || ' days')::interval;`,
+    [intradayDays]
+  ).catch(() => {});
+  await pool.query(
+    `DELETE FROM dynamic_collections
+     WHERE collection_name IN ('bio_daily_history', 'bio_ecg_records', 'bio_anomalies')
        AND created_at < NOW() - ($1 || ' days')::interval;`,
     [days]
   ).catch(() => {});
@@ -1308,6 +1459,47 @@ app.get('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
     return res.json({ success: true, data: r.rows.map((x: any) => x.document_data) });
   } catch {
     return res.json({ success: true, data: [] });
+  }
+});
+
+
+app.get('/api/v1/sensors/intraday', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
+    const slug = person.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const hours = Math.min(720, Math.max(1, Number(req.query.hours || 24)));
+    const r = await pool.query(
+      `SELECT document_data FROM dynamic_collections
+       WHERE collection_name = 'bio_intraday_points'
+         AND webhook_source = $1
+         AND created_at >= NOW() - ($2 || ' hours')::interval
+       ORDER BY created_at ASC LIMIT 2000;`,
+      [slug, hours]
+    );
+    return res.json({ success: true, profile: 'high_res', hours, total: r.rows.length, data: r.rows.map((x: any) => x.document_data) });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao consultar pontos intradiários.' });
+  }
+});
+
+app.get('/api/v1/sensors/anomalies', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
+    const slug = person.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const days = Math.min(730, Math.max(1, Number(req.query.days || 30)));
+    const r = await pool.query(
+      `SELECT document_data FROM dynamic_collections
+       WHERE collection_name = 'bio_anomalies'
+         AND webhook_source = $1
+         AND created_at >= NOW() - ($2 || ' days')::interval
+       ORDER BY created_at DESC LIMIT 100;`,
+      [slug, days]
+    );
+    return res.json({ success: true, days, total: r.rows.length, data: r.rows.map((x: any) => x.document_data) });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao consultar anomalias.' });
   }
 });
 
@@ -1551,11 +1743,21 @@ app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => 
           [ecgSlug]
         ).then((r: any) => r.rows.map((x: any) => x.document_data)).catch(() => []);
         const ecgLine = ecgRows.length ? ' | [ULTIMOS_ECG]: ' + ecgRows.map((e: any) => `${String(e.recordedAt||'').slice(0,10)} ${e.classification}${e.avgBpm ? '('+e.avgBpm+'bpm)' : ''}`).join('; ') : '';
-        const histLine = hist7.length > 14 ? (' | [TENDENCIA_MENSAL_2ANOS]: ' + summarizeMonthlyTrend(hist7) + ecgLine) : hist7.length > 0
+        const todayHist = hist7.find((h: any) => h.dateKey === getLocalDateKeyBR()) || hist7[0];
+        const hourlyStr = todayHist?.hourly_bpm
+          ? ' | [CURVA_HORARIA_HOJE]: ' + Object.keys(todayHist.hourly_bpm).sort().map((hr) => `${hr}h=${todayHist.hourly_bpm[hr].avg}bpm(${todayHist.hourly_bpm[hr].min}-${todayHist.hourly_bpm[hr].max})`).join(', ')
+          : '';
+        const anomRows = await pool.query(
+          `SELECT document_data FROM dynamic_collections WHERE collection_name = 'bio_anomalies' AND webhook_source = $1 AND created_at >= NOW() - INTERVAL '30 days' ORDER BY created_at DESC LIMIT 5;`,
+          [ecgSlug]
+        ).then((r: any) => r.rows.map((x: any) => x.document_data)).catch(() => []);
+        const anomStr = anomRows.length ? ' | [ANOMALIAS_30D]: ' + anomRows.map((a: any) => `${String(a.recordedAt||'').slice(0,16).replace('T',' ')} ${a.description}`).join('; ') : '';
+        const extraBioMeta = ecgLine + hourlyStr + anomStr;
+        const histLine = hist7.length > 14 ? (' | [TENDENCIA_MENSAL_2ANOS]: ' + summarizeMonthlyTrend(hist7) + extraBioMeta) : hist7.length > 0
           ? ' | [HISTORICO_7D]: ' + hist7.map((h: any) =>
               `${h.dateKey}: repouso=${h.resting_bpm_avg ?? '-'}bpm, max=${h.bpm_max ?? '-'}bpm, passos=${h.steps_today || 0}, kcal=${h.calories_kcal || 0}, sono=${h.sleep_hours ?? '-'}h, agua=${h.water_ml || 0}ml, treinos=${(h.workouts || []).length}${h.active_workout ? '(TREINANDO_AGORA)' : ''}`
             ).join('; ')
-          : ecgLine;
+          : extraBioMeta;
         const tag = `\n\n[BIO_TELEMETRIA_REAL]: ${compact}${histLine}`;
         if (req.body?.sensorData && typeof req.body.sensorData === 'object' && req.body.sensorData.textPrompt) {
           req.body.sensorData.textPrompt += tag;
