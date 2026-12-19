@@ -617,6 +617,14 @@ app.get('/api/v1/prompts/versions/:slug', requireJwtAuth, async (req: Request, r
 // 6.1 Preferências de Modos & Áudio (Sincronização App Android + Web)
 const DEFAULT_USER_PREFS = {
   listen_screen_off: true,
+  sensors_master_enabled: false,
+  sensors_inject_llm_context: false,
+  sensors_zero_token_queries: true,
+  sensors_watch_biometrics: false,
+  sensors_health_connect_ring: false,
+  sensors_glasses_audio_imu: false,
+  sensors_phone_environment: false,
+  sensors_sync_interval_min: 15,
   listen_only_unlocked: false,
   listen_only_app_open: false,
   push_to_talk_only: false,
@@ -856,6 +864,58 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
   } catch (e: any) {
     console.error('[VoiceTurn] Erro:', e?.message || e);
     return res.status(500).json({ success: false, error: e?.message || 'Erro interno' });
+  }
+});
+
+
+// --- HUB DE SENSORES & WEARABLES (0 TOKENS | REAPROVEITA dynamic_collections) ---
+const latestWearableCache = new Map<string, any>();
+
+app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
+  try {
+    const { deviceId, deviceName, sourceType = 'other', metrics } = req.body || {};
+    if (!deviceId || !metrics) {
+      return res.status(400).json({ success: false, error: 'deviceId e metrics são obrigatórios.' });
+    }
+    const entry = {
+      deviceId: String(deviceId),
+      deviceName: String(deviceName || deviceId),
+      sourceType: String(sourceType),
+      metrics,
+      recordedAt: new Date().toISOString()
+    };
+    const eventKey = `sensor:${entry.sourceType}:${entry.deviceId}`;
+    latestWearableCache.set(eventKey, entry);
+
+    await pool.query(
+      `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+       VALUES ('wearable_sensors', $1, $2::jsonb, $3, 'SYNCED')
+       ON CONFLICT (event_id) DO UPDATE
+       SET document_data = EXCLUDED.document_data,
+           webhook_source = EXCLUDED.webhook_source,
+           created_at = NOW();`,
+      [eventKey, JSON.stringify(entry), entry.sourceType]
+    ).catch(() => {});
+
+    return res.json({ success: true, data: entry });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao gravar sensor.' });
+  }
+});
+
+app.get('/api/v1/sensors/latest', async (_req: Request, res: Response) => {
+  try {
+    const r = await pool.query(
+      `SELECT document_data FROM dynamic_collections
+       WHERE collection_name = 'wearable_sensors'
+       ORDER BY created_at DESC LIMIT 20;`
+    );
+    const data = r.rows.length > 0
+      ? r.rows.map((row: any) => row.document_data)
+      : Array.from(latestWearableCache.values());
+    return res.json({ success: true, data });
+  } catch {
+    return res.json({ success: true, data: Array.from(latestWearableCache.values()) });
   }
 });
 

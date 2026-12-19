@@ -78,12 +78,91 @@
       </div>
     </section>
 
+    
+    <section class="glass-card">
+      <div class="card-head">
+        <div>
+          <h4 class="section-title" style="margin:0;color:#38bdf8;">🧬 Sensores, Biometria &amp; Wearables</h4>
+          <p class="card-sub">Relógios, anéis (Health Connect), óculos e sinais do aparelho com trava de economia de tokens</p>
+        </div>
+        <span class="pct-pill" :style="tokenBadgeStyle">{{ tokenBadgeText }}</span>
+      </div>
+
+      <div class="toggle-item" style="margin-top:10px;">
+        <div class="toggle-info">
+          <span class="toggle-name">⚡ Ativar Hub de Sensores &amp; Sinais (Chave Mestra)</span>
+          <span class="toggle-desc">Libera sincronização de relógio, anel, óculos e celular no banco do JARVIS (0 tokens na coleta)</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" v-model="prefs.sensors_master_enabled" @change="onToggleMasterSensors" />
+          <span class="slider-round"></span>
+        </label>
+      </div>
+
+      <div class="toggle-item" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
+        <div class="toggle-info">
+          <span class="toggle-name">🧠 Injetar Sinais no Cérebro a Cada Mensagem (Usa Tokens)</span>
+          <span class="toggle-desc">Desligue para preservar tokens; quando ativo, a IA lê seus sinais automaticamente em toda conversa</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" v-model="prefs.sensors_inject_llm_context" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
+          <span class="slider-round"></span>
+        </label>
+      </div>
+
+      <div class="toggle-item" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
+        <div class="toggle-info">
+          <span class="toggle-name">🛡️ Consultas Diretas de Sinais (Modo 0 Tokens)</span>
+          <span class="toggle-desc">Responde batimentos, passos, sono e bateria direto do banco sem acionar modelo pago</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" v-model="prefs.sensors_zero_token_queries" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
+          <span class="slider-round"></span>
+        </label>
+      </div>
+
+      <div class="toggle-item" v-for="src in sensorSources" :key="src.key" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
+        <div class="toggle-info">
+          <span class="toggle-name">{{ src.title }}</span>
+          <span class="toggle-desc">{{ src.desc }}</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" v-model="prefs[src.key]" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
+          <span class="slider-round"></span>
+        </label>
+      </div>
+
+      <div class="cont-box" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
+        <div class="cont-head">
+          <span>Intervalo de Sincronização dos Wearables</span>
+          <span class="cont-val">{{ prefs.sensors_sync_interval_min === 0 ? 'Só sob demanda' : prefs.sensors_sync_interval_min + ' min' }}</span>
+        </div>
+        <input type="range" min="0" max="60" step="5" v-model.number="prefs.sensors_sync_interval_min" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" class="neon-slider" />
+      </div>
+
+      <div class="meter-section">
+        <div class="meter-head">
+          <span class="meter-label">📡 Últimos Sinais Recebidos ({{ latestSignals.length }})</span>
+          <button type="button" @click="loadLatestSignals" class="test-btn">🔄 Atualizar Sinais</button>
+        </div>
+        <div v-if="latestSignals.length === 0" class="meter-hint">
+          Nenhum sinal sincronizado ainda. Quando o relógio, anel ou celular enviar telemetria, ela aparecerá aqui.
+        </div>
+        <div v-else class="signals-list">
+          <div v-for="(sig, idx) in latestSignals" :key="idx" class="signal-chip">
+            <strong>{{ sig.deviceName || sig.deviceId }} ({{ sig.sourceType }})</strong>
+            <span>{{ JSON.stringify(sig.metrics) }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <div v-if="statusMsg" class="toast-msg">{{ statusMsg }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 
 const BASE = window.location.origin.includes('localhost') ? 'http://163.176.111.18' : '';
 const prefs = ref<any>({
@@ -95,7 +174,15 @@ const prefs = ref<any>({
   voice_lock_only_registered: false,
   chime_enabled: true,
   silent_text_only: false,
-  continuous_chat_seconds: 15
+  continuous_chat_seconds: 15,
+  sensors_master_enabled: false,
+  sensors_inject_llm_context: false,
+  sensors_zero_token_queries: true,
+  sensors_watch_biometrics: false,
+  sensors_health_connect_ring: false,
+  sensors_glasses_audio_imu: false,
+  sensors_phone_environment: false,
+  sensors_sync_interval_min: 15
 });
 
 const toggleList = [
@@ -108,6 +195,43 @@ const toggleList = [
   { key: 'silent_text_only', title: 'Modo Silencioso (Responder Só em Texto)', desc: 'Não emite áudio nos alto-falantes' }
 ];
 
+
+const sensorSources = [
+  { key: 'sensors_watch_biometrics', title: '⌚ Relógio (Wear OS): Batimentos, Passos & Bateria', desc: 'Leitura direta via SensorManager do jarvis-watch.apk' },
+  { key: 'sensors_health_connect_ring', title: '💍 Anéis & Saúde (Health Connect): Sono, SpO2 & HRV', desc: 'Sincroniza Galaxy Ring, Oura e Samsung Health pelo celular' },
+  { key: 'sensors_glasses_audio_imu', title: '🕶️ Óculos Inteligentes: Áudio, Proximidade & Movimento', desc: 'Captura comandos de voz e telemetria IMU compatível' },
+  { key: 'sensors_phone_environment', title: '📱 Celular: Acelerômetro, Luz, Proximidade & GPS', desc: 'Telemetria ambiental e movimento do smartphone' }
+];
+
+const latestSignals = ref<any[]>([]);
+
+const tokenBadgeText = computed(() => {
+  if (!prefs.value.sensors_master_enabled) return '0 Tokens • Desligado';
+  if (prefs.value.sensors_inject_llm_context) return '⚡ IA Ativa (Usa Tokens)';
+  return '0 Tokens • Econômico';
+});
+
+const tokenBadgeStyle = computed(() => {
+  if (!prefs.value.sensors_master_enabled) return { background: 'rgba(51,65,85,0.45)', borderColor: '#475569', color: '#94a3b8' };
+  if (prefs.value.sensors_inject_llm_context) return { background: 'rgba(245,158,11,0.2)', borderColor: '#f59e0b', color: '#fcd34d' };
+  return { background: 'rgba(16,185,129,0.2)', borderColor: '#10b981', color: '#6ee7b7' };
+});
+
+function onToggleMasterSensors() {
+  if (!prefs.value.sensors_master_enabled) {
+    prefs.value.sensors_inject_llm_context = false;
+  }
+  savePrefs();
+}
+
+async function loadLatestSignals() {
+  try {
+    const r = await fetch(`${BASE}/api/v1/sensors/latest`);
+    const j = await r.json();
+    if (j?.success && Array.isArray(j.data)) latestSignals.value = j.data;
+  } catch {}
+}
+
 const statusMsg = ref('');
 const testingMic = ref(false);
 const liveLevel = ref(0);
@@ -118,6 +242,7 @@ let rafId: number | null = null;
 let saveTimer: any = null;
 
 onMounted(async () => {
+  loadLatestSignals();
   try {
     const r = await fetch(`${BASE}/api/v1/preferences`);
     const j = await r.json();
@@ -284,4 +409,10 @@ onUnmounted(stopMicTest);
 .cont-head { display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 8px; color: #cbd5e1; }
 .cont-val { color: #38bdf8; font-weight: 700; }
 .toast-msg { background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; border-radius: 12px; padding: 10px; text-align: center; font-size: 0.76rem; font-weight: 600; }
+
+.signals-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.signal-chip { background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; }
+.signal-chip strong { color: #7dd3fc; }
+.signal-chip span { color: #cbd5e1; word-break: break-word; font-family: monospace; }
+
 </style>

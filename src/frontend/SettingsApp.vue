@@ -72,7 +72,7 @@
           :class="{ active: abaAtiva === 'prefs' }"
           class="nav-item"
         >
-          🎛️ Modos &amp; Áudio
+          🎛️ Áudio, Sensores &amp; Modos
         </button>
 
         <button
