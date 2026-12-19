@@ -141,6 +141,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int rc, String[] p, int[] g) {
         super.onRequestPermissionsResult(rc, p, g);
+        checkAndRequestSensorPerms();
         triggerWatchVoice();
     }
 
@@ -155,6 +156,29 @@ public class MainActivity extends Activity {
         if (liveStatusView != null) liveStatusView.setText("🎙️ Fale agora...");
     }
 
-    @Override protected void onResume() { super.onResume(); isAppInForeground = true; }
+    @Override protected void onResume() { super.onResume(); isAppInForeground = true; checkAndRequestSensorPerms(); }
     @Override protected void onPause() { isAppInForeground = false; super.onPause(); }
+
+    private void checkAndRequestSensorPerms() {
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            java.util.List<String> missing = new java.util.ArrayList<>();
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.BODY_SENSORS);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.ACTIVITY_RECOGNITION);
+            }
+            if (!missing.isEmpty()) {
+                ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), 302);
+            } else {
+                JarvisLocationTracker.startPeriodic(this);
+                JarvisLocationTracker.syncSensorsNow(this);
+            }
+        } catch (Exception ignored) {}
+    }
+
 }

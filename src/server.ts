@@ -625,6 +625,10 @@ const DEFAULT_USER_PREFS = {
   sensors_glasses_audio_imu: false,
   sensors_phone_environment: false,
   sensors_sync_interval_min: 15,
+  sensors_person_name: 'Matheus',
+  sensors_water_goal_ml: 2500,
+  sensors_steps_goal: 8000,
+  sensors_calories_goal: 500,
   listen_only_unlocked: false,
   listen_only_app_open: false,
   push_to_talk_only: false,
@@ -868,36 +872,210 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
 });
 
 
-// --- HUB DE SENSORES & WEARABLES (0 TOKENS | REAPROVEITA dynamic_collections) ---
+
+// --- HUB DE BIO-TELEMETRIA & SENSORES (0 TOKENS | REAPROVEITA dynamic_collections) ---
 const latestWearableCache = new Map<string, any>();
+
+function getLocalDateKeyBR(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Campo_Grande' }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function readLocalSensorPrefs(): any {
+  try {
+    const prefsPath = `${process.cwd()}/user_preferences.json`;
+    const fsMod = require('fs');
+    if (fsMod.existsSync(prefsPath)) {
+      return JSON.parse(fsMod.readFileSync(prefsPath, 'utf-8'));
+    }
+  } catch {}
+  return {};
+}
+
+async function listAllWearableRecords(): Promise<any[]> {
+  try {
+    const r = await pool.query(
+      `SELECT event_id, document_data FROM dynamic_collections
+       WHERE collection_name = 'wearable_sensors'
+       ORDER BY created_at DESC LIMIT 40;`
+    );
+    if (r.rows.length > 0) {
+      return r.rows.map((row: any) => ({ ...(row.document_data || {}), eventKey: row.event_id }));
+    }
+  } catch {}
+  return Array.from(latestWearableCache.entries()).map(([eventKey, val]) => ({ ...val, eventKey }));
+}
+
+async function upsertWearableRecord(eventKey: string, entry: any): Promise<void> {
+  latestWearableCache.set(eventKey, entry);
+  await pool.query(
+    `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+     VALUES ('wearable_sensors', $1, $2::jsonb, $3, 'SYNCED')
+     ON CONFLICT (event_id) DO UPDATE
+     SET document_data = EXCLUDED.document_data,
+         webhook_source = EXCLUDED.webhook_source,
+         created_at = NOW();`,
+    [eventKey, JSON.stringify(entry), entry.sourceType || 'other']
+  ).catch(() => {});
+}
+
+async function buildPeopleBioSummary(): Promise<any[]> {
+  const prefs = readLocalSensorPrefs();
+  const defaultPerson = String(prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+  const waterGoal = Number(prefs.sensors_water_goal_ml || 2500);
+  const stepsGoal = Number(prefs.sensors_steps_goal || 8000);
+  const caloriesGoal = Number(prefs.sensors_calories_goal || 500);
+  const today = getLocalDateKeyBR();
+
+  const records = await listAllWearableRecords();
+  const byPerson = new Map<string, any>();
+
+  const ensurePerson = (name: string) => {
+    const key = name.toLowerCase();
+    if (!byPerson.has(key)) {
+      byPerson.set(key, {
+        personName: name,
+        updatedAt: null,
+        goals: { water_ml: waterGoal, steps: stepsGoal, calories_kcal: caloriesGoal },
+        vitals: {
+          heart_rate_bpm: null,
+          resting_hr_bpm: null,
+          spo2_pct: null,
+          stress_level: null,
+          steps_today: 0,
+          calories_kcal: 0,
+          active_minutes: 0,
+          distance_km: 0,
+          activity_type: 'Repouso',
+          sleep_hours: null,
+          sleep_quality: null,
+          water_ml: 0,
+          battery_pct: null,
+          charging: false,
+          light_lux: null
+        },
+        devices: []
+      });
+    }
+    return byPerson.get(key);
+  };
+
+  ensurePerson(defaultPerson);
+
+  for (const rec of records) {
+    const pName = String(rec.personName || defaultPerson).trim() || defaultPerson;
+    const p = ensurePerson(pName);
+    const m = rec.metrics || {};
+
+    if (!p.updatedAt || (rec.recordedAt && rec.recordedAt > p.updatedAt)) {
+      p.updatedAt = rec.recordedAt || p.updatedAt;
+    }
+
+    if (rec.sourceType !== 'manual_daily') {
+      p.devices.push({
+        eventKey: rec.eventKey,
+        deviceId: rec.deviceId,
+        deviceName: rec.deviceName || rec.deviceId,
+        sourceType: rec.sourceType || 'other',
+        recordedAt: rec.recordedAt,
+        metrics: m
+      });
+    }
+
+    if (m.heart_rate_bpm != null && p.vitals.heart_rate_bpm == null) p.vitals.heart_rate_bpm = Number(m.heart_rate_bpm);
+    if (m.resting_hr_bpm != null && p.vitals.resting_hr_bpm == null) p.vitals.resting_hr_bpm = Number(m.resting_hr_bpm);
+    if (m.spo2_pct != null && p.vitals.spo2_pct == null) p.vitals.spo2_pct = Number(m.spo2_pct);
+    if (m.stress_level != null && p.vitals.stress_level == null) p.vitals.stress_level = m.stress_level;
+
+    const stepsVal = Number(m.steps_today ?? m.steps_since_boot ?? 0);
+    if (stepsVal > p.vitals.steps_today) p.vitals.steps_today = stepsVal;
+
+    const kcalVal = Number(m.calories_kcal ?? 0);
+    if (kcalVal > p.vitals.calories_kcal) p.vitals.calories_kcal = kcalVal;
+
+    const activeVal = Number(m.active_minutes ?? 0);
+    if (activeVal > p.vitals.active_minutes) p.vitals.active_minutes = activeVal;
+
+    const distVal = Number(m.distance_km ?? 0);
+    if (distVal > p.vitals.distance_km) p.vitals.distance_km = distVal;
+
+    if (m.activity_type && p.vitals.activity_type === 'Repouso') p.vitals.activity_type = String(m.activity_type);
+    if (m.sleep_hours != null && p.vitals.sleep_hours == null) p.vitals.sleep_hours = Number(m.sleep_hours);
+    if (m.sleep_quality && !p.vitals.sleep_quality) p.vitals.sleep_quality = String(m.sleep_quality);
+
+    if (m.water_ml != null) {
+      if (!m.dateKey || m.dateKey === today) {
+        p.vitals.water_ml = Math.max(p.vitals.water_ml, Number(m.water_ml));
+      }
+    }
+    if (m.battery_pct != null && p.vitals.battery_pct == null) {
+      p.vitals.battery_pct = Number(m.battery_pct);
+      p.vitals.charging = Boolean(m.charging);
+    }
+    if (m.light_lux != null && p.vitals.light_lux == null) p.vitals.light_lux = Number(m.light_lux);
+  }
+
+  // Estima gasto calórico e distância a partir dos passos caso o dispositivo não envie direto
+  for (const p of byPerson.values()) {
+    if (p.vitals.calories_kcal <= 0 && p.vitals.steps_today > 0) {
+      p.vitals.calories_kcal = Math.round(p.vitals.steps_today * 0.042);
+    }
+    if (p.vitals.distance_km <= 0 && p.vitals.steps_today > 0) {
+      p.vitals.distance_km = Math.round(p.vitals.steps_today * 0.00075 * 100) / 100;
+    }
+    if (p.vitals.active_minutes <= 0 && p.vitals.steps_today > 0) {
+      p.vitals.active_minutes = Math.round(p.vitals.steps_today / 95);
+    }
+  }
+
+  return Array.from(byPerson.values());
+}
+
+function formatCompactBioLine(person: any): string {
+  const v = person.vitals || {};
+  const g = person.goals || {};
+  const parts: string[] = [];
+  if (v.heart_rate_bpm != null) parts.push(`BPM ${v.heart_rate_bpm}`);
+  if (v.spo2_pct != null) parts.push(`SpO2 ${v.spo2_pct}%`);
+  parts.push(`Atividade ${v.activity_type || 'Repouso'}`);
+  parts.push(`Passos ${v.steps_today || 0}/${g.steps || 8000}`);
+  parts.push(`Gasto ${v.calories_kcal || 0} kcal`);
+  if (v.active_minutes > 0) parts.push(`${v.active_minutes} min ativos`);
+  if (v.sleep_hours != null) parts.push(`Sono ${v.sleep_hours}h${v.sleep_quality ? ' (' + v.sleep_quality + ')' : ''}`);
+  parts.push(`Água ${v.water_ml || 0}/${g.water_ml || 2500} ml`);
+  if (v.battery_pct != null) parts.push(`Bat ${v.battery_pct}%`);
+  return `${person.personName}: ${parts.join(' | ')}`;
+}
 
 app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
   try {
-    const { deviceId, deviceName, sourceType = 'other', metrics } = req.body || {};
+    const prefs = readLocalSensorPrefs();
+    const { deviceId, deviceName, sourceType = 'other', personName, metrics } = req.body || {};
     if (!deviceId || !metrics) {
       return res.status(400).json({ success: false, error: 'deviceId e metrics são obrigatórios.' });
+    }
+    const cleanMetrics = { ...metrics };
+    const stepsRef = Number(cleanMetrics.steps_today ?? cleanMetrics.steps_since_boot ?? 0);
+    if (cleanMetrics.calories_kcal == null && stepsRef > 0) {
+      cleanMetrics.calories_kcal = Math.round(stepsRef * 0.042);
+    }
+    if (cleanMetrics.distance_km == null && stepsRef > 0) {
+      cleanMetrics.distance_km = Math.round(stepsRef * 0.00075 * 100) / 100;
     }
     const entry = {
       deviceId: String(deviceId),
       deviceName: String(deviceName || deviceId),
       sourceType: String(sourceType),
-      metrics,
+      personName: String(personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus',
+      metrics: cleanMetrics,
       recordedAt: new Date().toISOString()
     };
     const eventKey = `sensor:${entry.sourceType}:${entry.deviceId}`;
-    latestWearableCache.set(eventKey, entry);
-
-    await pool.query(
-      `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
-       VALUES ('wearable_sensors', $1, $2::jsonb, $3, 'SYNCED')
-       ON CONFLICT (event_id) DO UPDATE
-       SET document_data = EXCLUDED.document_data,
-           webhook_source = EXCLUDED.webhook_source,
-           created_at = NOW();`,
-      [eventKey, JSON.stringify(entry), entry.sourceType]
-    ).catch(() => {});
-
-    return res.json({ success: true, data: entry });
+    await upsertWearableRecord(eventKey, entry);
+    return res.json({ success: true, data: { ...entry, eventKey } });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao gravar sensor.' });
   }
@@ -905,18 +1083,212 @@ app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
 
 app.get('/api/v1/sensors/latest', async (_req: Request, res: Response) => {
   try {
-    const r = await pool.query(
-      `SELECT document_data FROM dynamic_collections
-       WHERE collection_name = 'wearable_sensors'
-       ORDER BY created_at DESC LIMIT 20;`
-    );
-    const data = r.rows.length > 0
-      ? r.rows.map((row: any) => row.document_data)
-      : Array.from(latestWearableCache.values());
-    return res.json({ success: true, data });
+    const data = await listAllWearableRecords();
+    return res.json({ success: true, data: data.filter((d) => d.sourceType !== 'manual_daily') });
   } catch {
-    return res.json({ success: true, data: Array.from(latestWearableCache.values()) });
+    return res.json({ success: true, data: [] });
   }
+});
+
+app.get('/api/v1/sensors/summary', async (_req: Request, res: Response) => {
+  try {
+    const people = await buildPeopleBioSummary();
+    return res.json({ success: true, data: people });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao consolidar bio-monitor.' });
+  }
+});
+
+app.post('/api/v1/sensors/daily-log', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const personName = String(req.body?.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+    const today = getLocalDateKeyBR();
+    const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const eventKey = `sensor:manual_daily:${slug}`;
+
+    const all = await listAllWearableRecords();
+    const existing = all.find((r) => r.eventKey === eventKey);
+    const prevMetrics = (existing?.metrics?.dateKey === today) ? existing.metrics : { dateKey: today, water_ml: 0 };
+
+    const nextMetrics: any = { ...prevMetrics, dateKey: today };
+    if (req.body?.addWaterMl != null) {
+      nextMetrics.water_ml = Math.max(0, Number(nextMetrics.water_ml || 0) + Number(req.body.addWaterMl));
+    }
+    if (req.body?.setWaterMl != null) {
+      nextMetrics.water_ml = Math.max(0, Number(req.body.setWaterMl));
+    }
+    if (req.body?.sleepHours != null) {
+      nextMetrics.sleep_hours = Number(req.body.sleepHours);
+      nextMetrics.sleep_quality = req.body?.sleepQuality || (nextMetrics.sleep_hours >= 7 ? 'Bom' : nextMetrics.sleep_hours >= 5.5 ? 'Moderado' : 'Curto');
+    }
+    if (req.body?.activityType) nextMetrics.activity_type = String(req.body.activityType);
+    if (req.body?.caloriesKcal != null) nextMetrics.calories_kcal = Number(req.body.caloriesKcal);
+
+    const entry = {
+      deviceId: `daily_${slug}`,
+      deviceName: `Registro Diário (${personName})`,
+      sourceType: 'manual_daily',
+      personName,
+      metrics: nextMetrics,
+      recordedAt: new Date().toISOString()
+    };
+    await upsertWearableRecord(eventKey, entry);
+    const people = await buildPeopleBioSummary();
+    return res.json({ success: true, data: entry, summary: people });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao registrar hábito diário.' });
+  }
+});
+
+app.delete('/api/v1/sensors/:eventKey', async (req: Request, res: Response) => {
+  try {
+    const key = decodeURIComponent(String(req.params.eventKey || ''));
+    latestWearableCache.delete(key);
+    await pool.query(
+      `DELETE FROM dynamic_collections WHERE collection_name = 'wearable_sensors' AND (event_id = $1 OR document_data->>'deviceId' = $1);`,
+      [key]
+    ).catch(() => {});
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao remover dispositivo.' });
+  }
+});
+
+// Middleware 0-Tokens + Injeção Cirúrgica de Saúde no Ingress (sem tocar no orchestratorService)
+app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => {
+  try {
+    if (req.method !== 'POST') return next();
+    const prefs = readLocalSensorPrefs();
+    if (!prefs?.sensors_master_enabled) return next();
+
+    const rawPrompt = String(
+      req.body?.sensorData?.textPrompt || req.body?.prompt || req.body?.textPrompt || req.body?.text || ''
+    ).trim();
+    if (!rawPrompt || rawPrompt.startsWith('**VAD') || rawPrompt.startsWith('**WAKE')) return next();
+
+    const norm = rawPrompt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const t0 = Date.now();
+    const defaultPerson = String(prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+
+    // 1) Registro rápido de água por voz/chat (0 tokens)
+    const waterMatch = norm.match(/(?:bebi|tomei|ingeri|registra|anota|adiciona|soma).{0,25}?(\d+(?:[.,]\d+)?)\s*(ml|litro|litros|l|copo|copos)\b.{0,20}?\bagua\b/)
+      || norm.match(/\bagua\b.{0,20}?(\d+(?:[.,]\d+)?)\s*(ml|litro|litros|l|copo|copos)\b/);
+    if (waterMatch && prefs.sensors_zero_token_queries !== false) {
+      let qty = parseFloat(waterMatch[1].replace(',', '.'));
+      const unit = waterMatch[2];
+      let addMl = unit.startsWith('l') ? Math.round(qty * 1000) : unit.startsWith('copo') ? Math.round(qty * 250) : Math.round(qty);
+      if (addMl > 0 && addMl <= 5000) {
+        const today = getLocalDateKeyBR();
+        const slug = defaultPerson.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+        const eventKey = `sensor:manual_daily:${slug}`;
+        const all = await listAllWearableRecords();
+        const existing = all.find((r) => r.eventKey === eventKey);
+        const prev = (existing?.metrics?.dateKey === today) ? existing.metrics : { dateKey: today, water_ml: 0 };
+        const totalMl = Number(prev.water_ml || 0) + addMl;
+        await upsertWearableRecord(eventKey, {
+          deviceId: `daily_${slug}`,
+          deviceName: `Registro Diário (${defaultPerson})`,
+          sourceType: 'manual_daily',
+          personName: defaultPerson,
+          metrics: { ...prev, dateKey: today, water_ml: totalMl },
+          recordedAt: new Date().toISOString()
+        });
+        const goal = Number(prefs.sensors_water_goal_ml || 2500);
+        const pct = Math.min(100, Math.round((totalMl / goal) * 100));
+        return res.json({
+          success: true,
+          agent: 'JARVIS Bio-Monitor (0 Tokens)',
+          agentId: 'jarvis_core',
+          nodeType: 'code',
+          triggeredSuccess: true,
+          memoryStored: false,
+          executionTimeMs: Date.now() - t0,
+          response: `Registrado +${addMl} ml de água para ${defaultPerson}. Total de hoje: ${totalMl} ml de ${goal} ml (${pct}% da meta).`
+        });
+      }
+    }
+
+    // 2) Registro rápido de sono por voz/chat (0 tokens)
+    const sleepMatch = norm.match(/(?:dormi|sono de|registra.{0,12}sono).{0,15}?(\d+(?:[.,]\d+)?)\s*(h|hora|horas)\b/);
+    if (sleepMatch && prefs.sensors_zero_token_queries !== false) {
+      const hrs = parseFloat(sleepMatch[1].replace(',', '.'));
+      if (hrs > 0 && hrs <= 18) {
+        const today = getLocalDateKeyBR();
+        const slug = defaultPerson.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+        const eventKey = `sensor:manual_daily:${slug}`;
+        const all = await listAllWearableRecords();
+        const existing = all.find((r) => r.eventKey === eventKey);
+        const prev = (existing?.metrics?.dateKey === today) ? existing.metrics : { dateKey: today, water_ml: 0 };
+        const quality = hrs >= 7 ? 'Bom' : hrs >= 5.5 ? 'Moderado' : 'Curto';
+        await upsertWearableRecord(eventKey, {
+          deviceId: `daily_${slug}`,
+          deviceName: `Registro Diário (${defaultPerson})`,
+          sourceType: 'manual_daily',
+          personName: defaultPerson,
+          metrics: { ...prev, dateKey: today, sleep_hours: hrs, sleep_quality: quality },
+          recordedAt: new Date().toISOString()
+        });
+        return res.json({
+          success: true,
+          agent: 'JARVIS Bio-Monitor (0 Tokens)',
+          agentId: 'jarvis_core',
+          nodeType: 'code',
+          triggeredSuccess: true,
+          memoryStored: false,
+          executionTimeMs: Date.now() - t0,
+          response: `Sono de ${hrs}h (${quality}) registrado para ${defaultPerson} no Bio-Monitor.`
+        });
+      }
+    }
+
+    const isHealthTopic = /\b(batimento|batimentos|bpm|frequencia cardiaca|passos|caloria|calorias|gasto calorico|atividade fisica|exercicio|sono|repouso|agua|hidratacao|spo2|oxigenacao|biometria|bio monitor|sinais vitais|bateria do relogio)\b/.test(norm);
+    const wantsAiAnalysis = /\b(analis|avali|relatorio|dica|recomend|melhorar|diagnost|resumo completo|como esta meu|como ta meu|como tem sido|como esta sendo|sugest)\b/.test(norm);
+
+    // 3) Consulta simples direta do banco (0 tokens)
+    if (isHealthTopic && !wantsAiAnalysis && prefs.sensors_zero_token_queries !== false) {
+      const people = await buildPeopleBioSummary();
+      const target = people.find((x) => norm.includes(x.personName.toLowerCase())) || people[0];
+      if (target) {
+        const v = target.vitals;
+        const g = target.goals;
+        const lines: string[] = [];
+        if (v.heart_rate_bpm != null) lines.push(`batimentos em ${v.heart_rate_bpm} BPM`);
+        if (v.spo2_pct != null) lines.push(`oxigenação em ${v.spo2_pct}%`);
+        lines.push(`${v.steps_today} passos hoje (gasto estimado de ${v.calories_kcal} kcal, status: ${v.activity_type})`);
+        if (v.sleep_hours != null) lines.push(`sono de ${v.sleep_hours}h (${v.sleep_quality || 'registrado'})`);
+        lines.push(`hidratação em ${v.water_ml} ml de ${g.water_ml} ml`);
+        if (v.battery_pct != null) lines.push(`bateria do vestível em ${v.battery_pct}%`);
+        return res.json({
+          success: true,
+          agent: 'JARVIS Bio-Monitor (0 Tokens)',
+          agentId: 'jarvis_core',
+          nodeType: 'code',
+          triggeredSuccess: true,
+          memoryStored: false,
+          executionTimeMs: Date.now() - t0,
+          response: `Resumo atual de ${target.personName}: ${lines.join('; ')}.`
+        });
+      }
+    }
+
+    // 4) Injeção cirúrgica para análise da IA (~45 tokens — só quando pedido ou chave IA ativa)
+    if ((isHealthTopic && wantsAiAnalysis) || prefs.sensors_inject_llm_context) {
+      const people = await buildPeopleBioSummary();
+      if (people.length > 0) {
+        const compact = people.map(formatCompactBioLine).join(' || ');
+        const tag = `\n\n[BIO_TELEMETRIA_REAL]: ${compact}`;
+        if (req.body?.sensorData && typeof req.body.sensorData === 'object' && req.body.sensorData.textPrompt) {
+          req.body.sensorData.textPrompt += tag;
+        } else if (typeof req.body?.prompt === 'string') {
+          req.body.prompt += tag;
+        } else if (typeof req.body?.textPrompt === 'string') {
+          req.body.textPrompt += tag;
+        }
+      }
+    }
+  } catch {}
+  return next();
 });
 
 app.get('/api/v1/preferences', requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {

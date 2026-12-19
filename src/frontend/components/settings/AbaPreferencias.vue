@@ -1,6 +1,21 @@
 <template>
   <div class="prefs-wrap">
-    <section class="glass-card">
+        <nav class="subtab-nav">
+      <button type="button" class="subtab-btn" :class="{ active: subTab === 'mic' }" @click="subTab = 'mic'">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+        Microfone &amp; Voz
+      </button>
+      <button type="button" class="subtab-btn" :class="{ active: subTab === 'modes' }" @click="subTab = 'modes'">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
+        Modos de Escuta
+      </button>
+      <button type="button" class="subtab-btn" :class="{ active: subTab === 'sensors' }" @click="subTab = 'sensors'; loadLatestSignals()">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        Sensores &amp; Bio-Monitor
+      </button>
+    </nav>
+
+    <section class="glass-card" v-show="subTab === 'mic'">
       <div class="card-head">
         <div>
           <h3 class="card-title">🎙️ Sensibilidade do Microfone</h3>
@@ -56,7 +71,7 @@
       </div>
     </section>
 
-    <section class="glass-card">
+    <section class="glass-card" v-show="subTab === 'modes'">
       <h4 class="section-title">⚙️ Modos de Escuta &amp; Áudio</h4>
       <div class="toggle-item" v-for="item in toggleList" :key="item.key">
         <div class="toggle-info">
@@ -79,19 +94,51 @@
     </section>
 
     
-    <section class="glass-card">
+    <section class="glass-card" v-show="subTab === 'sensors'">
       <div class="card-head">
         <div>
-          <h4 class="section-title" style="margin:0;color:#38bdf8;">🧬 Sensores, Biometria &amp; Wearables</h4>
-          <p class="card-sub">Relógios, anéis (Health Connect), óculos e sinais do aparelho com trava de economia de tokens</p>
+          <h4 class="section-title" style="margin:0;color:#e0f2fe;">Sensores, Biometria &amp; Wearables</h4>
+          <p class="card-sub">Controle de privacidade, economia de tokens e telemetria real dos dispositivos</p>
         </div>
         <span class="pct-pill" :style="tokenBadgeStyle">{{ tokenBadgeText }}</span>
       </div>
 
+      <!-- 3 Presets Rápidos de Operação -->
+      <div class="preset-grid">
+        <button type="button" class="preset-btn" :class="{ active: prefs.sensors_master_enabled && !prefs.sensors_inject_llm_context }" @click="applySensorPreset('eco')">
+          <strong>Econômico (0 Tokens)</strong>
+          <span>Coleta ativa + respostas diretas</span>
+        </button>
+        <button type="button" class="preset-btn" :class="{ active: prefs.sensors_master_enabled && prefs.sensors_inject_llm_context }" @click="applySensorPreset('ai')">
+          <strong>Contexto IA Contínuo</strong>
+          <span>Injeta resumo em toda conversa</span>
+        </button>
+        <button type="button" class="preset-btn" :class="{ active: !prefs.sensors_master_enabled }" @click="applySensorPreset('off')">
+          <strong>Privacidade Total</strong>
+          <span>Desliga todos os sensores</span>
+        </button>
+      </div>
+
+      <!-- Perfil Monitorado e Metas Diárias -->
+      <div class="bio-profile-grid">
+        <label class="bio-field">
+          <span>Pessoa Monitorada</span>
+          <input type="text" v-model="prefs.sensors_person_name" @change="savePrefs" placeholder="Matheus" />
+        </label>
+        <label class="bio-field">
+          <span>Meta Água (ml)</span>
+          <input type="number" step="100" min="500" max="6000" v-model.number="prefs.sensors_water_goal_ml" @change="savePrefs" />
+        </label>
+        <label class="bio-field">
+          <span>Meta Passos</span>
+          <input type="number" step="500" min="1000" max="30000" v-model.number="prefs.sensors_steps_goal" @change="savePrefs" />
+        </label>
+      </div>
+
       <div class="toggle-item" style="margin-top:10px;">
         <div class="toggle-info">
-          <span class="toggle-name">⚡ Ativar Hub de Sensores &amp; Sinais (Chave Mestra)</span>
-          <span class="toggle-desc">Libera sincronização de relógio, anel, óculos e celular no banco do JARVIS (0 tokens na coleta)</span>
+          <span class="toggle-name">Hub de Sensores &amp; Bio-Monitor (Chave Mestra)</span>
+          <span class="toggle-desc">Recebe batimentos, passos, calorias, sono e bateria no PostgreSQL (0 tokens na coleta)</span>
         </div>
         <label class="switch">
           <input type="checkbox" v-model="prefs.sensors_master_enabled" @change="onToggleMasterSensors" />
@@ -101,8 +148,8 @@
 
       <div class="toggle-item" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
         <div class="toggle-info">
-          <span class="toggle-name">🧠 Injetar Sinais no Cérebro a Cada Mensagem (Usa Tokens)</span>
-          <span class="toggle-desc">Desligue para preservar tokens; quando ativo, a IA lê seus sinais automaticamente em toda conversa</span>
+          <span class="toggle-name">Injetar Sinais na IA em Toda Mensagem (Usa Tokens)</span>
+          <span class="toggle-desc">Mantenha desligado para economizar; análises pedidas explicitamente já carregam seus sinais</span>
         </div>
         <label class="switch">
           <input type="checkbox" v-model="prefs.sensors_inject_llm_context" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
@@ -112,8 +159,8 @@
 
       <div class="toggle-item" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
         <div class="toggle-info">
-          <span class="toggle-name">🛡️ Consultas Diretas de Sinais (Modo 0 Tokens)</span>
-          <span class="toggle-desc">Responde batimentos, passos, sono e bateria direto do banco sem acionar modelo pago</span>
+          <span class="toggle-name">Consultas e Registros Diretos (Modo 0 Tokens)</span>
+          <span class="toggle-desc">Registra água/sono e responde batimentos, passos e calorias sem chamar modelo pago</span>
         </div>
         <label class="switch">
           <input type="checkbox" v-model="prefs.sensors_zero_token_queries" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
@@ -135,23 +182,53 @@
       <div class="cont-box" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
         <div class="cont-head">
           <span>Intervalo de Sincronização dos Wearables</span>
-          <span class="cont-val">{{ prefs.sensors_sync_interval_min === 0 ? 'Só sob demanda' : prefs.sensors_sync_interval_min + ' min' }}</span>
+          <span class="cont-val">{{ prefs.sensors_sync_interval_min === 0 ? 'Sob demanda' : prefs.sensors_sync_interval_min + ' min' }}</span>
         </div>
         <input type="range" min="0" max="60" step="5" v-model.number="prefs.sensors_sync_interval_min" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" class="neon-slider" />
       </div>
 
+      <!-- Cards Executivos de Telemetria (Fim do JSON cru) -->
       <div class="meter-section">
         <div class="meter-head">
-          <span class="meter-label">📡 Últimos Sinais Recebidos ({{ latestSignals.length }})</span>
-          <button type="button" @click="loadLatestSignals" class="test-btn">🔄 Atualizar Sinais</button>
+          <span class="meter-label">Dispositivos Sincronizados ({{ latestSignals.length }})</span>
+          <button type="button" @click="loadLatestSignals" class="test-btn">Atualizar</button>
         </div>
         <div v-if="latestSignals.length === 0" class="meter-hint">
-          Nenhum sinal sincronizado ainda. Quando o relógio, anel ou celular enviar telemetria, ela aparecerá aqui.
+          Nenhum dispositivo enviou sinais ainda. Instale o APK no relógio ou celular e ative a chave mestra acima.
         </div>
-        <div v-else class="signals-list">
-          <div v-for="(sig, idx) in latestSignals" :key="idx" class="signal-chip">
-            <strong>{{ sig.deviceName || sig.deviceId }} ({{ sig.sourceType }})</strong>
-            <span>{{ JSON.stringify(sig.metrics) }}</span>
+        <div v-else class="kpi-device-list">
+          <div v-for="sig in latestSignals" :key="sig.eventKey || sig.deviceId" class="kpi-device-card">
+            <div class="kpi-dev-top">
+              <div class="kpi-dev-id">
+                <span class="kpi-dot" :class="getDeviceStatusClass(sig.recordedAt)"></span>
+                <strong>{{ sig.deviceName || sig.deviceId }}</strong>
+                <span class="kpi-tag">{{ sig.personName || prefs.sensors_person_name || 'Matheus' }} • {{ sig.sourceType }}</span>
+              </div>
+              <div class="kpi-dev-right">
+                <span class="kpi-time">{{ formatRelTime(sig.recordedAt) }}</span>
+                <button type="button" class="kpi-del-btn" @click="removeSignalDevice(sig.eventKey || sig.deviceId)" title="Remover registro">Limpar</button>
+              </div>
+            </div>
+            <div class="kpi-metrics-row">
+              <div v-if="sig.metrics?.heart_rate_bpm != null" class="kpi-box">
+                <small>BPM</small><b>{{ sig.metrics.heart_rate_bpm }}</b>
+              </div>
+              <div v-if="sig.metrics?.steps_today != null || sig.metrics?.steps_since_boot != null" class="kpi-box">
+                <small>Passos</small><b>{{ Number(sig.metrics.steps_today ?? sig.metrics.steps_since_boot).toLocaleString('pt-BR') }}</b>
+              </div>
+              <div v-if="sig.metrics?.calories_kcal != null" class="kpi-box">
+                <small>Gasto</small><b>{{ sig.metrics.calories_kcal }} kcal</b>
+              </div>
+              <div v-if="sig.metrics?.activity_type" class="kpi-box">
+                <small>Atividade</small><b>{{ sig.metrics.activity_type }}</b>
+              </div>
+              <div v-if="sig.metrics?.sleep_hours != null" class="kpi-box">
+                <small>Sono</small><b>{{ sig.metrics.sleep_hours }}h</b>
+              </div>
+              <div v-if="sig.metrics?.battery_pct != null" class="kpi-box">
+                <small>Bateria</small><b>{{ sig.metrics.battery_pct }}%{{ sig.metrics.charging ? ' ⚡' : '' }}</b>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -204,6 +281,51 @@ const sensorSources = [
 ];
 
 const latestSignals = ref<any[]>([]);
+const subTab = ref<'mic' | 'modes' | 'sensors'>('sensors');
+
+function applySensorPreset(mode: 'eco' | 'ai' | 'off') {
+  if (mode === 'off') {
+    prefs.value.sensors_master_enabled = false;
+    prefs.value.sensors_inject_llm_context = false;
+  } else if (mode === 'eco') {
+    prefs.value.sensors_master_enabled = true;
+    prefs.value.sensors_inject_llm_context = false;
+    prefs.value.sensors_zero_token_queries = true;
+    prefs.value.sensors_watch_biometrics = true;
+    prefs.value.sensors_phone_environment = true;
+  } else {
+    prefs.value.sensors_master_enabled = true;
+    prefs.value.sensors_inject_llm_context = true;
+    prefs.value.sensors_zero_token_queries = true;
+    prefs.value.sensors_watch_biometrics = true;
+    prefs.value.sensors_phone_environment = true;
+  }
+  savePrefs();
+}
+
+function getDeviceStatusClass(ts?: string) {
+  if (!ts) return 'off';
+  const diffMin = (Date.now() - new Date(ts).getTime()) / 60000;
+  if (diffMin <= 15) return 'on';
+  if (diffMin <= 90) return 'idle';
+  return 'off';
+}
+
+function formatRelTime(ts?: string) {
+  if (!ts) return '--';
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(ts).getTime()) / 1000));
+  if (sec < 60) return `há ${sec}s`;
+  if (sec < 3600) return `há ${Math.floor(sec / 60)}m`;
+  return `há ${Math.floor(sec / 3600)}h`;
+}
+
+async function removeSignalDevice(key: string) {
+  try {
+    await fetch(`${BASE}/api/v1/sensors/${encodeURIComponent(key)}`, { method: 'DELETE' });
+    await loadLatestSignals();
+  } catch {}
+}
+
 
 const tokenBadgeText = computed(() => {
   if (!prefs.value.sensors_master_enabled) return '0 Tokens • Desligado';
@@ -414,5 +536,34 @@ onUnmounted(stopMicTest);
 .signal-chip { background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; }
 .signal-chip strong { color: #7dd3fc; }
 .signal-chip span { color: #cbd5e1; word-break: break-word; font-family: monospace; }
+
+
+.subtab-nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.subtab-btn { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 12px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.2); color: #94a3b8; font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: all 0.2s ease; }
+.subtab-btn.active { background: rgba(14, 165, 233, 0.18); border-color: #38bdf8; color: #e0f2fe; box-shadow: 0 0 16px rgba(56, 189, 248, 0.15); }
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; }
+.preset-btn { text-align: left; padding: 10px 12px; border-radius: 12px; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.2); color: #cbd5e1; cursor: pointer; display: flex; flex-direction: column; gap: 2px; transition: all 0.2s ease; }
+.preset-btn strong { font-size: 0.78rem; color: #f8fafc; }
+.preset-btn span { font-size: 0.68rem; color: #94a3b8; }
+.preset-btn.active { background: rgba(14, 165, 233, 0.16); border-color: #38bdf8; }
+.bio-profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.bio-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.7rem; color: #94a3b8; }
+.bio-field input { padding: 7px 10px; border-radius: 9px; border: 1px solid rgba(148, 163, 184, 0.24); background: rgba(2, 6, 23, 0.75); color: #f8fafc; font-size: 0.8rem; outline: none; }
+.bio-field input:focus { border-color: #38bdf8; }
+.kpi-device-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.kpi-device-card { background: rgba(15, 23, 42, 0.86); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.kpi-dev-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+.kpi-dev-id { display: flex; align-items: center; gap: 7px; font-size: 0.78rem; color: #f8fafc; }
+.kpi-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+.kpi-dot.on { background: #34d399; box-shadow: 0 0 8px #34d399; }
+.kpi-dot.idle { background: #f59e0b; }
+.kpi-tag { font-size: 0.68rem; color: #7dd3fc; background: rgba(56, 189, 248, 0.14); padding: 2px 7px; border-radius: 999px; }
+.kpi-dev-right { display: flex; align-items: center; gap: 8px; }
+.kpi-time { font-size: 0.7rem; color: #94a3b8; }
+.kpi-del-btn { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(248, 113, 113, 0.35); color: #fca5a5; border-radius: 7px; padding: 2px 8px; font-size: 0.68rem; cursor: pointer; }
+.kpi-metrics-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 6px; }
+.kpi-box { background: rgba(2, 6, 23, 0.65); border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.kpi-box small { font-size: 0.64rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
+.kpi-box b { font-size: 0.82rem; color: #e2e8f0; }
 
 </style>

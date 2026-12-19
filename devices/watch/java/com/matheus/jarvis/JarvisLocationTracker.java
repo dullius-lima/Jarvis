@@ -1,5 +1,13 @@
 package com.matheus.jarvis;
 
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.concurrent.CountDownLatch;
+
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
@@ -54,6 +62,7 @@ public class JarvisLocationTracker {
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleAtFixedRate(() -> {
             try {
+                new Thread(() -> syncSensorsIfEnabled(app, false)).start();
                 if (System.currentTimeMillis() - lastPostTs >= 55_000L) {
                     fetchAndSendNow(app, null);
                 }
@@ -302,4 +311,179 @@ public class JarvisLocationTracker {
             } catch (Exception ignored) {}
         }).start();
     }
+
+    // ==================== TELEMETRIA REAL DE SENSORES (0 TOKENS) ====================
+    private static final String SENSOR_SOURCE_TYPE = "watch";
+    private static volatile long lastSensorPostTs = 0L;
+
+    public static void syncSensorsNow(Context ctx) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        new Thread(() -> syncSensorsIfEnabled(app, true), "JarvisSensorNow").start();
+    }
+
+    private static void syncSensorsIfEnabled(Context app, boolean forceOnDemand) {
+        try {
+            if ("other".equals(SENSOR_SOURCE_TYPE)) return;
+            long now = System.currentTimeMillis();
+            if (forceOnDemand && (now - lastSensorPostTs < 15_000L)) return;
+
+            JSONObject prefs = fetchServerPrefs();
+            if (prefs == null) return;
+            if (!prefs.optBoolean("sensors_master_enabled", false)) return;
+
+            if ("watch".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_watch_biometrics", false)) return;
+            if ("phone".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_phone_environment", false)) return;
+
+            int intervalMin = prefs.optInt("sensors_sync_interval_min", 15);
+            if (!forceOnDemand) {
+                if (intervalMin <= 0) return;
+                if (now - lastSensorPostTs < (intervalMin * 60_000L)) return;
+            }
+
+            JSONObject metrics = new JSONObject();
+
+            // 1. Bateria, carregamento e temperatura (0 impacto de energia)
+            Intent st = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (st != null) {
+                int level = st.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = st.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                if (level >= 0 && scale > 0) metrics.put("battery_pct", (int) ((level * 100f) / scale));
+                int status = st.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                metrics.put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL);
+                int tempTenths = st.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                if (tempTenths > 0) metrics.put("battery_temp_c", Math.round(tempTenths) / 10.0);
+            }
+
+            // 2. Sensores de hardware sob demanda (liga, lê 1 amostra e desliga na hora)
+            SensorManager sm = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+            if (sm != null) {
+                if ("watch".equals(SENSOR_SOURCE_TYPE)
+                        && ContextCompat.checkSelfPermission(app, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
+                    float bpm = readSingleSensor(sm, Sensor.TYPE_HEART_RATE, 7000L);
+                    if (!Float.isNaN(bpm) && bpm > 0f) metrics.put("heart_rate_bpm", Math.round(bpm));
+                }
+
+                boolean canSteps = (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+                        || (ContextCompat.checkSelfPermission(app, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED);
+                if (canSteps) {
+                    float rawSteps = readSingleSensor(sm, Sensor.TYPE_STEP_COUNTER, 1800L);
+                    if (!Float.isNaN(rawSteps) && rawSteps >= 0f) {
+                        long totalBoot = Math.round(rawSteps);
+                        android.content.SharedPreferences sp = app.getSharedPreferences("jarvis_bio_daily", Context.MODE_PRIVATE);
+                        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+                        String savedDay = sp.getString("day", "");
+                        long base = sp.getLong("base_steps", -1L);
+                        long prevTotal = sp.getLong("last_boot_steps", totalBoot);
+                        if (!today.equals(savedDay) || base < 0L || totalBoot < base) {
+                            base = totalBoot;
+                            sp.edit().putString("day", today).putLong("base_steps", base).apply();
+                        }
+                        long stepsToday = Math.max(0L, totalBoot - base);
+                        long deltaRecent = Math.max(0L, totalBoot - prevTotal);
+                        sp.edit().putLong("last_boot_steps", totalBoot).apply();
+
+                        int bpmNow = metrics.optInt("heart_rate_bpm", 0);
+                        String actType = "Repouso";
+                        if (bpmNow >= 125 || deltaRecent >= 180) actType = "Treino Intenso";
+                        else if (bpmNow >= 100 || deltaRecent >= 60) actType = "Caminhada";
+                        else if (deltaRecent >= 15) actType = "Ativo Leve";
+
+                        metrics.put("steps_today", stepsToday);
+                        metrics.put("steps_since_boot", totalBoot);
+                        metrics.put("calories_kcal", Math.round(stepsToday * 0.042));
+                        metrics.put("distance_km", Math.round(stepsToday * 0.00075 * 100.0) / 100.0);
+                        metrics.put("active_minutes", Math.round(stepsToday / 95.0));
+                        metrics.put("activity_type", actType);
+                    }
+                }
+
+                float lux = readSingleSensor(sm, Sensor.TYPE_LIGHT, 1200L);
+                if (!Float.isNaN(lux) && lux >= 0f) metrics.put("light_lux", Math.round(lux));
+
+                if ("phone".equals(SENSOR_SOURCE_TYPE)) {
+                    float prox = readSingleSensor(sm, Sensor.TYPE_PROXIMITY, 1000L);
+                    if (!Float.isNaN(prox) && prox >= 0f) metrics.put("proximity_cm", Math.round(prox * 10.0) / 10.0);
+                }
+            }
+
+            if (metrics.length() == 0) return;
+
+            String devId = JarvisDeviceIdentity.getDeviceId(app);
+            String token = resolveDeviceToken(app);
+            String devName = (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) ? Build.MODEL.trim() : SENSOR_SOURCE_TYPE;
+
+            JSONObject body = new JSONObject();
+            body.put("deviceId", devId);
+            body.put("deviceName", devName);
+            body.put("sourceType", SENSOR_SOURCE_TYPE);
+            body.put("metrics", metrics);
+
+            HttpURLConnection c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/sensors/ingest").openConnection();
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("x-device-id", devId);
+            if (!token.isEmpty()) c.setRequestProperty("x-device-token", token);
+            c.setConnectTimeout(3500);
+            c.setReadTimeout(3500);
+            c.setDoOutput(true);
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(body.toString().getBytes("UTF-8"));
+            }
+            int code = c.getResponseCode();
+            c.disconnect();
+            if (code >= 200 && code < 300) {
+                lastSensorPostTs = System.currentTimeMillis();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static JSONObject fetchServerPrefs() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/preferences").openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(3000);
+            if (c.getResponseCode() != 200) return null;
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject data = root.optJSONObject("data");
+            return data != null ? data : root;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static float readSingleSensor(SensorManager sm, int sensorType, long timeoutMs) {
+        Sensor sensor = sm.getDefaultSensor(sensorType);
+        if (sensor == null) return Float.NaN;
+        final float[] result = { Float.NaN };
+        final CountDownLatch latch = new CountDownLatch(1);
+        SensorEventListener listener = new SensorEventListener() {
+            @Override public void onSensorChanged(SensorEvent e) {
+                if (e == null || e.values == null || e.values.length == 0) return;
+                float v = e.values[0];
+                if (sensorType == Sensor.TYPE_HEART_RATE && v <= 0f) return;
+                result[0] = v;
+                latch.countDown();
+            }
+            @Override public void onAccuracyChanged(Sensor s, int acc) {}
+        };
+        try {
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL);
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+        } finally {
+            try { sm.unregisterListener(listener); } catch (Exception ignored) {}
+        }
+        return result[0];
+    }
+
 }

@@ -138,7 +138,8 @@
         <ResponseBubble :response="lastResponse" @close="lastResponse = null">
           <template #telemetry>
             <AgentTelemetryBadge :telemetry="lastTelemetry" @replay="replayLastTrace" />
-          </template>
+            <BioMonitorDrawer />
+</template>
         </ResponseBubble>
       </div>
 
@@ -165,6 +166,7 @@
 </template>
 
 <script setup lang="ts">
+import BioMonitorDrawer from './components/BioMonitorDrawer.vue';
 import { registrarFerramentaWebMcp } from "./services/webMcpBridge";
 import { ref, onMounted, onUnmounted, watchEffect } from 'vue';
 
