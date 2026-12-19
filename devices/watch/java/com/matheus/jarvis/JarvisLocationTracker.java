@@ -335,13 +335,30 @@ public class JarvisLocationTracker {
             if ("watch".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_watch_biometrics", false)) return;
             if ("phone".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_phone_environment", false)) return;
 
+            String hrMode = prefs.optString("bio_hr_mode", "live_24h");
+            boolean hrEnabled = prefs.optBoolean("bio_hr_enabled", true);
+            String actMode = prefs.optString("bio_activity_mode", "workout_only");
+            boolean actEnabled = prefs.optBoolean("bio_activity_enabled", true);
+            String sleepMode = prefs.optString("bio_sleep_mode", "auto_night");
+            boolean sleepEnabled = prefs.optBoolean("bio_sleep_enabled", true);
+
+            boolean anyLive24h = (hrEnabled && "live_24h".equals(hrMode))
+                    || (actEnabled && "live_24h".equals(actMode));
+            boolean allManualOnly = (!hrEnabled || "manual_only".equals(hrMode))
+                    && (!actEnabled || "manual_only".equals(actMode))
+                    && (!sleepEnabled || "manual_only".equals(sleepMode));
+
+            if (!forceOnDemand && allManualOnly) return;
+
             int intervalMin = prefs.optInt("sensors_sync_interval_min", 15);
+            long minGapMs = anyLive24h ? 60_000L : Math.max(60_000L, intervalMin * 60_000L);
             if (!forceOnDemand) {
-                if (intervalMin <= 0) return;
-                if (now - lastSensorPostTs < (intervalMin * 60_000L)) return;
+                if (!anyLive24h && intervalMin <= 0) return;
+                if (now - lastSensorPostTs < minGapMs) return;
             }
 
             JSONObject metrics = new JSONObject();
+            metrics.put("trigger_reason", forceOnDemand ? "manual_check" : (anyLive24h ? "live_24h" : "scheduled_sync"));
 
             // 1. Bateria, carregamento e temperatura (0 impacto de energia)
             Intent st = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -358,7 +375,14 @@ public class JarvisLocationTracker {
             // 2. Sensores de hardware sob demanda (liga, lê 1 amostra e desliga na hora)
             SensorManager sm = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
             if (sm != null) {
-                if ("watch".equals(SENSOR_SOURCE_TYPE)
+                boolean onBody = true;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    float ob = readSingleSensor(sm, Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT, 600L);
+                    if (!Float.isNaN(ob) && ob == 0f) onBody = false;
+                }
+                metrics.put("on_wrist", onBody);
+                boolean shouldReadHr = hrEnabled && (forceOnDemand || "live_24h".equals(hrMode) || "workout_only".equals(hrMode));
+                if ("watch".equals(SENSOR_SOURCE_TYPE) && onBody && shouldReadHr
                         && ContextCompat.checkSelfPermission(app, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
                     float bpm = readSingleSensor(sm, Sensor.TYPE_HEART_RATE, 7000L);
                     if (!Float.isNaN(bpm) && bpm > 0f) metrics.put("heart_rate_bpm", Math.round(bpm));

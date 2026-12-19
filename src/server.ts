@@ -617,18 +617,29 @@ app.get('/api/v1/prompts/versions/:slug', requireJwtAuth, async (req: Request, r
 // 6.1 Preferências de Modos & Áudio (Sincronização App Android + Web)
 const DEFAULT_USER_PREFS = {
   listen_screen_off: true,
-  sensors_master_enabled: false,
+  sensors_master_enabled: true,
   sensors_inject_llm_context: false,
   sensors_zero_token_queries: true,
-  sensors_watch_biometrics: false,
+  sensors_watch_biometrics: true,
   sensors_health_connect_ring: false,
   sensors_glasses_audio_imu: false,
-  sensors_phone_environment: false,
+  sensors_phone_environment: true,
   sensors_sync_interval_min: 15,
   sensors_person_name: 'Matheus',
   sensors_water_goal_ml: 2500,
   sensors_steps_goal: 8000,
-  sensors_calories_goal: 500,
+    sensors_calories_goal: 500,
+  bio_hr_enabled: true,
+  bio_hr_mode: 'live_24h',
+  bio_activity_enabled: true,
+  bio_activity_mode: 'workout_only',
+  bio_sleep_enabled: true,
+  bio_sleep_mode: 'auto_night',
+  bio_extra_enabled: true,
+  bio_extra_mode: 'auto_night',
+  bio_ecg_enabled: true,
+  bio_ecg_mode: 'manual_only',
+  bio_history_retention_days: 730,
   listen_only_unlocked: false,
   listen_only_app_open: false,
   push_to_talk_only: false,
@@ -1151,6 +1162,7 @@ async function updateDailyBioArchive(entry: any): Promise<void> {
 
     d.last_event_type = m.trigger_reason || (isWorkoutNow ? 'workout_live' : 'sync');
     d.updatedAt = nowIso;
+    purgeOldBioHistory().catch(() => {});
 
     await pool.query(
       `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
@@ -1170,7 +1182,7 @@ async function getBioDailyHistory(personName: string, days = 7): Promise<any[]> 
       `SELECT document_data FROM dynamic_collections
        WHERE collection_name = 'bio_daily_history' AND webhook_source = $1
        ORDER BY event_id DESC LIMIT $2;`,
-      [slug, Math.min(30, Math.max(1, days))]
+      [slug, Math.min(730, Math.max(1, days))]
     );
     return r.rows.map((x: any) => x.document_data);
   } catch {
@@ -1219,6 +1231,85 @@ app.get('/api/v1/sensors/latest', async (_req: Request, res: Response) => {
   }
 });
 
+
+
+let lastBioPurgeMs = 0;
+async function purgeOldBioHistory(): Promise<void> {
+  const now = Date.now();
+  if (now - lastBioPurgeMs < 12 * 60 * 60 * 1000) return;
+  lastBioPurgeMs = now;
+  const prefs = readLocalSensorPrefs();
+  const days = Math.min(730, Math.max(30, Number(prefs?.bio_history_retention_days || 730)));
+  await pool.query(
+    `DELETE FROM dynamic_collections
+     WHERE collection_name IN ('bio_daily_history', 'bio_ecg_records')
+       AND created_at < NOW() - ($1 || ' days')::interval;`,
+    [days]
+  ).catch(() => {});
+}
+
+function summarizeMonthlyTrend(rows: any[]): string {
+  const byMonth = new Map<string, any>();
+  for (const r of rows) {
+    const ym = String(r.dateKey || '').slice(0, 7);
+    if (!ym) continue;
+    const b = byMonth.get(ym) || { days: 0, restSum: 0, restCnt: 0, steps: 0, kcal: 0, sleepSum: 0, sleepCnt: 0, waterSum: 0, workouts: 0 };
+    b.days += 1;
+    if (r.resting_bpm_avg != null) { b.restSum += Number(r.resting_bpm_avg); b.restCnt += 1; }
+    b.steps += Number(r.steps_today || 0);
+    b.kcal += Number(r.calories_kcal || 0);
+    if (r.sleep_hours != null) { b.sleepSum += Number(r.sleep_hours); b.sleepCnt += 1; }
+    b.waterSum += Number(r.water_ml || 0);
+    b.workouts += Array.isArray(r.workouts) ? r.workouts.length : 0;
+    byMonth.set(ym, b);
+  }
+  return Array.from(byMonth.entries()).slice(0, 24).map(([ym, b]) =>
+    `${ym}(${b.days}d): repouso=${b.restCnt ? Math.round(b.restSum / b.restCnt) : '-'}bpm, passos_med=${Math.round(b.steps / b.days)}, sono_med=${b.sleepCnt ? (b.sleepSum / b.sleepCnt).toFixed(1) : '-'}h, agua_med=${Math.round(b.waterSum / b.days)}ml, treinos=${b.workouts}`
+  ).join('; ');
+}
+
+app.post('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const personName = String(req.body?.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+    const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const classification = String(req.body?.classification || 'Ritmo Sinusal').trim();
+    const avgBpm = req.body?.avgBpm != null ? Number(req.body.avgBpm) : null;
+    const symptoms = String(req.body?.symptoms || '').trim();
+    const source = String(req.body?.source || 'Samsung Health Monitor').trim();
+    const recordedAt = req.body?.recordedAt || new Date().toISOString();
+    const eventKey = `bio_ecg:${slug}:${Date.now()}`;
+
+    const entry = { eventKey, personName, classification, avgBpm, symptoms, source, recordedAt };
+    await pool.query(
+      `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+       VALUES ('bio_ecg_records', $1, $2::jsonb, $3, 'RECORDED')
+       ON CONFLICT (event_id) DO UPDATE SET document_data = EXCLUDED.document_data, created_at = NOW();`,
+      [eventKey, JSON.stringify(entry), slug]
+    );
+    await purgeOldBioHistory();
+    return res.json({ success: true, data: entry });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao salvar ECG.' });
+  }
+});
+
+app.get('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
+    const slug = person.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const r = await pool.query(
+      `SELECT document_data FROM dynamic_collections
+       WHERE collection_name = 'bio_ecg_records' AND webhook_source = $1
+       ORDER BY created_at DESC LIMIT 100;`,
+      [slug]
+    );
+    return res.json({ success: true, data: r.rows.map((x: any) => x.document_data) });
+  } catch {
+    return res.json({ success: true, data: [] });
+  }
+});
 
 app.get('/api/v1/sensors/history', async (req: Request, res: Response) => {
   try {
@@ -1385,7 +1476,38 @@ app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => 
       }
     }
 
-    const isHealthTopic = /\b(batimento|batimentos|bpm|frequencia cardiaca|passos|caloria|calorias|gasto calorico|atividade fisica|exercicio|sono|repouso|agua|hidratacao|spo2|oxigenacao|biometria|bio monitor|sinais vitais|bateria do relogio)\b/.test(norm);
+    
+    // 2.5) Registro rápido de ECG por voz/chat (0 tokens — retenção de 2 anos)
+    const ecgLogMatch = norm.match(/\b(?:fiz|realizei|registra|salva|anota).{0,25}?\b(?:ecg|eletrocardiograma|eletro)\b/);
+    if (ecgLogMatch && prefs.sensors_zero_token_queries !== false) {
+      const bpmM = norm.match(/(\d{2,3})\s*(?:bpm|batimentos)/);
+      const avgBpm = bpmM ? Number(bpmM[1]) : null;
+      const cls = /fibrilacao|fa\b|arritmia/.test(norm) ? 'Possível Fibrilação Atrial / Arritmia'
+        : /inconclusiv/.test(norm) ? 'Inconclusivo'
+        : /alto|taquicardia/.test(norm) ? 'Frequência Cardíaca Alta'
+        : /baixo|bradicardia/.test(norm) ? 'Frequência Cardíaca Baixa'
+        : 'Ritmo Sinusal';
+      const slug = defaultPerson.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+      const eventKey = `bio_ecg:${slug}:${Date.now()}`;
+      const ecgEntry = { eventKey, personName: defaultPerson, classification: cls, avgBpm, source: 'Registro Voz/Samsung Health Monitor', symptoms: rawPrompt, recordedAt: new Date().toISOString() };
+      await pool.query(
+        `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+         VALUES ('bio_ecg_records', $1, $2::jsonb, $3, 'RECORDED');`,
+        [eventKey, JSON.stringify(ecgEntry), slug]
+      ).catch(() => {});
+      return res.json({
+        success: true,
+        agent: 'JARVIS Bio-Monitor (0 Tokens)',
+        agentId: 'jarvis_core',
+        nodeType: 'code',
+        triggeredSuccess: true,
+        memoryStored: false,
+        executionTimeMs: Date.now() - t0,
+        response: `ECG registrado para ${defaultPerson} no histórico de 2 anos: ${cls}${avgBpm ? ` (${avgBpm} BPM)` : ''}.`
+      });
+    }
+
+    const isHealthTopic = /\b(batimento|batimentos|bpm|frequencia cardiaca|passos|caloria|calorias|gasto calorico|atividade fisica|exercicio|sono|repouso|agua|hidratacao|spo2|oxigenacao|biometria|bio monitor|sinais vitais|bateria do relogio|ecg|eletrocardiograma|eletro|estresse|temperatura da pele|hrv)\b/.test(norm);
     const wantsAiAnalysis = /\b(analis|avali|relatorio|dica|recomend|melhorar|diagnost|resumo completo|como esta meu|como ta meu|como tem sido|como esta sendo|sugest)\b/.test(norm);
 
     // 3) Consulta simples direta do banco (0 tokens)
@@ -1420,12 +1542,20 @@ app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => 
       const people = await buildPeopleBioSummary();
       if (people.length > 0) {
         const compact = people.map(formatCompactBioLine).join(' || ');
-        const hist7 = await getBioDailyHistory(people[0].personName, 7);
-        const histLine = hist7.length > 0
+        const wantsLongTerm = /\b(mes|meses|ano|anos|semestre|trimestre|historico|evolucao|tendencia|ecg|eletro)\b/.test(norm);
+        const histDays = wantsLongTerm ? Number(prefs.bio_history_retention_days || 730) : 7;
+        const hist7 = await getBioDailyHistory(people[0].personName, histDays);
+        const ecgSlug = (people[0].personName || 'Matheus').toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+        const ecgRows = await pool.query(
+          `SELECT document_data FROM dynamic_collections WHERE collection_name = 'bio_ecg_records' AND webhook_source = $1 ORDER BY created_at DESC LIMIT 5;`,
+          [ecgSlug]
+        ).then((r: any) => r.rows.map((x: any) => x.document_data)).catch(() => []);
+        const ecgLine = ecgRows.length ? ' | [ULTIMOS_ECG]: ' + ecgRows.map((e: any) => `${String(e.recordedAt||'').slice(0,10)} ${e.classification}${e.avgBpm ? '('+e.avgBpm+'bpm)' : ''}`).join('; ') : '';
+        const histLine = hist7.length > 14 ? (' | [TENDENCIA_MENSAL_2ANOS]: ' + summarizeMonthlyTrend(hist7) + ecgLine) : hist7.length > 0
           ? ' | [HISTORICO_7D]: ' + hist7.map((h: any) =>
               `${h.dateKey}: repouso=${h.resting_bpm_avg ?? '-'}bpm, max=${h.bpm_max ?? '-'}bpm, passos=${h.steps_today || 0}, kcal=${h.calories_kcal || 0}, sono=${h.sleep_hours ?? '-'}h, agua=${h.water_ml || 0}ml, treinos=${(h.workouts || []).length}${h.active_workout ? '(TREINANDO_AGORA)' : ''}`
             ).join('; ')
-          : '';
+          : ecgLine;
         const tag = `\n\n[BIO_TELEMETRIA_REAL]: ${compact}${histLine}`;
         if (req.body?.sensorData && typeof req.body.sensorData === 'object' && req.body.sensorData.textPrompt) {
           req.body.sensorData.textPrompt += tag;

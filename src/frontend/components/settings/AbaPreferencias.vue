@@ -179,6 +179,48 @@
         </label>
       </div>
 
+      
+      <!-- Programação Granular por Parâmetro (Sim/Não + Modo de Monitorização) -->
+      <div class="bio-matrix-box" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
+        <div class="bio-matrix-head">
+          <strong>Programação de Monitorização por Parâmetro</strong>
+          <span>Ative (Sim/Não) e escolha quando capturar</span>
+        </div>
+
+        <div v-for="param in bioParametersConfig" :key="param.enKey" class="bio-param-row">
+          <div class="bio-param-info">
+            <span class="toggle-name">{{ param.label }}</span>
+            <span class="toggle-desc">{{ param.desc }}</span>
+          </div>
+          <div class="bio-param-controls">
+            <select
+              v-model="prefs[param.modeKey]"
+              :disabled="!prefs.sensors_master_enabled || !prefs[param.enKey]"
+              @change="savePrefs"
+              class="bio-mode-select"
+            >
+              <option v-for="opt in param.modes" :key="opt.val" :value="opt.val">{{ opt.text }}</option>
+            </select>
+            <label class="switch">
+              <input type="checkbox" v-model="prefs[param.enKey]" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" />
+              <span class="slider-round"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="bio-param-row" style="border-top:1px solid rgba(148,163,184,0.14);padding-top:10px;margin-top:4px;">
+          <div class="bio-param-info">
+            <span class="toggle-name">Retenção do Histórico Biométrico &amp; ECG</span>
+            <span class="toggle-desc">Armazenamento SQL consolidado (1 linha/dia, ~1,5 MB em 2 anos, sem poluir o RAG)</span>
+          </div>
+          <select v-model.number="prefs.bio_history_retention_days" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" class="bio-mode-select">
+            <option :value="90">90 dias (3 meses)</option>
+            <option :value="365">365 dias (1 ano)</option>
+            <option :value="730">730 dias (2 anos)</option>
+          </select>
+        </div>
+      </div>
+
       <div class="cont-box" :style="{ opacity: prefs.sensors_master_enabled ? 1 : 0.45 }">
         <div class="cont-head">
           <span>Intervalo de Sincronização dos Wearables</span>
@@ -208,13 +250,13 @@ const prefs = ref<any>({
   chime_enabled: true,
   silent_text_only: false,
   continuous_chat_seconds: 15,
-  sensors_master_enabled: false,
+  sensors_master_enabled: true,
   sensors_inject_llm_context: false,
   sensors_zero_token_queries: true,
-  sensors_watch_biometrics: false,
+  sensors_watch_biometrics: true,
   sensors_health_connect_ring: false,
   sensors_glasses_audio_imu: false,
-  sensors_phone_environment: false,
+  sensors_phone_environment: true,
   sensors_sync_interval_min: 15
 });
 
@@ -228,6 +270,63 @@ const toggleList = [
   { key: 'silent_text_only', title: 'Modo Silencioso (Responder Só em Texto)', desc: 'Não emite áudio nos alto-falantes' }
 ];
 
+
+
+const bioParametersConfig = [
+  {
+    enKey: 'bio_hr_enabled',
+    modeKey: 'bio_hr_mode',
+    label: 'Batimentos Cardíacos (BPM)',
+    desc: 'Sensor óptico no pulso (ignora quando relógio está fora do braço)',
+    modes: [
+      { val: 'live_24h', text: 'Contínuo 24h ao vivo' },
+      { val: 'workout_only', text: 'Só em Atividade Física' },
+      { val: 'manual_only', text: 'Apenas Checagem Manual' }
+    ]
+  },
+  {
+    enKey: 'bio_activity_enabled',
+    modeKey: 'bio_activity_mode',
+    label: 'Atividade Física, Passos & Calorias',
+    desc: 'Sessões de academia, passos diários, distância e gasto calórico',
+    modes: [
+      { val: 'live_24h', text: 'Contínuo 24h ao vivo' },
+      { val: 'workout_only', text: 'Ativo ao Iniciar Atividade' },
+      { val: 'manual_only', text: 'Apenas Checagem Manual' }
+    ]
+  },
+  {
+    enKey: 'bio_sleep_enabled',
+    modeKey: 'bio_sleep_mode',
+    label: 'Sono & Repouso',
+    desc: 'Horas de sono, repouso noturno e recuperação',
+    modes: [
+      { val: 'auto_night', text: 'Automático Noturno (22h-08h)' },
+      { val: 'live_24h', text: 'Contínuo 24h' },
+      { val: 'manual_only', text: 'Apenas Registro Manual' }
+    ]
+  },
+  {
+    enKey: 'bio_extra_enabled',
+    modeKey: 'bio_extra_mode',
+    label: 'SpO2, Temperatura & Estresse / HRV',
+    desc: 'Oxigenação sanguínea e sinais complementares (Watch / Anel)',
+    modes: [
+      { val: 'live_24h', text: 'Contínuo 24h ao vivo' },
+      { val: 'auto_night', text: 'Automático Noturno' },
+      { val: 'manual_only', text: 'Apenas Checagem Manual' }
+    ]
+  },
+  {
+    enKey: 'bio_ecg_enabled',
+    modeKey: 'bio_ecg_mode',
+    label: 'Eletrocardiograma (ECG)',
+    desc: 'Registra ritmo sinusal/BPM do Samsung Health Monitor por voz ou painel (2 anos)',
+    modes: [
+      { val: 'manual_only', text: 'Checagem Manual (Samsung Health)' }
+    ]
+  }
+];
 
 const sensorSources = [
   { key: 'sensors_watch_biometrics', title: '⌚ Relógio (Wear OS): Batimentos, Passos & Bateria', desc: 'Leitura direta via SensorManager do jarvis-watch.apk' },
@@ -521,5 +620,16 @@ onUnmounted(stopMicTest);
 .kpi-box { background: rgba(2, 6, 23, 0.65); border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
 .kpi-box small { font-size: 0.64rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
 .kpi-box b { font-size: 0.82rem; color: #e2e8f0; }
+
+
+.bio-matrix-box { margin: 12px 0; padding: 12px; border-radius: 12px; background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(56, 189, 248, 0.22); display: flex; flex-direction: column; gap: 10px; }
+.bio-matrix-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid rgba(148, 163, 184, 0.14); }
+.bio-matrix-head strong { font-size: 0.8rem; color: #e0f2fe; }
+.bio-matrix-head span { font-size: 0.68rem; color: #94a3b8; }
+.bio-param-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bio-param-info { display: flex; flex-direction: column; flex: 1; min-width: 170px; }
+.bio-param-controls { display: flex; align-items: center; gap: 10px; }
+.bio-mode-select { padding: 6px 9px; border-radius: 9px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(15, 23, 42, 0.92); color: #e2e8f0; font-size: 0.72rem; outline: none; cursor: pointer; }
+.bio-mode-select:disabled { opacity: 0.45; cursor: not-allowed; }
 
 </style>
