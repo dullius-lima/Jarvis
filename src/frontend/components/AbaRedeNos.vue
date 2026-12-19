@@ -272,9 +272,29 @@
     </div>
 
     <!-- Lista de Dispositivos Descobertos -->
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px;">
+    <!-- REDE_COMPACT_BAR_START -->
+  <div class="rede-compact-toolbar">
+    <div class="rede-search-wrap">
+      <span class="rede-search-ico">🔍</span>
+      <input v-model="buscaRede" type="text" class="rede-search-input" placeholder="Buscar dispositivo por nome, IP, tipo, câmera ou Alexa..." />
+      <button v-if="buscaRede" type="button" class="rede-clear-btn" @click="buscaRede = ''">✕</button>
+    </div>
+    <div class="rede-pills">
+      <button type="button" :class="['rede-pill', { active: filtroRapidoRede === 'todos' }]" @click="filtroRapidoRede = 'todos'">Todos ({{ contagensRede.todos }})</button>
+      <button type="button" :class="['rede-pill', { active: filtroRapidoRede === 'conectados' }]" @click="filtroRapidoRede = 'conectados'">🟢 Conectados ({{ contagensRede.conectados }})</button>
+      <button type="button" :class="['rede-pill', { active: filtroRapidoRede === 'disponiveis' }]" @click="filtroRapidoRede = 'disponiveis'">⚪ Disponíveis ({{ contagensRede.disponiveis }})</button>
+      <button v-if="contagensRede.cameras > 0" type="button" :class="['rede-pill', { active: filtroRapidoRede === 'cameras' }]" @click="filtroRapidoRede = 'cameras'">📷 Câmeras ({{ contagensRede.cameras }})</button>
+      <button v-if="contagensRede.voz > 0" type="button" :class="['rede-pill', { active: filtroRapidoRede === 'voz' }]" @click="filtroRapidoRede = 'voz'">🔊 Voz / Alexa ({{ contagensRede.voz }})</button>
+    </div>
+    <div class="rede-view-toggle">
+      <button type="button" :class="['rede-vbtn', { active: modoRede === 'lista' }]" @click="definirModoRede('lista')">☰ Lista</button>
+      <button type="button" :class="['rede-vbtn', { active: modoRede === 'cards' }]" @click="definirModoRede('cards')">⊞ Cards</button>
+    </div>
+  </div>
+<!-- REDE_COMPACT_BAR_END -->
+<div :class="modoRede === 'lista' ? 'rede-compact-list' : 'rede-compact-grid'">
       <div
-        v-for="dev in filteredDevices"
+        v-for="dev in dispositivosVisiveisRede"
         :key="dev.providerKey"
         :style="{
           background: '#0f172a',
@@ -671,4 +691,73 @@ onMounted(() => {
   carregarLimitesCameras();
   carregarSaudeCameras();
 });
+
+// === REDE_COMPACT_JS_START ===
+const buscaRede = ref('');
+const filtroRapidoRede = ref<'todos' | 'conectados' | 'disponiveis' | 'cameras' | 'voz'>('todos');
+const modoRede = ref<'lista' | 'cards'>(
+  typeof localStorage !== 'undefined' && localStorage.getItem('jarvis_rede_view') === 'cards' ? 'cards' : 'lista'
+);
+function definirModoRede(m: 'lista' | 'cards') {
+  modoRede.value = m;
+  try { localStorage.setItem('jarvis_rede_view', m); } catch {}
+}
+function normRede(s: string) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+function ehCameraRede(d: any) {
+  return /(cam|camera|rtsp|onvif|nvr)/.test(normRede(`${d.name} ${d.type} ${d.category} ${d.providerKey}`));
+}
+function ehVozRede(d: any) {
+  return /(alexa|echo|google|nest|speaker|media_player|alto-falante|voz)/.test(normRede(`${d.name} ${d.type} ${d.category} ${d.providerKey} ${d.entityId}`));
+}
+const contagensRede = computed(() => {
+  const list = filteredDevices.value || [];
+  const c = { todos: list.length, conectados: 0, disponiveis: 0, cameras: 0, voz: 0 };
+  for (const d of list) {
+    if (d.connected || d.isConnected) c.conectados++; else c.disponiveis++;
+    if (ehCameraRede(d)) c.cameras++;
+    if (ehVozRede(d)) c.voz++;
+  }
+  return c;
+});
+const dispositivosVisiveisRede = computed(() => {
+  const q = normRede(buscaRede.value.trim());
+  return [...(filteredDevices.value || [])]
+    .filter((d: any) => {
+      const conn = Boolean(d.connected || d.isConnected);
+      if (filtroRapidoRede.value === 'conectados' && !conn) return false;
+      if (filtroRapidoRede.value === 'disponiveis' && conn) return false;
+      if (filtroRapidoRede.value === 'cameras' && !ehCameraRede(d)) return false;
+      if (filtroRapidoRede.value === 'voz' && !ehVozRede(d)) return false;
+      if (!q) return true;
+      return normRede(`${d.name} ${d.ip} ${d.host} ${d.providerKey} ${d.category} ${d.source} ${d.description}`).includes(q);
+    })
+    .sort((a: any, b: any) => {
+      const ac = a.connected || a.isConnected ? 0 : 1;
+      const bc = b.connected || b.isConnected ? 0 : 1;
+      return ac !== bc ? ac - bc : String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+    });
+});
+// === REDE_COMPACT_JS_END ===
 </script>
+
+<style scoped>
+/* === REDE_COMPACT_CSS === */
+.rede-compact-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 10px 12px; }
+.rede-search-wrap { position: relative; flex: 1; min-width: 210px; display: flex; align-items: center; }
+.rede-search-ico { position: absolute; left: 10px; font-size: .8rem; pointer-events: none; }
+.rede-search-input { width: 100%; padding: 7px 26px 7px 30px; background: #020617; border: 1px solid #334155; border-radius: 8px; color: #f8fafc; font-size: .8rem; }
+.rede-clear-btn { position: absolute; right: 8px; background: none; border: none; color: #94a3b8; cursor: pointer; }
+.rede-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+.rede-pill { background: #020617; color: #cbd5e1; border: 1px solid #334155; padding: 5px 9px; border-radius: 999px; font-size: .71rem; font-weight: 600; cursor: pointer; }
+.rede-pill.active { background: rgba(56,189,248,.16); border-color: #38bdf8; color: #38bdf8; }
+.rede-view-toggle { display: inline-flex; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 2px; }
+.rede-vbtn { background: transparent; color: #94a3b8; border: none; padding: 5px 9px; border-radius: 6px; font-size: .72rem; font-weight: 600; cursor: pointer; }
+.rede-vbtn.active { background: #1e293b; color: #38bdf8; }
+.rede-compact-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.rede-compact-list { display: flex; flex-direction: column; gap: 6px; }
+.rede-compact-list > div { display: flex !important; flex-direction: row !important; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px !important; padding: 9px 12px !important; border-radius: 10px !important; }
+.rede-compact-list > div > div { margin: 0 !important; }
+@media (max-width: 768px) { .rede-compact-list > div { flex-direction: column !important; align-items: stretch; } .rede-compact-grid { grid-template-columns: 1fr; } }
+</style>

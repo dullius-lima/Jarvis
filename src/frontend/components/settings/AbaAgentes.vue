@@ -1,95 +1,199 @@
 <template>
-  <section class="tab-section">
+  <section class="tab-section unified-snp">
+    <!-- PAINEL RECOLHÍVEL DE DISPAROS AUTOMÁTICOS (CRON) -->
+    <div class="cron-accordion">
+      <button type="button" class="cron-accordion-trigger" @click="mostrarDisparosCron = !mostrarDisparosCron">
+        <div class="cron-trigger-left">
+          <span class="cron-title">⏰ Disparos Automáticos Programados</span>
+          <span class="cron-count-badge">{{ todosDisparosAtivos.length }}</span>
+          <span class="cron-tz">America/Campo_Grande (UTC-4)</span>
+        </div>
+        <span class="cron-chevron">{{ mostrarDisparosCron ? '▲ Ocultar' : '▼ Ver agendamentos' }}</span>
+      </button>
 
-  <!-- PAINEL DE VISÃO GERAL: AGENTES COM DISPARO AUTOMÁTICO PROGRAMADO -->
-  <div style="background: linear-gradient(135deg, #0c192c, #0f172a); border: 1px solid #0284c7; border-radius: 12px; padding: 14px 16px; margin-bottom: 18px;">
-    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
-      <div>
-        <strong style="color: #38bdf8; font-size: 14px;">⏰ Disparos Automáticos Programados ({{ todosDisparosAtivos.length }})</strong>
-        <div style="font-size: 11px; color: #94a3b8;">Fuso: America/Campo_Grande (UTC-4) • Suporta múltiplos disparos por agente</div>
-      </div>
-      <span v-if="todosDisparosAtivos.length === 0" style="font-size: 12px; color: #64748b; background: #020617; padding: 5px 10px; border-radius: 6px;">Nenhum disparo ativo.</span>
-    </div>
-    <div v-if="todosDisparosAtivos.length > 0" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
-      <div v-for="item in todosDisparosAtivos" :key="item.uid" style="background: #020617; border: 1px solid #1e3a5f; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;">
-        <div>
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-            <strong style="color: #f8fafc; font-size: 13px;">{{ item.agent.icon || '🤖' }} {{ item.agent.name }}</strong>
-            <span style="background: #0369a1; color: #e0f2fe; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;">{{ descreverCronAmigavel(item.sched.cron_expression) }}</span>
+      <div v-if="mostrarDisparosCron" class="cron-accordion-body">
+        <div v-if="todosDisparosAtivos.length === 0" class="cron-empty">Nenhum disparo automático ativo.</div>
+        <div v-else class="cron-compact-list">
+          <div v-for="item in todosDisparosAtivos" :key="item.uid" class="cron-row">
+            <div class="cron-row-info">
+              <strong>{{ item.agent.icon || '🤖' }} {{ item.agent.name }}</strong>
+              <span class="cron-time-pill">{{ descreverCronAmigavel(item.sched.cron_expression) }}</span>
+              <span class="cron-label">{{ item.sched.label || 'Rotina' }}</span>
+              <span class="cron-prompt-preview" :title="item.sched.schedule_prompt">{{ item.sched.schedule_prompt || 'Rotina padrão' }}</span>
+            </div>
+            <div class="cron-row-actions">
+              <button type="button" @click="dispararCronAgora(item.agent.slug, item.sched.schedule_prompt, item.sched.id)" class="btn-xs-primary">▶ Disparar</button>
+              <button type="button" @click="abrirModalEditarAgente(item.agent)" class="btn-xs-secondary">✏️ Configurar</button>
+            </div>
           </div>
-          <div style="font-size: 11px; color: #38bdf8; font-weight: 600; margin-top: 3px;">📌 {{ item.sched.label || 'Rotina Programada' }}</div>
-          <div style="font-size: 11px; color: #cbd5e1; margin-top: 4px; background: #0f172a; padding: 5px 8px; border-radius: 5px;">💬 {{ item.sched.schedule_prompt || 'Rotina padrão' }}</div>
-        </div>
-        
-<div v-if="item?.slug" style="margin: 10px 0; padding: 8px 10px; background: #020617; border: 1px solid #0284c7; border-radius: 8px;"><div style="font-size: 11px; color: #38bdf8; font-weight: 700; margin-bottom: 4px;">🪝 Webhook Direto (POST/GET)</div><div style="display: flex; gap: 6px; align-items: center;"><input type="text" readonly :value="getAgentWebhookUrl(item.slug)" @click.stop="($event.target as HTMLInputElement)?.select()" style="flex: 1; min-width: 0; padding: 5px 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #e2e8f0; font-family: monospace; font-size: 11px;" /><button type="button" @click.stop="copyAgentWebhook(item.slug)" :style="{ padding: '5px 10px', background: copiedWebhookSlug === item.slug ? '#059669' : '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap' }">{{ copiedWebhookSlug === item.slug ? '✅ Copiado' : '📋 Copiar' }}</button></div></div>
-<div style="display: flex; gap: 6px; justify-content: flex-end;">
-          <button type="button" @click="dispararCronAgora(item.agent.slug, item.sched.schedule_prompt, item.sched.id)" style="background: #0284c7; color: #fff; border: none; padding: 4px 9px; border-radius: 5px; font-size: 11px; font-weight: 600; cursor: pointer;">▶ Disparar Agora</button>
-          <button type="button" @click="abrirModalEditarAgente(item.agent)" style="background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 4px 9px; border-radius: 5px; font-size: 11px; cursor: pointer;">✏️ Configurar</button>
         </div>
       </div>
     </div>
-  </div>
 
-    <header class="section-header">
-      <div>
-        <h1>🤖 Agentes Especialistas &amp; Terminações Nervosas (SNP)</h1>
-        <p>Crie especialistas cognitivos (LLM com chave própria para tokens), nós de API REST, servidores MCP ou scripts JS determinísticos.</p>
-      </div>
-      <button @click="abrirModalNovoAgente" class="btn-primary">+ Novo Especialista</button>
-    </header>
-
-    <div class="agents-grid">
-      <div v-for="ag in listaAgentes" :key="ag.id || ag.slug" class="agent-card">
-        <div class="agent-card-header">
-          <div>
-            <span class="agent-type-tag">{{ (ag.agent_type || 'llm').toUpperCase() }}</span>
-            <h3>{{ ag.icon || '🤖' }} {{ ag.name }}</h3>
-            <code class="slug-code">slug: {{ ag.slug }}</code>
-<!-- WEBHOOK_BOX_START -->
-<div v-if="ag && ag.slug" style="margin: 10px 0; padding: 8px 10px; background: #020617; border: 1px solid #0284c7; border-radius: 8px;">
-  <div style="font-size: 11px; color: #38bdf8; font-weight: 700; margin-bottom: 4px;">🪝 Webhook Direto (POST/GET)</div>
-  <div style="display: flex; gap: 6px; align-items: center;">
-    <input type="text" readonly :value="getAgentWebhookUrl(ag.slug)" @click.stop="selecionarInputWebhook($event)" style="flex: 1; min-width: 0; padding: 6px 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #e2e8f0; font-family: monospace; font-size: 11px;" />
-    <button type="button" @click.stop="copyAgentWebhook(ag.slug)" :style="{ padding: '6px 10px', background: copiedWebhookSlug === ag.slug ? '#059669' : '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap' }">
-      {{ copiedWebhookSlug === ag.slug ? '✅ Copiado' : '📋 Copiar' }}
-    </button>
-  </div>
-</div>
-<!-- WEBHOOK_BOX_END -->
+    <!-- BARRA DE BUSCA, FILTROS E VISUALIZAÇÃO -->
+    <div class="agents-toolbar-card">
+      <div class="agents-toolbar-top">
+        <div class="agents-title-wrap">
+          <h1>🤖 Subagentes Especialistas (SNP)</h1>
+          <span class="agents-counter">{{ agentesFiltrados.length }} de {{ (listaAgentes || []).length }}</span>
+        </div>
+        <div class="agents-toolbar-actions">
+          <div class="view-toggle">
+            <button type="button" :class="['view-btn', { active: modoVisualizacao === 'lista' }]" @click="definirModoVisualizacao('lista')">☰ Lista</button>
+            <button type="button" :class="['view-btn', { active: modoVisualizacao === 'cards' }]" @click="definirModoVisualizacao('cards')">⊞ Cards</button>
           </div>
-          <span :class="['status-dot', ag.is_active !== false ? 'online' : 'offline']"></span>
+          <button @click="abrirModalNovoAgente" class="btn-primary btn-new-agent">+ Novo Especialista</button>
         </div>
+      </div>
 
-        <p class="agent-desc">{{ ag.description || ag.system_prompt || 'Sem descrição configurada.' }}</p>
-
-        <div class="agent-meta">
-          <span v-if="ag.provider && ag.agent_type !== 'code'" class="meta-row">
-            🧠 {{ String(ag.provider).toUpperCase() }} ({{ ag.model }})
-            <span v-if="ag.api_key" class="key-badge dedicated" title="Consumo isolado: debitado na chave individual deste agente">🔑 Chave Própria</span>
-            <span v-else class="key-badge inherited" title="Herda a chave mestre do JARVIS">🔑 Chave do Cérebro</span>
-          </span>
-          <span v-if="ag.endpoint_url">🌐 {{ ag.endpoint_url }}</span>
-          <span v-if="Array.isArray(ag.next_agent_slugs) && ag.next_agent_slugs.length" class="chain-badge">
-            🔗 Próximos Nós ({{ ag.next_agent_slugs.length }}): {{ ag.next_agent_slugs.join(', ') }}
-          </span>
-          <span v-else-if="ag.next_agent_slug" class="chain-badge">
-            🔗 Próximo Nó: {{ ag.next_agent_slug }}
-          </span>
+      <div class="agents-search-row">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input v-model="buscaAgente" type="text" class="search-input" placeholder="Buscar por nome, slug, descrição, modelo ou tool..." />
+          <button v-if="buscaAgente" type="button" class="clear-search" @click="buscaAgente = ''">✕</button>
         </div>
-  
-
-        <div v-if="Array.isArray(ag.tools) && ag.tools.length" class="tools-chips">
-          <span v-for="t in ag.tools" :key="t" class="tool-chip">🛠️ {{ t }}</span>
-        </div>
-
-        <div class="agent-card-actions">
-          <button @click="abrirModalEditarAgente(ag)" class="btn-secondary">✏️ Editar</button>
-          <button @click="excluirAgenteEspecialista(ag)" class="btn-danger">🗑️ Excluir</button>
+        <div class="filter-pills">
+          <button type="button" :class="['filter-pill', { active: filtroTipoAgente === 'todos' }]" @click="filtroTipoAgente = 'todos'">Todos ({{ contagemTiposAgentes.todos }})</button>
+          <button type="button" :class="['filter-pill', { active: filtroTipoAgente === 'llm' }]" @click="filtroTipoAgente = 'llm'">🧠 LLM ({{ contagemTiposAgentes.llm }})</button>
+          <button v-if="contagemTiposAgentes.code > 0" type="button" :class="['filter-pill', { active: filtroTipoAgente === 'code' }]" @click="filtroTipoAgente = 'code'">💻 Code ({{ contagemTiposAgentes.code }})</button>
+          <button v-if="contagemTiposAgentes.api > 0" type="button" :class="['filter-pill', { active: filtroTipoAgente === 'api' }]" @click="filtroTipoAgente = 'api'">🌐 API ({{ contagemTiposAgentes.api }})</button>
+          <button v-if="contagemTiposAgentes.mcp > 0" type="button" :class="['filter-pill', { active: filtroTipoAgente === 'mcp' }]" @click="filtroTipoAgente = 'mcp'">🔌 MCP ({{ contagemTiposAgentes.mcp }})</button>
+          <button v-if="contagemTiposAgentes.cron > 0" type="button" :class="['filter-pill', { active: filtroTipoAgente === 'cron' }]" @click="filtroTipoAgente = 'cron'">⏰ Cron ({{ contagemTiposAgentes.cron }})</button>
+          <button v-if="contagemTiposAgentes.inativos > 0" type="button" :class="['filter-pill', { active: filtroTipoAgente === 'inativos' }]" @click="filtroTipoAgente = 'inativos'">⏸️ Inativos ({{ contagemTiposAgentes.inativos }})</button>
         </div>
       </div>
     </div>
 
-    <!-- MODAL DE CRIAR / EDITAR AGENTE -->
+    <div v-if="agentesFiltrados.length === 0" class="empty-agents-state">Nenhum subagente encontrado para o filtro atual.</div>
+
+    <!-- MODO 1: LISTA COMPACTA (COM WEBHOOK VISÍVEL NA LINHA) -->
+    <div v-else-if="modoVisualizacao === 'lista'" class="agents-compact-list">
+      <div
+        v-for="ag in agentesFiltrados"
+        :key="ag.id || ag.slug"
+        :class="['agent-row-item', { inactive: ag.is_active === false, expanded: agenteExpandidoSlug === ag.slug }]"
+      >
+        <div class="agent-row-main" @click="toggleExpandirAgente(ag.slug)">
+          <div class="row-identity">
+            <button type="button" @click.stop="alternarStatusAgente(ag)" :disabled="alternandoStatusSlug === (ag.slug || String(ag.id))" :class="['status-dot-btn', ag.is_active !== false ? 'online' : 'offline']" :title="ag.is_active !== false ? 'Ativo - clique para desativar' : 'Inativo - clique para ativar'"></button>
+            <span class="row-icon">{{ ag.icon || '🤖' }}</span>
+            <div class="row-names">
+              <div class="row-name-line">
+                <strong>{{ ag.name }}</strong>
+                <span class="mini-type-tag">{{ (ag.agent_type || 'llm').toUpperCase() }}</span>
+                <span v-if="contarCronsAgente(ag) > 0" class="mini-cron-tag">⏰ {{ contarCronsAgente(ag) }}</span>
+              </div>
+              <div class="row-sub-line">
+                <code class="row-slug">{{ ag.slug }}</code>
+                <button
+                  v-if="ag.slug"
+                  type="button"
+                  class="row-webhook-pill"
+                  :class="{ copied: copiedWebhookSlug === ag.slug }"
+                  @click.stop="copyAgentWebhook(ag.slug)"
+                  :title="'Clique para copiar: ' + getAgentWebhookUrl(ag.slug)"
+                >
+                  🪝 /api/v1/webhook/agents/{{ ag.slug }} {{ copiedWebhookSlug === ag.slug ? '✅' : '📋' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="row-summary">
+            <span v-if="ag.provider && ag.agent_type !== 'code'" class="summary-chip model-chip">{{ String(ag.provider).toUpperCase() }} • {{ ag.model }}</span>
+            <span v-if="Array.isArray(ag.tools) && ag.tools.length" class="summary-chip tools-count">🛠️ {{ ag.tools.length }} tool{{ ag.tools.length > 1 ? 's' : '' }}</span>
+            <span v-if="ag.api_key && ag.agent_type !== 'code'" class="summary-chip key-own">🔑 Própria</span>
+          </div>
+
+          <div class="row-actions" @click.stop>
+            <!-- TOGGLE_STATUS_LISTA -->
+            <button type="button" @click.stop="alternarStatusAgente(ag)" :disabled="alternandoStatusSlug === (ag.slug || String(ag.id))" :class="['btn-status-toggle', ag.is_active !== false ? 'on' : 'off']">
+              {{ alternandoStatusSlug === (ag.slug || String(ag.id)) ? '⏳' : (ag.is_active !== false ? '🟢 Ativo' : '⏸️ Inativo') }}
+            </button>
+<!-- /TOGGLE_STATUS_LISTA -->
+            <button type="button" @click="abrirModalEditarAgente(ag)" class="btn-xs-secondary">✏️ Editar</button>
+            <button type="button" @click="excluirAgenteEspecialista(ag)" class="btn-xs-danger" title="Excluir">🗑️</button>
+            <button type="button" @click="toggleExpandirAgente(ag.slug)" class="btn-icon-expand">{{ agenteExpandidoSlug === ag.slug ? '▲' : '▼' }}</button>
+          </div>
+        </div>
+
+        <div v-if="agenteExpandidoSlug === ag.slug" class="agent-row-details">
+          <p class="detail-desc">{{ ag.description || ag.system_prompt || 'Sem descrição configurada.' }}</p>
+          <div v-if="ag.slug" class="detail-webhook-grid">
+            <div class="detail-webhook">
+              <span class="wh-tag">🪝 Externo (POST/GET)</span>
+              <code>{{ getAgentWebhookUrl(ag.slug) }}</code>
+              <button type="button" @click="copyAgentWebhook(ag.slug)" class="btn-xs-primary">
+                {{ copiedWebhookSlug === ag.slug ? '✅ Copiado' : '📋 Copiar' }}
+              </button>
+            </div>
+            <div class="detail-webhook">
+              <span class="wh-tag">🏠 Local VM</span>
+              <code>{{ getAgentLocalWebhookUrl(ag.slug) }}</code>
+              <button type="button" @click="copiarUrlLocalAgente(ag.slug)" class="btn-xs-secondary">
+                {{ copiedLocalSlug === ag.slug ? '✅ Copiado' : '📋 Copiar' }}
+              </button>
+            </div>
+          </div>
+          <div v-if="ag.endpoint_url" class="detail-meta-line">🌐 Endpoint: <code>{{ ag.endpoint_url }}</code></div>
+          <div v-if="Array.isArray(ag.next_agent_slugs) && ag.next_agent_slugs.length" class="detail-meta-line">🔗 Próximos Nós: {{ ag.next_agent_slugs.join(', ') }}</div>
+          <div v-else-if="ag.next_agent_slug" class="detail-meta-line">🔗 Próximo Nó: {{ ag.next_agent_slug }}</div>
+          <div v-if="Array.isArray(ag.tools) && ag.tools.length" class="tools-chips compact-tools">
+            <span v-for="t in ag.tools" :key="t" class="tool-chip">🛠️ {{ t }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODO 2: CARDS COMPACTOS (COM WEBHOOK VISÍVEL) -->
+    <div v-else class="agents-compact-grid">
+      <div v-for="ag in agentesFiltrados" :key="ag.id || ag.slug" :class="['agent-compact-card', { inactive: ag.is_active === false }]">
+        <div class="compact-card-head">
+          <div class="compact-card-title">
+            <span class="row-icon">{{ ag.icon || '🤖' }}</span>
+            <div style="min-width: 0;">
+              <h3 :title="ag.name">{{ ag.name }}</h3>
+              <code class="row-slug">{{ ag.slug }}</code>
+            </div>
+          </div>
+          <div class="compact-head-right">
+            <span class="mini-type-tag">{{ (ag.agent_type || 'llm').toUpperCase() }}</span>
+            <button type="button" @click.stop="alternarStatusAgente(ag)" :disabled="alternandoStatusSlug === (ag.slug || String(ag.id))" :class="['status-dot-btn', ag.is_active !== false ? 'online' : 'offline']" :title="ag.is_active !== false ? 'Ativo - clique para desativar' : 'Inativo - clique para ativar'"></button>
+          </div>
+        </div>
+
+        <p class="compact-card-desc" :title="ag.description || ag.system_prompt">{{ ag.description || ag.system_prompt || 'Sem descrição.' }}</p>
+
+        <div v-if="ag.slug" class="card-webhook-bar">
+          <input type="text" readonly :value="getAgentWebhookUrl(ag.slug)" @click.stop="($event.target as HTMLInputElement)?.select()" class="card-webhook-input" />
+          <button type="button" @click.stop="copyAgentWebhook(ag.slug)" class="btn-xs-primary">
+            {{ copiedWebhookSlug === ag.slug ? '✅' : '🪝' }}
+          </button>
+        </div>
+
+        <div class="compact-card-meta">
+          <span v-if="ag.provider && ag.agent_type !== 'code'" class="summary-chip model-chip">🧠 {{ String(ag.provider).toUpperCase() }} ({{ ag.model }})</span>
+          <span v-if="contarCronsAgente(ag) > 0" class="mini-cron-tag">⏰ {{ contarCronsAgente(ag) }}</span>
+        </div>
+
+        <div v-if="Array.isArray(ag.tools) && ag.tools.length" class="tools-chips compact-tools">
+          <span v-for="t in ag.tools.slice(0, 3)" :key="t" class="tool-chip">🛠️ {{ t }}</span>
+          <span v-if="ag.tools.length > 3" class="tool-chip more-tools">+{{ ag.tools.length - 3 }}</span>
+        </div>
+
+        <div class="compact-card-footer">
+          <!-- TOGGLE_STATUS_LISTA -->
+            <button type="button" @click.stop="alternarStatusAgente(ag)" :disabled="alternandoStatusSlug === (ag.slug || String(ag.id))" :class="['btn-status-toggle', ag.is_active !== false ? 'on' : 'off']">
+              {{ alternandoStatusSlug === (ag.slug || String(ag.id)) ? '⏳' : (ag.is_active !== false ? '🟢 Ativo' : '⏸️ Inativo') }}
+            </button>
+<!-- /TOGGLE_STATUS_LISTA -->
+            <button type="button" @click="abrirModalEditarAgente(ag)" class="btn-xs-primary" style="flex:1;">✏️ Editar</button>
+          <button type="button" @click="excluirAgenteEspecialista(ag)" class="btn-xs-danger">🗑️</button>
+        </div>
+      </div>
+    </div>
+
+<!-- MODAL DE CRIAR / EDITAR AGENTE -->
     <div v-if="exibirModalAgente" class="modal-backdrop" @click.self="exibirModalAgente = false">
       <div class="modal-card">
         <div class="modal-header">
@@ -103,6 +207,14 @@
           <!-- ETAPA 1: IDENTIDADE -->
           <div class="step-section">
             <div class="step-badge">1. Identidade &amp; Papel no Ecossistema</div>
+<!-- TOGGLE_STATUS_MODAL -->
+          <div class="modal-status-row">
+            <div><strong>Status do Subagente</strong><div style="font-size:0.72rem;color:#94a3b8;">Pausado: oculto do JARVIS, webhooks e cron.</div></div>
+            <button type="button" @click="agenteEmEdicao.id ? alternarStatusAgente(agenteEmEdicao) : (agenteEmEdicao.is_active = agenteEmEdicao.is_active === false)" :class="['btn-status-toggle lg', agenteEmEdicao.is_active !== false ? 'on' : 'off']">
+              {{ agenteEmEdicao.is_active !== false ? '🟢 Ativo (Pausar)' : '⏸️ Inativo (Ativar)' }}
+            </button>
+          </div>
+<!-- /TOGGLE_STATUS_MODAL -->
 
             <div class="form-row">
               <div class="form-group icon-group">
@@ -613,7 +725,7 @@
 </template>
 
 <script setup lang="ts">
-import {ref, reactive, onMounted, computed, watch } from 'vue';
+import { ref, reactive, onMounted, computed, watch } from 'vue';
 
 const ENDPOINTS_PADRAO: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1',
@@ -1401,6 +1513,113 @@ async function sincronizarModelosOllamaSubagente() {
 }
 sincronizarModelosOllamaSubagente();
 
+
+
+// === UI_COMPACTA_AGENTES_START ===
+const buscaAgente = ref('');
+const filtroTipoAgente = ref<'todos' | 'llm' | 'code' | 'api' | 'mcp' | 'cron' | 'inativos'>('todos');
+const modoVisualizacao = ref<'lista' | 'cards'>(
+  typeof localStorage !== 'undefined' && localStorage.getItem('jarvis_agents_view') === 'cards' ? 'cards' : 'lista'
+);
+const mostrarDisparosCron = ref(false);
+const agenteExpandidoSlug = ref<string | null>(null);
+const copiedLocalSlug = ref('');
+
+function definirModoVisualizacao(modo: 'lista' | 'cards') {
+  modoVisualizacao.value = modo;
+  try { localStorage.setItem('jarvis_agents_view', modo); } catch {}
+}
+function toggleExpandirAgente(slug: string) {
+  agenteExpandidoSlug.value = agenteExpandidoSlug.value === slug ? null : slug;
+}
+function getAgentLocalWebhookUrl(slug: string) {
+  return `http://127.0.0.1:3333/api/v1/webhook/agents/${slug}`;
+}
+async function copiarUrlLocalAgente(slug: string) {
+  const url = getAgentLocalWebhookUrl(slug);
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(url);
+    else {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    copiedLocalSlug.value = slug;
+    setTimeout(() => { if (copiedLocalSlug.value === slug) copiedLocalSlug.value = ''; }, 2000);
+  } catch { alert(url); }
+}
+function normalizarBusca(txt: string) {
+  return String(txt || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+function contarCronsAgente(ag: any): number {
+  if (!ag?.slug) return 0;
+  return (todosDisparosAtivos.value || []).filter((it: any) => it?.agent?.slug === ag.slug).length;
+}
+const contagemTiposAgentes = computed(() => {
+  const all = listaAgentes.value || [];
+  const c = { todos: all.length, llm: 0, code: 0, api: 0, mcp: 0, cron: 0, inativos: 0 };
+  for (const ag of all) {
+    const t = String(ag.agent_type || 'llm').toLowerCase();
+    if (t === 'llm') c.llm++;
+    else if (t === 'code') c.code++;
+    else if (t === 'api') c.api++;
+    else if (t === 'mcp') c.mcp++;
+    if (contarCronsAgente(ag) > 0) c.cron++;
+    if (ag.is_active === false) c.inativos++;
+  }
+  return c;
+});
+const agentesFiltrados = computed(() => {
+  const q = normalizarBusca(buscaAgente.value.trim());
+  return [...(listaAgentes.value || [])]
+    .filter((ag: any) => {
+      const t = String(ag.agent_type || 'llm').toLowerCase();
+      if (filtroTipoAgente.value === 'inativos' && ag.is_active !== false) return false;
+      if (filtroTipoAgente.value === 'cron' && contarCronsAgente(ag) === 0) return false;
+      if (['llm', 'code', 'api', 'mcp'].includes(filtroTipoAgente.value) && t !== filtroTipoAgente.value) return false;
+      if (!q) return true;
+      return normalizarBusca([ag.name, ag.slug, ag.description, ag.provider, ag.model, Array.isArray(ag.tools) ? ag.tools.join(' ') : ''].join(' ')).includes(q);
+    })
+    .sort((a: any, b: any) => {
+      const aOff = a.is_active === false ? 1 : 0;
+      const bOff = b.is_active === false ? 1 : 0;
+      return aOff !== bOff ? aOff - bOff : String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+    });
+});
+// === UI_COMPACTA_AGENTES_END ===
+
+
+// === TOGGLE_STATUS_JS ===
+const alternandoStatusSlug = ref('');
+async function alternarStatusAgente(ag: any) {
+  const idOuSlug = ag?.id || ag?.slug;
+  if (!idOuSlug || alternandoStatusSlug.value) return;
+  const novoStatus = ag.is_active === false;
+  alternandoStatusSlug.value = String(ag.slug || idOuSlug);
+  try {
+    const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (tok) headers['Authorization'] = 'Bearer ' + tok;
+    const res = await fetch('/api/v1/agents/' + encodeURIComponent(String(idOuSlug)), {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ is_active: novoStatus })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) throw new Error(json.error || ('HTTP ' + res.status));
+    ag.is_active = novoStatus;
+    const item = (listaAgentes.value || []).find((x: any) => (ag.id && x.id === ag.id) || (ag.slug && x.slug === ag.slug));
+    if (item) item.is_active = novoStatus;
+  } catch (err: any) {
+    alert('Erro ao alterar status: ' + (err?.message || err));
+  } finally {
+    alternandoStatusSlug.value = '';
+  }
+}
+// === /TOGGLE_STATUS_JS ===
 </script>
 
 <style scoped>
@@ -1846,4 +2065,100 @@ sincronizarModelosOllamaSubagente();
   font-size: 1.2rem;
   cursor: pointer;
 }
+
+
+/* === UI_COMPACTA_AGENTES_CSS_START === */
+.unified-snp { display: flex; flex-direction: column; gap: 12px; }
+.cron-accordion { background: #0b1324; border: 1px solid #1e3a5f; border-radius: 10px; overflow: hidden; }
+.cron-accordion-trigger { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; background: transparent; border: none; color: #e2e8f0; cursor: pointer; text-align: left; }
+.cron-trigger-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cron-title { color: #38bdf8; font-size: .84rem; font-weight: 700; }
+.cron-count-badge { background: #0369a1; color: #e0f2fe; font-size: .7rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.cron-tz, .cron-chevron { font-size: .72rem; color: #94a3b8; }
+.cron-accordion-body { border-top: 1px solid #1e293b; padding: 10px 12px; }
+.cron-empty { font-size: .78rem; color: #64748b; }
+.cron-compact-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.cron-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; background: #020617; border: 1px solid #1e293b; border-radius: 8px; flex-wrap: wrap; }
+.cron-row-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .75rem; flex: 1; }
+.cron-time-pill { background: rgba(2,132,199,.25); color: #7dd3fc; padding: 2px 7px; border-radius: 999px; font-size: .69rem; font-weight: 600; }
+.cron-label { color: #38bdf8; font-weight: 600; }
+.cron-prompt-preview { color: #94a3b8; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cron-row-actions, .agents-toolbar-actions, .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.agents-toolbar-card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.agents-toolbar-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.agents-title-wrap { display: flex; align-items: center; gap: 10px; }
+.agents-title-wrap h1 { margin: 0; font-size: 1.02rem; }
+.agents-counter { font-size: .72rem; color: #94a3b8; background: #020617; border: 1px solid #1e293b; padding: 2px 8px; border-radius: 999px; }
+.view-toggle { display: inline-flex; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 2px; }
+.view-btn { background: transparent; color: #94a3b8; border: none; padding: 5px 10px; border-radius: 6px; font-size: .74rem; font-weight: 600; cursor: pointer; }
+.view-btn.active { background: #1e293b; color: #38bdf8; }
+.btn-new-agent { padding: 7px 13px !important; font-size: .78rem !important; }
+.agents-search-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.search-box { position: relative; flex: 1; min-width: 210px; display: flex; align-items: center; }
+.search-icon { position: absolute; left: 10px; font-size: .8rem; pointer-events: none; }
+.search-input { width: 100%; padding: 8px 28px 8px 32px; background: #020617; border: 1px solid #334155; border-radius: 8px; color: #f8fafc; font-size: .82rem; }
+.clear-search { position: absolute; right: 8px; background: none; border: none; color: #94a3b8; cursor: pointer; }
+.filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.filter-pill { background: #020617; color: #cbd5e1; border: 1px solid #334155; padding: 5px 10px; border-radius: 999px; font-size: .72rem; font-weight: 600; cursor: pointer; }
+.filter-pill.active { background: rgba(56,189,248,.16); border-color: #38bdf8; color: #38bdf8; }
+.empty-agents-state { text-align: center; padding: 22px; color: #64748b; background: #0f172a; border: 1px dashed #334155; border-radius: 10px; }
+.agents-compact-list { display: flex; flex-direction: column; gap: 6px; }
+.agent-row-item { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; }
+.agent-row-item.inactive { opacity: .6; }
+.agent-row-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; cursor: pointer; flex-wrap: wrap; }
+.row-identity { display: flex; align-items: center; gap: 9px; min-width: 240px; flex: 1.4; }
+.row-icon { font-size: 1.15rem; flex-shrink: 0; }
+.row-names { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.row-name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .88rem; color: #f8fafc; }
+.row-sub-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row-slug { font-size: .7rem; color: #64748b; }
+.row-webhook-pill { background: rgba(2,132,199,.14); border: 1px solid rgba(56,189,248,.35); color: #7dd3fc; font-family: monospace; font-size: .68rem; padding: 2px 7px; border-radius: 6px; cursor: pointer; }
+.row-webhook-pill.copied { border-color: #10b981; color: #34d399; background: rgba(16,185,129,.15); }
+.mini-type-tag { font-size: .64rem; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: rgba(56,189,248,.14); color: #38bdf8; }
+.mini-cron-tag { font-size: .65rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(245,158,11,.16); color: #fbbf24; }
+.row-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; }
+.summary-chip { font-size: .7rem; padding: 2px 7px; border-radius: 6px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-chip.tools-count { color: #7dd3fc; }
+.summary-chip.key-own { color: #4ade80; border-color: rgba(34,197,94,.35); }
+.btn-xs-primary { background: #0284c7; color: #fff; border: none; padding: 5px 9px; border-radius: 6px; font-size: .72rem; font-weight: 600; cursor: pointer; }
+.btn-xs-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 5px 9px; border-radius: 6px; font-size: .72rem; font-weight: 600; cursor: pointer; }
+.btn-xs-danger { background: rgba(239,68,68,.12); color: #f87171; border: 1px solid rgba(239,68,68,.45); padding: 5px 8px; border-radius: 6px; font-size: .72rem; cursor: pointer; }
+.btn-icon-expand { background: #020617; color: #94a3b8; border: 1px solid #334155; padding: 5px 8px; border-radius: 6px; font-size: .72rem; cursor: pointer; }
+.agent-row-details { border-top: 1px solid #1e293b; padding: 10px 14px 12px; background: rgba(2,6,23,.7); display: flex; flex-direction: column; gap: 8px; font-size: .78rem; }
+.detail-desc { margin: 0; color: #cbd5e1; line-height: 1.4; white-space: pre-line; max-height: 150px; overflow-y: auto; }
+.detail-webhook-grid { display: flex; flex-direction: column; gap: 6px; }
+.detail-webhook { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #020617; padding: 6px 9px; border-radius: 6px; border: 1px solid #1e3a5f; }
+.wh-tag { font-size: .71rem; font-weight: 700; color: #38bdf8; min-width: 115px; }
+.detail-webhook code { color: #e0f2fe; font-size: .72rem; word-break: break-all; flex: 1; }
+.detail-meta-line { color: #94a3b8; font-size: .74rem; }
+.compact-tools { display: flex; gap: 5px; flex-wrap: wrap; }
+.compact-tools .tool-chip { font-size: .68rem; padding: 2px 7px; }
+.agents-compact-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 10px; }
+.agent-compact-card { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.agent-compact-card.inactive { opacity: .6; }
+.compact-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.compact-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.compact-card-title h3 { margin: 0; font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact-head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.compact-card-desc { margin: 0; font-size: .75rem; color: #94a3b8; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.1em; }
+.card-webhook-bar { display: flex; gap: 5px; align-items: center; }
+.card-webhook-input { flex: 1; min-width: 0; padding: 5px 7px; background: #020617; border: 1px solid #1e3a5f; border-radius: 6px; color: #7dd3fc; font-family: monospace; font-size: .69rem; }
+.compact-card-meta { display: flex; gap: 6px; flex-wrap: wrap; }
+.compact-card-footer { margin-top: auto; padding-top: 8px; border-top: 1px solid #1e293b; display: flex; gap: 6px; }
+.more-tools { background: #1e293b !important; color: #94a3b8 !important; }
+@media (max-width: 768px) { .agent-row-main { flex-direction: column; align-items: flex-start; } .row-actions { width: 100%; justify-content: flex-end; } .agents-compact-grid { grid-template-columns: 1fr; } }
+/* === UI_COMPACTA_AGENTES_CSS_END === */
+
+
+/* === TOGGLE_STATUS_CSS === */
+.status-dot-btn { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255,255,255,.22); padding: 0; cursor: pointer; flex-shrink: 0; transition: transform .15s; }
+.status-dot-btn:hover { transform: scale(1.28); }
+.status-dot-btn.online { background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,.75); }
+.status-dot-btn.offline { background: #64748b; }
+.btn-status-toggle { padding: 5px 9px; border-radius: 999px; font-size: .71rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.btn-status-toggle.on { background: rgba(34,197,94,.16); color: #4ade80; border: 1px solid rgba(34,197,94,.5); }
+.btn-status-toggle.off { background: rgba(245,158,11,.14); color: #fbbf24; border: 1px solid rgba(245,158,11,.45); }
+.btn-status-toggle.lg { padding: 7px 12px; font-size: .76rem; }
+.modal-status-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 9px 12px; margin-bottom: 12px; }
+/* === /TOGGLE_STATUS_CSS === */
 </style>
