@@ -1050,6 +1050,134 @@ function formatCompactBioLine(person: any): string {
   return `${person.personName}: ${parts.join(' | ')}`;
 }
 
+
+// Consolida 1 registro por dia + sessões de academia/treino (nunca polui vector_documents nem jarvis_chat_memory)
+async function updateDailyBioArchive(entry: any): Promise<void> {
+  try {
+    const personName = String(entry.personName || 'Matheus').trim() || 'Matheus';
+    const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const today = getLocalDateKeyBR();
+    const dayKey = `bio_daily:${slug}:${today}`;
+    const m = entry.metrics || {};
+    const nowIso = entry.recordedAt || new Date().toISOString();
+    const nowMs = new Date(nowIso).getTime();
+
+    const prevRes = await pool.query(
+      `SELECT document_data FROM dynamic_collections WHERE collection_name = 'bio_daily_history' AND event_id = $1 LIMIT 1;`,
+      [dayKey]
+    ).catch(() => ({ rows: [] as any[] }));
+
+    const d: any = prevRes.rows[0]?.document_data || {
+      dateKey: today,
+      personName,
+      bpm_min: null,
+      bpm_max: null,
+      resting_bpm_sum: 0,
+      resting_bpm_count: 0,
+      resting_bpm_avg: null,
+      steps_today: 0,
+      calories_kcal: 0,
+      sleep_hours: null,
+      water_ml: 0,
+      active_workout: null,
+      workouts: [],
+      last_event_type: 'sync',
+      updatedAt: nowIso
+    };
+
+    const bpm = m.heart_rate_bpm != null ? Number(m.heart_rate_bpm) : null;
+    const actType = String(m.activity_type || 'Repouso');
+    const isWorkoutNow = Boolean(m.workout_active)
+      || /treino|academia|corrida|muscula|ciclismo|esporte/i.test(actType)
+      || (bpm != null && bpm >= 115 && Number(m.steps_today ?? 0) >= d.steps_today);
+
+    if (bpm != null && bpm > 25 && bpm < 240) {
+      d.bpm_min = d.bpm_min == null ? bpm : Math.min(d.bpm_min, bpm);
+      d.bpm_max = d.bpm_max == null ? bpm : Math.max(d.bpm_max, bpm);
+      if (!isWorkoutNow && /repouso/i.test(actType)) {
+        d.resting_bpm_sum = Number(d.resting_bpm_sum || 0) + bpm;
+        d.resting_bpm_count = Number(d.resting_bpm_count || 0) + 1;
+        d.resting_bpm_avg = Math.round(d.resting_bpm_sum / d.resting_bpm_count);
+      }
+    }
+
+    const stepsVal = Number(m.steps_today ?? 0);
+    if (stepsVal > d.steps_today) d.steps_today = stepsVal;
+    const kcalVal = Number(m.calories_kcal ?? 0);
+    if (kcalVal > d.calories_kcal) d.calories_kcal = kcalVal;
+    if (m.sleep_hours != null) d.sleep_hours = Number(m.sleep_hours);
+    if (m.water_ml != null) d.water_ml = Math.max(Number(d.water_ml || 0), Number(m.water_ml));
+
+    // Gerencia sessão contínua de academia/treino (comprime em 1 resumo ao encerrar)
+    if (isWorkoutNow) {
+      if (!d.active_workout) {
+        d.active_workout = {
+          type: actType === 'Repouso' ? 'Treino / Academia' : actType,
+          startedAt: nowIso,
+          lastSeenAt: nowIso,
+          bpmSum: bpm || 0,
+          bpmCount: bpm ? 1 : 0,
+          bpmMax: bpm || 0,
+          startSteps: d.steps_today,
+          startKcal: d.calories_kcal
+        };
+      } else {
+        d.active_workout.lastSeenAt = nowIso;
+        if (actType !== 'Repouso') d.active_workout.type = actType;
+        if (bpm != null) {
+          d.active_workout.bpmSum += bpm;
+          d.active_workout.bpmCount += 1;
+          d.active_workout.bpmMax = Math.max(d.active_workout.bpmMax || 0, bpm);
+        }
+      }
+    } else if (d.active_workout) {
+      const idleMs = nowMs - new Date(d.active_workout.lastSeenAt || d.active_workout.startedAt).getTime();
+      if (m.workout_active === false || idleMs >= 5 * 60 * 1000) {
+        const durMin = Math.max(1, Math.round((nowMs - new Date(d.active_workout.startedAt).getTime()) / 60000));
+        d.workouts = Array.isArray(d.workouts) ? d.workouts : [];
+        d.workouts.push({
+          type: d.active_workout.type,
+          startedAt: d.active_workout.startedAt,
+          endedAt: nowIso,
+          duration_min: durMin,
+          bpm_avg: d.active_workout.bpmCount > 0 ? Math.round(d.active_workout.bpmSum / d.active_workout.bpmCount) : null,
+          bpm_max: d.active_workout.bpmMax || null,
+          kcal_delta: Math.max(0, d.calories_kcal - (d.active_workout.startKcal || 0)),
+          steps_delta: Math.max(0, d.steps_today - (d.active_workout.startSteps || 0))
+        });
+        d.active_workout = null;
+      }
+    }
+
+    d.last_event_type = m.trigger_reason || (isWorkoutNow ? 'workout_live' : 'sync');
+    d.updatedAt = nowIso;
+
+    await pool.query(
+      `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+       VALUES ('bio_daily_history', $1, $2::jsonb, $3, 'CONSOLIDATED')
+       ON CONFLICT (event_id) DO UPDATE
+       SET document_data = EXCLUDED.document_data,
+           created_at = NOW();`,
+      [dayKey, JSON.stringify(d), slug]
+    ).catch(() => {});
+  } catch {}
+}
+
+async function getBioDailyHistory(personName: string, days = 7): Promise<any[]> {
+  try {
+    const slug = (personName || 'Matheus').toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+    const r = await pool.query(
+      `SELECT document_data FROM dynamic_collections
+       WHERE collection_name = 'bio_daily_history' AND webhook_source = $1
+       ORDER BY event_id DESC LIMIT $2;`,
+      [slug, Math.min(30, Math.max(1, days))]
+    );
+    return r.rows.map((x: any) => x.document_data);
+  } catch {
+    return [];
+  }
+}
+
 app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
@@ -1075,6 +1203,7 @@ app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
     };
     const eventKey = `sensor:${entry.sourceType}:${entry.deviceId}`;
     await upsertWearableRecord(eventKey, entry);
+    await updateDailyBioArchive(entry);
     return res.json({ success: true, data: { ...entry, eventKey } });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao gravar sensor.' });
@@ -1087,6 +1216,19 @@ app.get('/api/v1/sensors/latest', async (_req: Request, res: Response) => {
     return res.json({ success: true, data: data.filter((d) => d.sourceType !== 'manual_daily') });
   } catch {
     return res.json({ success: true, data: [] });
+  }
+});
+
+
+app.get('/api/v1/sensors/history', async (req: Request, res: Response) => {
+  try {
+    const prefs = readLocalSensorPrefs();
+    const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
+    const days = Number(req.query.days || 7);
+    const data = await getBioDailyHistory(person, days);
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao ler histórico biométrico.' });
   }
 });
 
@@ -1134,6 +1276,7 @@ app.post('/api/v1/sensors/daily-log', async (req: Request, res: Response) => {
       recordedAt: new Date().toISOString()
     };
     await upsertWearableRecord(eventKey, entry);
+    await updateDailyBioArchive(entry);
     const people = await buildPeopleBioSummary();
     return res.json({ success: true, data: entry, summary: people });
   } catch (err: any) {
@@ -1277,7 +1420,13 @@ app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => 
       const people = await buildPeopleBioSummary();
       if (people.length > 0) {
         const compact = people.map(formatCompactBioLine).join(' || ');
-        const tag = `\n\n[BIO_TELEMETRIA_REAL]: ${compact}`;
+        const hist7 = await getBioDailyHistory(people[0].personName, 7);
+        const histLine = hist7.length > 0
+          ? ' | [HISTORICO_7D]: ' + hist7.map((h: any) =>
+              `${h.dateKey}: repouso=${h.resting_bpm_avg ?? '-'}bpm, max=${h.bpm_max ?? '-'}bpm, passos=${h.steps_today || 0}, kcal=${h.calories_kcal || 0}, sono=${h.sleep_hours ?? '-'}h, agua=${h.water_ml || 0}ml, treinos=${(h.workouts || []).length}${h.active_workout ? '(TREINANDO_AGORA)' : ''}`
+            ).join('; ')
+          : '';
+        const tag = `\n\n[BIO_TELEMETRIA_REAL]: ${compact}${histLine}`;
         if (req.body?.sensorData && typeof req.body.sensorData === 'object' && req.body.sensorData.textPrompt) {
           req.body.sensorData.textPrompt += tag;
         } else if (typeof req.body?.prompt === 'string') {

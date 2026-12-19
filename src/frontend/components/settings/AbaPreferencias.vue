@@ -187,51 +187,7 @@
         <input type="range" min="0" max="60" step="5" v-model.number="prefs.sensors_sync_interval_min" :disabled="!prefs.sensors_master_enabled" @change="savePrefs" class="neon-slider" />
       </div>
 
-      <!-- Cards Executivos de Telemetria (Fim do JSON cru) -->
-      <div class="meter-section">
-        <div class="meter-head">
-          <span class="meter-label">Dispositivos Sincronizados ({{ latestSignals.length }})</span>
-          <button type="button" @click="loadLatestSignals" class="test-btn">Atualizar</button>
-        </div>
-        <div v-if="latestSignals.length === 0" class="meter-hint">
-          Nenhum dispositivo enviou sinais ainda. Instale o APK no relógio ou celular e ative a chave mestra acima.
-        </div>
-        <div v-else class="kpi-device-list">
-          <div v-for="sig in latestSignals" :key="sig.eventKey || sig.deviceId" class="kpi-device-card">
-            <div class="kpi-dev-top">
-              <div class="kpi-dev-id">
-                <span class="kpi-dot" :class="getDeviceStatusClass(sig.recordedAt)"></span>
-                <strong>{{ sig.deviceName || sig.deviceId }}</strong>
-                <span class="kpi-tag">{{ sig.personName || prefs.sensors_person_name || 'Matheus' }} • {{ sig.sourceType }}</span>
-              </div>
-              <div class="kpi-dev-right">
-                <span class="kpi-time">{{ formatRelTime(sig.recordedAt) }}</span>
-                <button type="button" class="kpi-del-btn" @click="removeSignalDevice(sig.eventKey || sig.deviceId)" title="Remover registro">Limpar</button>
-              </div>
-            </div>
-            <div class="kpi-metrics-row">
-              <div v-if="sig.metrics?.heart_rate_bpm != null" class="kpi-box">
-                <small>BPM</small><b>{{ sig.metrics.heart_rate_bpm }}</b>
-              </div>
-              <div v-if="sig.metrics?.steps_today != null || sig.metrics?.steps_since_boot != null" class="kpi-box">
-                <small>Passos</small><b>{{ Number(sig.metrics.steps_today ?? sig.metrics.steps_since_boot).toLocaleString('pt-BR') }}</b>
-              </div>
-              <div v-if="sig.metrics?.calories_kcal != null" class="kpi-box">
-                <small>Gasto</small><b>{{ sig.metrics.calories_kcal }} kcal</b>
-              </div>
-              <div v-if="sig.metrics?.activity_type" class="kpi-box">
-                <small>Atividade</small><b>{{ sig.metrics.activity_type }}</b>
-              </div>
-              <div v-if="sig.metrics?.sleep_hours != null" class="kpi-box">
-                <small>Sono</small><b>{{ sig.metrics.sleep_hours }}h</b>
-              </div>
-              <div v-if="sig.metrics?.battery_pct != null" class="kpi-box">
-                <small>Bateria</small><b>{{ sig.metrics.battery_pct }}%{{ sig.metrics.charging ? ' ⚡' : '' }}</b>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+            <p class="card-sub" style="margin-top:12px;">Os sinais ao vivo, treinos, sono e hidratação são exibidos exclusivamente no Bio-Monitor (aba <strong>BIO</strong>) da tela principal.</p>
     </section>
 
     <div v-if="statusMsg" class="toast-msg">{{ statusMsg }}</div>
