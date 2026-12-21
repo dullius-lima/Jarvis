@@ -56,7 +56,10 @@ async function isAuthorizedDeviceOrAdmin(req: Request): Promise<boolean> {
 
   const secret = getMeshSecret();
   const deviceToken = String(req.headers['x-device-token'] || '').trim();
-  const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
+  const hdrDevId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
+      const hdrDevTok = String(req.headers['x-device-token'] || '').trim();
+      const authDevCheck = (hdrDevId && hdrDevTok) ? await validateAuthorizedDevice(hdrDevId, hdrDevTok).catch(() => null) : null;
+      const deviceId = authDevCheck ? authDevCheck.device_id : hdrDevId;
   if (secret && timingSafeEqualStr(deviceToken, secret)) return true;
   if (deviceId && deviceToken) {
     const dev = await validateAuthorizedDevice(deviceId, deviceToken).catch(() => null);
@@ -115,6 +118,7 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
             return;
           }
           registeredId = authDev.device_id;
+          (ws as any).__deviceMeshAuthed = true;
           connectedDevices.set(registeredId, {
             deviceId: registeredId,
             customName: authDev.custom_name,
@@ -146,8 +150,9 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
           return;
         }
 
-                if ((msg.type === 'location_update' || msg.type === 'location_result') && (registeredId || msg.deviceId)) {
-          const targetId = registeredId || String(msg.deviceId);
+                if (msg.type === 'location_update' || msg.type === 'location_result') {
+          if (!registeredId) return;
+          const targetId = registeredId;
           const saved = await saveDeviceLocation({
             deviceId: targetId,
             lat: Number(msg.lat),
@@ -268,7 +273,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     console.warn('⚠️ [DeviceNodeGen] Aviso na sincronização inicial:', e?.message || e)
   );
 
-  app.post('/api/v1/devices/sync-nodes', async (_req: Request, res: Response) => {
+  app.post('/api/v1/devices/sync-nodes', requireJwtAuth, async (_req: Request, res: Response) => {
     try {
       const result = await syncAllRegisteredDeviceNodes();
       return res.json({ success: true, ...result });
@@ -277,7 +282,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.post('/api/v1/devices/:deviceId/generate-node', async (req: Request, res: Response) => {
+  app.post('/api/v1/devices/:deviceId/generate-node', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const list = await listAllRegisteredDevices();
@@ -290,7 +295,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.get('/api/v1/devices/:deviceId/location-node', async (req: Request, res: Response) => {
+  app.get('/api/v1/devices/:deviceId/location-node', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const forceLive = String(req.query.live || '').toLowerCase() === 'true';
@@ -301,7 +306,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.get('/api/v1/devices/locations', async (_req: Request, res: Response) => {
+  app.get('/api/v1/devices/locations', requireJwtAuth, async (_req: Request, res: Response) => {
     try {
       const rawData = await getDeviceLocationsSummary();
       const data = rawData.map((d: any) => ({ ...d, node_key: buildDeviceNodeKey(d.device_id) }));
@@ -337,7 +342,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.post('/api/v1/devices/:deviceId/locate', async (req: Request, res: Response) => {
+  app.post('/api/v1/devices/:deviceId/locate', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const out = await requestLiveLocationFromDevice(id, 8000);
@@ -347,7 +352,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.get('/api/v1/devices/:deviceId/locations/history', async (req: Request, res: Response) => {
+  app.get('/api/v1/devices/:deviceId/locations/history', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const limit = Number(req.query.limit || 40);
@@ -358,7 +363,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
     }
   });
 
-  app.patch('/api/v1/devices/:deviceId/location-sharing', async (req: Request, res: Response) => {
+  app.patch('/api/v1/devices/:deviceId/location-sharing', requireJwtAuth, async (req: Request, res: Response) => {
     try {
       const id = decodeURIComponent(req.params.deviceId);
       const ok = await toggleDeviceLocationSharing(id, Boolean(req.body?.enabled));

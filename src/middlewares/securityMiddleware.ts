@@ -42,11 +42,13 @@ export function verifyJwtToken(token: string): any | null {
 
     if (!timingSafeEqualStr(signature, expectedSig)) return null;
 
+    const hdr = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+    if (hdr?.alg !== 'HS256' || (hdr?.typ && hdr.typ !== 'JWT')) return null;
+
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (payload.exp) {
-      const expMs = payload.exp > 1e12 ? payload.exp : payload.exp * 1000;
-      if (Date.now() > expMs) return null;
-    }
+    if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp)) return null;
+    const expMs = payload.exp > 1e12 ? payload.exp : payload.exp * 1000;
+    if (Date.now() > expMs) return null;
     return payload;
   } catch {
     return null;
@@ -183,10 +185,17 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref();
 
+let rateLimiterSeq = 0;
+
 export function createRateLimiter(maxRequests: number, windowMs: number) {
+  const limiterScope = `rl_${++rateLimiterSeq}`;
   return async (req: Request, res: Response, next: NextFunction) => {
     const ip = String(req.ip || req.socket.remoteAddress || 'unknown').trim();
-    const key = `${ip}:${req.baseUrl || req.path}`;
+    const key = `${ip}:${limiterScope}`;
+    if (rateBuckets.size > 5000) {
+      const firstKey = rateBuckets.keys().next().value;
+      if (firstKey !== undefined) rateBuckets.delete(firstKey);
+    }
     const now = Date.now();
 
     const current = rateBuckets.get(key);

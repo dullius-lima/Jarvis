@@ -58,6 +58,13 @@ export function initBrainWebSocketServer(server: HttpServer): WebSocketServer {
 
   attachDeviceMeshWebSocket(wss);
   wss.on('connection', (ws: WebSocket, req: any) => {
+    const WS_AUTH_TIMEOUT_MS = 10000;
+    const authReaper = setTimeout(() => {
+      if (!(ws as any).__wsAuth && !(ws as any).__deviceMeshAuthed) {
+        try { ws.close(4001, 'Auth timeout'); } catch {}
+      }
+    }, WS_AUTH_TIMEOUT_MS);
+    authReaper.unref?.();
     let authed = false;
     try {
       const reqUrl = new URL(req?.url || '/ws', 'http://localhost');
@@ -79,6 +86,7 @@ export function initBrainWebSocketServer(server: HttpServer): WebSocketServer {
         authed = true;
       }
       (ws as any).__wsAuth = true;
+      clearTimeout(authReaper);
       clients.add(ws);
     };
 
@@ -106,6 +114,7 @@ export function initBrainWebSocketServer(server: HttpServer): WebSocketServer {
     });
 
     ws.on('close', () => {
+      clearTimeout(authReaper);
       unregisterWebMcpClient(ws);
       clients.delete(ws);
     });

@@ -1,10 +1,11 @@
+import { decryptSecret } from './services/secretVaultService.js';
 import { synthesizeWithRamTtsWorker, warmUpTtsWorker } from './services/ttsWorkerService.js';
 import { transcribeLongMeetingAudio } from './services/meetingTranscriberService.js';
 import { isOllamaBusy, runCpuBoundTask } from './services/cpuArbitrator.js';
 import { startMemoryJanitorScheduler, runMemoryJanitor } from "./services/memoryJanitorService.js";
 import { getTrainingDatasetStats, saveExplicitFeedback, buildTrainingDatasetZip, listKnowledgeVaultFiles } from "./services/trainingDatasetService.js";
 import { syncBackupsAndDatasetToDrive } from "./services/driveBackupSyncService.js";
-import { streamTextSentencesToWs } from './services/voiceStreamService.js';
+import { streamTextSentencesToWs, splitIntoSpeechSentences } from './services/voiceStreamService.js';
 import visionAccessRoutes from "./routes/visionAccessRoutes.js";
 import networkDiscoveryRoutes from './routes/networkDiscoveryRoutes.js';
 import knowledgeCacheRoutes from "./routes/knowledgeCacheRoutes.js";
@@ -152,6 +153,10 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(), payment=()');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; connect-src 'self' ws: wss: https://163.176.111.18 https://163.176.111.18.sslip.io; media-src 'self' data: blob:; frame-src 'self' https://www.openstreetmap.org; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+  );
   next();
 });
 
@@ -190,6 +195,7 @@ app.get('/download/jarvis.apk', requireDownloadAuth, (_req, res) => res.download
 app.get('/download/jarvis-watch.apk', requireDownloadAuth, (_req, res) => res.download('/home/ubuntu/jarvis_releases/jarvis-watch.apk', 'jarvis-watch.apk'));
 const authRateLimiter = createRateLimiter(15, 60 * 1000);
 const webhookRateLimiter = createRateLimiter(120, 60 * 1000);
+const sensorRateLimiter = createRateLimiter(120, 60 * 1000);
 
 app.use('/api/v1/network-nodes', requireJwtAuth, networkDiscoveryRoutes);
 app.use('/api/v1/auth', authRateLimiter, authRoutes);
@@ -434,6 +440,142 @@ app.get('/api/v1/voice-profiles', requireJwtAuth, async (_req: Request, res: Res
 });
 
 // 5.2 Cadastrar ou calibrar mais uma amostra de voz
+// 5.2b Importar arquivo(s) de áudio (WhatsApp .ogg/.opus/.m4a/.mp3/.wav) com limpeza e fatiamento automático 256D
+app.post('/api/v1/voice-profiles/import-audio', requireJwtAuth, async (req: Request, res: Response) => {
+  const { name, role = 'family', files, audioBase64, fileName } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: 'Informe o nome da pessoa antes de importar o áudio.' });
+  }
+  const safeRole: 'admin' | 'family' | 'guest' =
+    role === 'admin' || role === 'guest' ? role : 'family';
+
+  const itemList: Array<{ base64: string; fileName: string }> = Array.isArray(files) && files.length > 0
+    ? files.map((f: any, idx: number) => ({
+        base64: String(f?.audioBase64 || f?.base64 || ''),
+        fileName: String(f?.fileName || f?.name || `audio_${idx + 1}.ogg`)
+      }))
+    : (audioBase64 ? [{ base64: String(audioBase64), fileName: String(fileName || 'whatsapp.ogg') }] : []);
+
+  if (itemList.length === 0) {
+    return res.status(400).json({ success: false, error: 'Nenhum arquivo de áudio enviado.' });
+  }
+
+  const runFfmpeg = (args: string[]) =>
+    new Promise<number>((resolve) => {
+      const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'] });
+      const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} resolve(-1); }, 20000);
+      ff.on('close', (code) => { clearTimeout(timer); resolve(code ?? -1); });
+      ff.on('error', () => { clearTimeout(timer); resolve(-1); });
+    });
+
+  const tmpFiles: string[] = [];
+  let addedSegments = 0;
+  let lastEnrolled: any = null;
+  const errors: string[] = [];
+
+  try {
+    for (let idx = 0; idx < itemList.length; idx++) {
+      const rawB64 = itemList[idx].base64.replace(/^data:[^;]+;base64,/i, '').trim();
+      if (rawB64.length < 400) {
+        errors.push(`${itemList[idx].fileName}: arquivo vazio ou muito curto.`);
+        continue;
+      }
+
+      const rawExt = path.extname(itemList[idx].fileName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 8) || '.ogg';
+      const stamp = `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const inFile = path.join('/tmp', `vp_imp_in_${stamp}${rawExt}`);
+      const cleanWav = path.join('/tmp', `vp_imp_clean_${stamp}.wav`);
+      tmpFiles.push(inFile, cleanWav);
+
+      await fs.promises.writeFile(inFile, Buffer.from(rawB64, 'base64'));
+
+      // Limpa ruído de fundo, normaliza volume e remove silêncios longos (saída 16kHz Mono PCM16)
+      let code = await runFfmpeg([
+        '-y', '-i', inFile, '-vn',
+        '-af', 'highpass=f=90,lowpass=f=6800,dynaudnorm=f=150:g=11,silenceremove=start_periods=1:start_silence=0.15:start_threshold=-40dB:stop_periods=-1:stop_duration=0.45:stop_threshold=-40dB',
+        '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', cleanWav
+      ]);
+
+      // Fallback sem silenceremove caso o áudio seja muito baixo/curto
+      if (code !== 0 || !fs.existsSync(cleanWav) || fs.statSync(cleanWav).size < 48000) {
+        code = await runFfmpeg([
+          '-y', '-i', inFile, '-vn',
+          '-af', 'highpass=f=90,lowpass=f=6800,dynaudnorm=f=150:g=11',
+          '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', cleanWav
+        ]);
+      }
+
+      if (code !== 0 || !fs.existsSync(cleanWav) || fs.statSync(cleanWav).size < 32000) {
+        errors.push(`${itemList[idx].fileName}: não foi possível decodificar fala limpa.`);
+        continue;
+      }
+
+      // Duração real da voz limpa (16kHz * 2 bytes = 32000 bytes/seg)
+      const wavSize = fs.statSync(cleanWav).size;
+      const durSec = Math.max(0, (wavSize - 44) / 32000);
+      const maxSlices = itemList.length === 1 ? 5 : 3;
+      const slices = durSec >= 14 ? Math.min(maxSlices, 5)
+        : durSec >= 9.5 ? Math.min(maxSlices, 3)
+        : durSec >= 5.5 ? 2
+        : 1;
+
+      if (slices === 1) {
+        const b64 = (await fs.promises.readFile(cleanWav)).toString('base64');
+        try {
+          lastEnrolled = await enrollSpeakerVoice(cleanName, b64, safeRole);
+          addedSegments++;
+        } catch (e: any) {
+          errors.push(`${itemList[idx].fileName}: ${e?.message || 'falha na extração 256D'}`);
+        }
+      } else {
+        const sliceLen = Math.min(4.2, Math.max(2.6, durSec / slices));
+        const usableSpan = Math.max(0.1, durSec - sliceLen);
+        for (let k = 0; k < slices; k++) {
+          const startAt = slices > 1 ? (usableSpan * k) / (slices - 1) : 0;
+          const segWav = path.join('/tmp', `vp_imp_seg_${stamp}_${k}.wav`);
+          tmpFiles.push(segWav);
+          const scode = await runFfmpeg([
+            '-y', '-ss', startAt.toFixed(2), '-t', sliceLen.toFixed(2),
+            '-i', cleanWav, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', segWav
+          ]);
+          if (scode === 0 && fs.existsSync(segWav) && fs.statSync(segWav).size > 24000) {
+            try {
+              const segB64 = (await fs.promises.readFile(segWav)).toString('base64');
+              lastEnrolled = await enrollSpeakerVoice(cleanName, segB64, safeRole);
+              addedSegments++;
+            } catch {}
+          }
+        }
+      }
+    }
+
+    if (addedSegments === 0) {
+      return res.status(400).json({
+        success: false,
+        error: errors[0] || 'Não foi possível extrair assinatura vocal (envie um áudio com pelo menos 2 segundos de fala limpa).'
+      });
+    }
+
+    console.log(`📂 [VoiceImport] ${addedSegments} assinatura(s) 256D importada(s) para ${cleanName} (${safeRole}). Total=${lastEnrolled?.samplesCount || addedSegments}`);
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...(lastEnrolled || { name: cleanName, role: safeRole }),
+        importedSegments: addedSegments,
+        filesProcessed: itemList.length,
+        warnings: errors
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao importar áudio.' });
+  } finally {
+    for (const f of tmpFiles) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+    }
+  }
+});
+
 app.post('/api/v1/voice-profiles/enroll', requireJwtAuth, async (req: Request, res: Response) => {
   try {
     const { name, role = 'family', audioPayload } = req.body || {};
@@ -461,6 +603,55 @@ app.delete('/api/v1/voice-profiles/:id', requireJwtAuth, async (req: Request, re
   }
 });
 
+// 5.4 Trava Global de Silêncio (enquanto grava áudio no painel, celular/TV ficam calados)
+let globalVoiceRecordingLockUntil = 0;
+let activeVoiceEnrollSession: {
+  name: string;
+  role: 'admin' | 'family' | 'guest';
+  targetSamples: number;
+  collected: number;
+  expiresAt: number;
+} | null = null;
+
+app.post('/api/v1/voice-profiles/recording-lock', requireDeviceOrJwtAuth, (req: Request, res: Response) => {
+  const active = req.body?.active !== false;
+  if (!active) {
+    globalVoiceRecordingLockUntil = 0;
+  } else {
+    const durMs = Math.min(60000, Math.max(5000, Number(req.body?.durationMs || 20000)));
+    globalVoiceRecordingLockUntil = Date.now() + durMs;
+  }
+  return res.json({ success: true, lockedUntil: globalVoiceRecordingLockUntil });
+});
+
+// 5.5 Janela de Cadastro Multi-Dispositivo (permite gravar esposa/família direto no S25, TV ou PC sem distorção do Chrome)
+app.get('/api/v1/voice-profiles/enroll-session', requireDeviceOrJwtAuth, (_req: Request, res: Response) => {
+  if (activeVoiceEnrollSession && Date.now() > activeVoiceEnrollSession.expiresAt) {
+    activeVoiceEnrollSession = null;
+  }
+  return res.json({ success: true, session: activeVoiceEnrollSession });
+});
+
+app.post('/api/v1/voice-profiles/enroll-session', requireJwtAuth, (req: Request, res: Response) => {
+  const { action = 'start', name = '', role = 'family', targetSamples = 3, durationSec = 90 } = req.body || {};
+  if (action === 'cancel' || action === 'stop') {
+    activeVoiceEnrollSession = null;
+    return res.json({ success: true, session: null });
+  }
+  const cleanName = String(name).trim();
+  if (!cleanName) return res.status(400).json({ success: false, error: 'Informe o nome da pessoa.' });
+  const safeRole = role === 'admin' || role === 'guest' ? role : 'family';
+  activeVoiceEnrollSession = {
+    name: cleanName,
+    role: safeRole,
+    targetSamples: Math.max(1, Math.min(6, Number(targetSamples) || 3)),
+    collected: 0,
+    expiresAt: Date.now() + Math.max(30, Math.min(180, Number(durationSec) || 90)) * 1000
+  };
+  console.log(`🎙️ [VoiceEnrollSession] Aberta para ${cleanName} (${safeRole}) por ${durationSec}s.`);
+  return res.json({ success: true, session: activeVoiceEnrollSession });
+});
+
 // 6. Áudio & Voz do JARVIS
 // Gravação de áudio de referência para voz
 
@@ -481,6 +672,20 @@ app.post('/api/v1/audio/voice-settings', requireJwtAuth, async (req: Request, re
     await fs.promises.mkdir(dir, { recursive: true });
     const payload = { voice, rate, pitch, mode };
     await fs.promises.writeFile(path.join(dir, 'voice_config.json'), JSON.stringify(payload, null, 2));
+    await pool.query(
+      `INSERT INTO system_configs (key, value, updated_at)
+       VALUES ('jarvis_voice_settings', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();`,
+      [JSON.stringify(payload)]
+    ).catch(() => {});
+    try {
+      const cacheDir = '/tmp/jarvis_tts_cache';
+      if (fs.existsSync(cacheDir)) {
+        for (const fn of fs.readdirSync(cacheDir)) {
+          if (fn.endsWith('.mp3')) { try { fs.unlinkSync(path.join(cacheDir, fn)); } catch {} }
+        }
+      }
+    } catch {}
     return res.status(200).json({ success: true, data: payload });
   } catch (err: any) { return res.status(500).json({ success: false, error: err.message }); }
 });
@@ -667,7 +872,7 @@ async function getGroqApiKeyCached(): Promise<string> {
   const findGsk = (obj: any): string => {
     if (!obj) return '';
     if (typeof obj === 'string') {
-      const s = obj.trim();
+      const s = decryptSecret(obj.trim());
       return /^gsk_[A-Za-z0-9_]{20,}$/.test(s) ? s : '';
     }
     if (Array.isArray(obj)) {
@@ -767,6 +972,9 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
   try {
     const { audioBase64, requireWakeWord, identityToken, sessionId, deviceId, deviceToken, deviceName, deviceType, modelInfo } = req.body || {};
     if (!audioBase64) return res.status(400).json({ success: false, error: 'audioBase64 ausente' });
+    if (Date.now() < globalVoiceRecordingLockUntil) {
+      return res.json({ success: true, woke: false, ignored: true, reason: 'panel_recording_lock', transcript: '', reply: '' });
+    }
 
     const authDev = (req as any).device;
     const originDevice = authDev ? {
@@ -791,7 +999,7 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       sourceChannel: 'voice_turn'
     };
 
-    const isAdminDev = Boolean(originDevice.isPrimary || /admin|matheus/i.test(String(originDevice.ownerProfile || '')) || /s25|galaxy/i.test(String(originDevice.deviceId || '')));
+    const isAdminDev = Boolean(originDevice.verified && (originDevice.isPrimary || (req as any).user?.role === 'admin' || /^matheus[-_\s]?admin$/i.test(String(originDevice.ownerProfile || '').trim())));
     const hasGroq = Boolean(await getGroqApiKeyCached());
     if (requireWakeWord !== false && !hasGroq && isOllamaBusy()) {
       return res.json({ success: true, woke: false, skippedBusy: true, transcript: '', reply: '', originDevice });
@@ -800,6 +1008,37 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
     const rawWavBuf = Buffer.from(String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9+.-]+;base64,/, ''), 'base64');
     const isRawWav = rawWavBuf.length >= 4 && rawWavBuf.toString('utf8', 0, 4) === 'RIFF';
     if (rawWavBuf.length < (isRawWav ? 6000 : 1200)) return res.json({ success: true, woke: false, transcript: '', reply: '', originDevice });
+
+    // Se a janela de cadastro multi-dispositivo estiver aberta, grava direto no perfil da pessoa (sem distorção de navegador)
+    if (activeVoiceEnrollSession && Date.now() < activeVoiceEnrollSession.expiresAt) {
+      const sess = activeVoiceEnrollSession;
+      try {
+        const enrolled = await enrollSpeakerVoice(sess.name, String(audioBase64), sess.role);
+        sess.collected += 1;
+        const done = sess.collected >= sess.targetSamples;
+        const msg = done
+          ? `Cadastro de voz concluído para ${sess.name}! ${enrolled.samplesCount} amostras gravadas com sucesso.`
+          : `Amostra ${sess.collected} de ${sess.targetSamples} gravada para ${sess.name}. Pode falar mais uma frase normal.`;
+        if (done) activeVoiceEnrollSession = null;
+        else sess.expiresAt = Date.now() + 75000;
+        const ttsOut = await synthesizeWithRamTtsWorker(msg).catch(() => null);
+        return res.json({
+          success: true,
+          woke: true,
+          enrolled: true,
+          transcript: `[Cadastro ${sess.name} ${sess.collected}/${sess.targetSamples}]`,
+          reply: msg,
+          audioBase64: ttsOut?.audioBase64 || '',
+          originDevice
+        });
+      } catch (enErr: any) {
+        const retryMsg = `Fala muito curta para ${sess.name}. Fale uma frase completa de 3 segundos.`;
+        const ttsOut = await synthesizeWithRamTtsWorker(retryMsg).catch(() => null);
+        return res.json({ success: true, woke: true, transcript: '', reply: retryMsg, audioBase64: ttsOut?.audioBase64 || '', originDevice });
+      }
+    } else if (activeVoiceEnrollSession) {
+      activeVoiceEnrollSession = null;
+    }
 
     const tr = await transcribeFastWithGroqOrLocal(String(audioBase64));
     const transcript = tr.text;
@@ -843,6 +1082,23 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
       return res.json({ success: true, woke: false, ignored: true, reason: 'voice_lock_unregistered', transcript, reply: '', originDevice });
     }
 
+    // Comando de voz exclusivo do Admin para abrir cadastro multi-dispositivo de familiares
+    const enrollCmdMatch = cleanPrompt.match(/(?:ativar\s+)?(?:cadastrar|gravar|treinar|registrar)\s+(?:a\s+)?voz\s+(?:d[aoe]|para|de)\s+([A-Za-zÀ-ÖØ-öø-ÿ]{2,30})/i);
+    if (enrollCmdMatch && (bio?.role === 'admin' || (!bio?.hasRegisteredProfiles && isAdminDev))) {
+      const rawTarget = enrollCmdMatch[1].trim();
+      const targetName = rawTarget.charAt(0).toUpperCase() + rawTarget.slice(1).toLowerCase();
+      activeVoiceEnrollSession = {
+        name: targetName,
+        role: 'family',
+        targetSamples: 3,
+        collected: 0,
+        expiresAt: Date.now() + 90000
+      };
+      const msg = `Modo cadastro de voz ativado por 90 segundos para ${targetName}. Peça para falar 3 frases normais neste aparelho ou na TV.`;
+      const ttsOut = await synthesizeWithRamTtsWorker(msg).catch(() => null);
+      return res.json({ success: true, woke: true, transcript, reply: msg, audioBase64: ttsOut?.audioBase64 || '', originDevice });
+    }
+
     const resolvedIdentity =
       bio && bio.identified
         ? (bio.role === 'admin' ? `${bio.name}-Admin` : bio.name)
@@ -867,20 +1123,52 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
     const reply = String(ingJson?.data?.response || ingJson?.response || 'Pronto.').trim();
     if (reply) _lastReplyByDevice.set(echoKey, { text: reply, at: Date.now() });
 
+    const wantChunkedAudio = Boolean(req.body?.chunkedAudio);
     let replyAudioB64 = '';
+    let remainingChunks: string[] = [];
+
     if (reply) {
       try {
-        const ttsOut = await synthesizeWithRamTtsWorker(reply);
-        if (ttsOut?.success && ttsOut?.audioBase64) {
-          replyAudioB64 = String(ttsOut.audioBase64);
+        const chunks = splitIntoSpeechSentences(reply);
+        if (wantChunkedAudio && chunks.length > 1) {
+          const firstOut = await synthesizeWithRamTtsWorker(chunks[0]);
+          if (firstOut?.success && firstOut?.audioBase64) {
+            replyAudioB64 = String(firstOut.audioBase64);
+          }
+          remainingChunks = chunks.slice(1);
+          // Pre-aquece o cache na VM em background para os proximos chunks chegarem instantaneamente no celular
+          void (async () => {
+            for (const c of remainingChunks) {
+              await synthesizeWithRamTtsWorker(c).catch(() => {});
+            }
+          })();
+        } else if (chunks.length > 1) {
+          const bufs: Buffer[] = [];
+          for (let ci = 0; ci < chunks.length; ci++) {
+            const out = await synthesizeWithRamTtsWorker(chunks[ci]).catch(() => ({ success: false, audioBase64: '' }));
+            if (out?.success && out?.audioBase64) {
+              let b = Buffer.from(String(out.audioBase64), 'base64');
+              if (ci > 0 && b.length > 10 && b.toString('ascii', 0, 3) === 'ID3') {
+                const sz = ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f);
+                if (10 + sz < b.length) b = b.subarray(10 + sz);
+              }
+              bufs.push(b);
+            }
+          }
+          if (bufs.length > 0) replyAudioB64 = Buffer.concat(bufs).toString('base64');
+        } else {
+          const ttsOut = await synthesizeWithRamTtsWorker(chunks[0] || reply);
+          if (ttsOut?.success && ttsOut?.audioBase64) {
+            replyAudioB64 = String(ttsOut.audioBase64);
+          }
         }
       } catch (ttsErr: any) {
-        console.warn('[VoiceTurn] Falha no TTS em RAM (usará fallback Android):', ttsErr?.message || ttsErr);
+        console.warn('[VoiceTurn] Falha no TTS em RAM:', ttsErr?.message || ttsErr);
       }
     }
 
-    console.log(`[VoiceTurn | ${originDevice.customName}] Respondendo (${reply.length} chars | MP3: ${replyAudioB64.length} b64): "${reply.slice(0, 120)}"`);
-    return res.json({ success: true, woke: true, transcript, reply, audioBase64: replyAudioB64, originDevice });
+    console.log(`[VoiceTurn | ${originDevice.customName}] Respondendo (${reply.length} chars | chunk0=${replyAudioB64.length} b64 | extraChunks=${remainingChunks.length}): "${reply.slice(0, 120)}"`);
+    return res.json({ success: true, woke: true, transcript, reply, audioBase64: replyAudioB64, remainingChunks, originDevice });
   } catch (e: any) {
     console.error('[VoiceTurn] Erro:', e?.message || e);
     return res.status(500).json({ success: false, error: e?.message || 'Erro interno' });
@@ -890,6 +1178,16 @@ app.post('/api/v1/voice/turn', requireDeviceOrJwtAuth, async (req, res) => {
 
 
 // --- HUB DE BIO-TELEMETRIA & SENSORES (0 TOKENS | REAPROVEITA dynamic_collections) ---
+function sanitizeBioText(v: any, maxLen = 120): string {
+  return String(v || '').replace(/[\r\n\[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+function capMapSize<K, V>(m: Map<K, V>, max = 500) {
+  while (m.size > max) {
+    const firstKey = m.keys().next().value;
+    if (firstKey === undefined) break;
+    m.delete(firstKey);
+  }
+}
 const latestWearableCache = new Map<string, any>();
 
 function getLocalDateKeyBR(): string {
@@ -902,10 +1200,10 @@ function getLocalDateKeyBR(): string {
 
 function readLocalSensorPrefs(): any {
   try {
-    const prefsPath = `${process.cwd()}/user_preferences.json`;
-    const fsMod = require('fs');
-    if (fsMod.existsSync(prefsPath)) {
-      return JSON.parse(fsMod.readFileSync(prefsPath, 'utf-8'));
+    const assetsPrefsPath = path.join(process.cwd(), 'assets', 'user_preferences.json');
+    const prefsPath = fs.existsSync(assetsPrefsPath) ? assetsPrefsPath : path.join(process.cwd(), 'user_preferences.json');
+    if (fs.existsSync(prefsPath)) {
+      return JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
     }
   } catch {}
   return {};
@@ -927,6 +1225,7 @@ async function listAllWearableRecords(): Promise<any[]> {
 
 async function upsertWearableRecord(eventKey: string, entry: any): Promise<void> {
   latestWearableCache.set(eventKey, entry);
+  capMapSize(latestWearableCache, 500);
   await pool.query(
     `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
      VALUES ('wearable_sensors', $1, $2::jsonb, $3, 'SYNCED')
@@ -1097,7 +1396,7 @@ async function recordHighResIntradayAndAnomalies(entry: any): Promise<{ intraday
     const rawBpm = m.heart_rate_bpm != null ? Number(m.heart_rate_bpm) : null;
     const bpm = (rawBpm != null && rawBpm > 30 && rawBpm < 230) ? rawBpm : null;
     const spo2 = (m.spo2_pct != null && Number(m.spo2_pct) >= 70 && Number(m.spo2_pct) <= 100) ? Number(m.spo2_pct) : null;
-    const actType = String(m.activity_type || 'Repouso');
+    const actType = sanitizeBioText(m.activity_type || 'Repouso', 60) || 'Repouso';
     const isWorkout = Boolean(m.workout_active) || /treino|academia|corrida|muscula|ciclismo|esporte/i.test(actType);
     const isManual = String(m.trigger_reason || '') === 'manual_check';
 
@@ -1190,6 +1489,7 @@ async function recordHighResIntradayAndAnomalies(entry: any): Promise<{ intraday
         [pointKey, JSON.stringify(pointDoc), slug]
       ).catch(() => {});
       lastIntradaySavedMap.set(slug, { ts: nowMs, bpm, spo2, activity: actType, dayKey: today, countToday: countToday + 1 });
+      capMapSize(lastIntradaySavedMap, 500);
       result.intradaySaved = true;
     }
   } catch {}
@@ -1231,7 +1531,7 @@ async function updateDailyBioArchive(entry: any): Promise<void> {
     };
 
     const bpm = m.heart_rate_bpm != null ? Number(m.heart_rate_bpm) : null;
-    const actType = String(m.activity_type || 'Repouso');
+    const actType = sanitizeBioText(m.activity_type || 'Repouso', 60) || 'Repouso';
     const isWorkoutNow = Boolean(m.workout_active)
       || /treino|academia|corrida|muscula|ciclismo|esporte/i.test(actType)
       || (bpm != null && bpm >= 115 && Number(m.steps_today ?? 0) >= d.steps_today);
@@ -1333,7 +1633,7 @@ async function getBioDailyHistory(personName: string, days = 7): Promise<any[]> 
   }
 }
 
-app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
+app.post('/api/v1/sensors/ingest', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const { deviceId, deviceName, sourceType = 'other', personName, metrics } = req.body || {};
@@ -1366,7 +1666,7 @@ app.post('/api/v1/sensors/ingest', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/sensors/latest', async (_req: Request, res: Response) => {
+app.get('/api/v1/sensors/latest', sensorRateLimiter, requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   try {
     const data = await listAllWearableRecords();
     return res.json({ success: true, data: data.filter((d) => d.sourceType !== 'manual_daily') });
@@ -1419,14 +1719,14 @@ function summarizeMonthlyTrend(rows: any[]): string {
   ).join('; ');
 }
 
-app.post('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
+app.post('/api/v1/sensors/ecg', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const personName = String(req.body?.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
     const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
-    const classification = String(req.body?.classification || 'Ritmo Sinusal').trim();
+    const classification = sanitizeBioText(req.body?.classification || 'Ritmo Sinusal', 80) || 'Ritmo Sinusal';
     const avgBpm = req.body?.avgBpm != null ? Number(req.body.avgBpm) : null;
-    const symptoms = String(req.body?.symptoms || '').trim();
+    const symptoms = sanitizeBioText(req.body?.symptoms || '', 180);
     const source = String(req.body?.source || 'Samsung Health Monitor').trim();
     const recordedAt = req.body?.recordedAt || new Date().toISOString();
     const eventKey = `bio_ecg:${slug}:${Date.now()}`;
@@ -1445,7 +1745,7 @@ app.post('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
+app.get('/api/v1/sensors/ecg', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
@@ -1463,7 +1763,7 @@ app.get('/api/v1/sensors/ecg', async (req: Request, res: Response) => {
 });
 
 
-app.get('/api/v1/sensors/intraday', async (req: Request, res: Response) => {
+app.get('/api/v1/sensors/intraday', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
@@ -1483,7 +1783,7 @@ app.get('/api/v1/sensors/intraday', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/sensors/anomalies', async (req: Request, res: Response) => {
+app.get('/api/v1/sensors/anomalies', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
@@ -1503,7 +1803,7 @@ app.get('/api/v1/sensors/anomalies', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/sensors/history', async (req: Request, res: Response) => {
+app.get('/api/v1/sensors/history', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const person = String(req.query.person || prefs.sensors_person_name || 'Matheus');
@@ -1515,7 +1815,7 @@ app.get('/api/v1/sensors/history', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/v1/sensors/summary', async (_req: Request, res: Response) => {
+app.get('/api/v1/sensors/summary', sensorRateLimiter, requireDeviceOrJwtAuth, async (_req: Request, res: Response) => {
   try {
     const people = await buildPeopleBioSummary();
     return res.json({ success: true, data: people });
@@ -1524,7 +1824,7 @@ app.get('/api/v1/sensors/summary', async (_req: Request, res: Response) => {
   }
 });
 
-app.post('/api/v1/sensors/daily-log', async (req: Request, res: Response) => {
+app.post('/api/v1/sensors/daily-log', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
     const personName = String(req.body?.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
@@ -1567,7 +1867,7 @@ app.post('/api/v1/sensors/daily-log', async (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/v1/sensors/:eventKey', async (req: Request, res: Response) => {
+app.delete('/api/v1/sensors/:eventKey', sensorRateLimiter, requireJwtAuth, async (req: Request, res: Response) => {
   try {
     const key = decodeURIComponent(String(req.params.eventKey || ''));
     latestWearableCache.delete(key);
@@ -1582,6 +1882,18 @@ app.delete('/api/v1/sensors/:eventKey', async (req: Request, res: Response) => {
 });
 
 // Middleware 0-Tokens + Injeção Cirúrgica de Saúde no Ingress (sem tocar no orchestratorService)
+// __SEC_P0_INGRESS_GUARD__
+app.use('/api/v1/webhook/ingress', (req: Request, res: Response, next: NextFunction) => {
+  if (req.method !== 'POST') return next();
+  if ((req as any).__ingressGuardPassed) return next();
+  return webhookRateLimiter(req, res, () => {
+    requireDeviceOrJwtAuth(req, res, () => {
+      (req as any).__ingressGuardPassed = true;
+      next();
+    });
+  });
+});
+
 app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next) => {
   try {
     if (req.method !== 'POST') return next();
@@ -1827,7 +2139,54 @@ app.post('/api/v1/sensory/frame', requireDeviceOrJwtAuth, (req, res) => {
   res.json({ success: ok });
 });
 
-app.post('/api/v1/webhook/ingress', webhookRateLimiter, requireDeviceOrJwtAuth, validateWebhookIngress, handleWebhookIngress);
+app.use('/api/v1/webhook/ingress', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (req.method !== 'POST') return next();
+    const sd = req.body?.sensorData || {};
+    const audioB64 = String(sd.audioBase64 || req.body?.audioBase64 || '');
+    if (audioB64.length < 1200) return next();
+
+    // Se janela de cadastro multi-dispositivo estiver ativa, grava a amostra vinda do PC
+    if (activeVoiceEnrollSession && Date.now() < activeVoiceEnrollSession.expiresAt) {
+      const sess = activeVoiceEnrollSession;
+      try {
+        const enrolled = await enrollSpeakerVoice(sess.name, audioB64, sess.role);
+        sess.collected += 1;
+        const done = sess.collected >= sess.targetSamples;
+        const msg = done
+          ? `Cadastro de voz no PC concluído para ${sess.name} (${enrolled.samplesCount} amostras).`
+          : `Amostra ${sess.collected} de ${sess.targetSamples} gravada no PC para ${sess.name}. Fale mais uma frase.`;
+        if (done) activeVoiceEnrollSession = null;
+        else sess.expiresAt = Date.now() + 75000;
+        return res.json({ success: true, agent: 'JARVIS Biometria', response: msg, keepAwake: !done });
+      } catch {
+        return res.json({ success: true, agent: 'JARVIS Biometria', response: `Fala curta no PC para ${sess.name}. Repita uma frase de 3 segundos.`, keepAwake: true });
+      }
+    }
+
+    const bio = await Promise.race([
+      runCpuBoundTask('bio', () => identifySpeaker(audioB64, { hasWakeWord: true })).catch(() => null),
+      new Promise<any>((r) => setTimeout(() => r(null), 2200))
+    ]);
+
+    if (bio) {
+      console.log(`🖥️ [WebPC Bio] Locutor: ${bio.name} (score=${bio.confidence}, learn=${Boolean(bio.continuousLearned)})`);
+      if (bio.identified) {
+        req.body.identityToken = bio.role === 'admin' ? `${bio.name}-Admin` : bio.name;
+        if (req.body.sensorData && typeof req.body.sensorData === 'object') {
+          req.body.sensorData.speakerName = bio.name;
+          req.body.sensorData.speakerConfidence = bio.confidence;
+        }
+      } else if (bio.lockEnabled && bio.hasRegisteredProfiles) {
+        console.log(`🛡️ [WebPC Bio] Voz não cadastrada bloqueada no navegador (score=${bio.confidence}).`);
+        return res.json({ success: true, silentIgnore: true, ignored: true, reason: 'voice_lock_unregistered' });
+      }
+    }
+  } catch {}
+  return next();
+});
+
+app.post('/api/v1/webhook/ingress', (req: Request, res: Response, next: NextFunction) => ((req as any).__ingressGuardPassed ? next() : webhookRateLimiter(req, res, () => requireDeviceOrJwtAuth(req, res, next))), validateWebhookIngress, handleWebhookIngress);
 
 const waWebhookSeenIds = new Map<string, number>();
 setInterval(() => {
@@ -1880,7 +2239,7 @@ app.post('/api/v1/webhook/whatsapp', webhookRateLimiter, async (req: Request, re
     if (remoteJid.endsWith('@lid')) {
       return res.status(200).json({ success: true, ignored: true, reason: 'lid_ignored' });
     }
-    const allowedWaEnv = String(process.env.ALLOWED_WHATSAPP_NUMBERS || process.env.ADMIN_WHATSAPP_SELF || '556791289607,5567991289607')
+    const allowedWaEnv = String(process.env.ALLOWED_WHATSAPP_NUMBERS || process.env.ADMIN_WHATSAPP_SELF || '')
       .split(',')
       .map((n) => n.replace(/\D/g, '').slice(-8))
       .filter(Boolean);
@@ -1978,6 +2337,17 @@ app.get('/health', (_req: Request, res: Response) => {
   });
 });
 
+app.use('/api/v1/queue', requireJwtAuth, queueRouter);
+app.use("/api/v1/vision", requireDeviceOrJwtAuth, visionAccessRoutes);
+app.post('/api/v1/queue/enqueue', requireJwtAuth, async (req, res) => {
+  try {
+    const { jobType, payload, priority, delaySeconds } = req.body || {};
+    if (!jobType) return res.status(400).json({ success: false, error: 'jobType obrigatorio' });
+    const job = await enqueueJob(jobType, payload || {}, { priority, delaySeconds });
+    return res.status(202).json({ success: true, job });
+  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
 // 10. Roteamento de Telas
 const staticCandidates = [
   path.resolve(currentDir, '../dist'),
@@ -2038,17 +2408,6 @@ if (!IS_SANDBOX_MODE) {
 
 const server = http.createServer(app);
 initBrainWebSocketServer(server);
-
-app.use('/api/v1/queue', requireJwtAuth, queueRouter);
-app.use("/api/v1/vision", requireDeviceOrJwtAuth, visionAccessRoutes);
-app.post('/api/v1/queue/enqueue', requireJwtAuth, async (req, res) => {
-  try {
-    const { jobType, payload, priority, delaySeconds } = req.body || {};
-    if (!jobType) return res.status(400).json({ success: false, error: 'jobType obrigatorio' });
-    const job = await enqueueJob(jobType, payload || {}, { priority, delaySeconds });
-    return res.status(202).json({ success: true, job });
-  } catch (e: any) { return res.status(500).json({ success: false, error: e.message }); }
-});
 
 startQueueWorker().catch(console.error);
 
