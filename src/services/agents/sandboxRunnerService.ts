@@ -60,16 +60,24 @@ export function validateSafeSrcPatches(patches: FilePatch[]): { valid: boolean; 
 }
 
 export async function runIsolatedScriptSandbox(code: string, payload: any = { test: true }) {
-  if (/process|child_process|fs\b|require\s*\(|import\s*\(|globalThis|Worker|eval\b|Function\b/.test(code)) {
-    return { success: false, sanity_check: 'BLOCKED_BY_POLICY', error: 'Código bloqueado: acesso a APIs de sistema não permitido no sandbox.' };
+  if (/process|child_process|fs\b|require\s*\(|import\s*\(|globalThis|Worker|eval\b|Function\b|constructor/i.test(code)) {
+    return { success: false, sanity_check: 'BLOCKED_BY_POLICY', error: 'Código bloqueado: acesso a APIs de sistema ou metaprogramação não permitido no sandbox.' };
   }
   const workerSrc = `
+    const vm = require('vm');
     const { parentPort, workerData } = require('worker_threads');
     (async () => {
       try {
-        const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
-        const fn = new AsyncFn('payload', 'env', workerData.code);
-        const res = await fn(workerData.payload, 'sandbox_worker');
+        const safePayload = JSON.parse(JSON.stringify(workerData.payload ?? {}));
+        const sandbox = Object.create(null);
+        sandbox.payload = safePayload;
+        sandbox.env = 'sandbox_worker';
+        sandbox.JSON = JSON;
+        sandbox.Math = Math;
+        sandbox.Date = Date;
+        const ctx = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+        const wrapped = '(async (payload, env) => { "use strict";\n' + String(workerData.code || '') + '\n})(payload, env)';
+        const res = await vm.runInContext(wrapped, ctx, { timeout: 5000 });
         parentPort.postMessage({ ok: true, output: res });
       } catch (e) {
         parentPort.postMessage({ ok: false, error: e && e.message ? e.message : String(e) });
@@ -80,6 +88,7 @@ export async function runIsolatedScriptSandbox(code: string, payload: any = { te
   return await new Promise<any>((resolve) => {
     const w = new Worker(workerSrc, {
       eval: true,
+      env: {},
       workerData: { code, payload },
       resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 }
     });
@@ -91,7 +100,7 @@ export async function runIsolatedScriptSandbox(code: string, payload: any = { te
       clearTimeout(timer);
       w.terminate().catch(() => {});
       resolve(msg?.ok
-        ? { success: true, sanity_check: '200_OK_WORKER_ISOLATED', execution_time_ms: Date.now() - start, sandbox_output: msg.output }
+        ? { success: true, sanity_check: '200_OK_VM_ISOLATED', execution_time_ms: Date.now() - start, sandbox_output: msg.output }
         : { success: false, sanity_check: 'RUNTIME_ERROR', execution_time_ms: Date.now() - start, error: msg?.error || 'Erro no worker.' });
     });
     w.on('error', (err) => {
@@ -199,7 +208,19 @@ export async function runWorktreeBackendSandbox(params: {
 
       childProc = spawn('node', ['dist/server.js'], {
         cwd: sbxDir,
-        env: { ...process.env, PORT: String(port), SANDBOX_MODE: 'true' },
+        env: {
+        PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+        HOME: '/tmp',
+        NODE_ENV: 'test',
+        PORT: String(port),
+        SANDBOX_MODE: 'true',
+        JWT_SECRET: `sbx_jwt_${Date.now()}`,
+        INTERNAL_API_KEY: `sbx_ikey_${Date.now()}`,
+        BACKUP_ENCRYPTION_KEY: `sbx_bkp_unused_${Date.now()}_00000000`,
+        APP_MASTER_KEY: `sbx_mst_unused_${Date.now()}_00000000`,
+        PGHOST: '127.0.0.1',
+        PGPORT: '1'
+      },
         stdio: ['ignore', 'pipe', 'pipe']
       });
 

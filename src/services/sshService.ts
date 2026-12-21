@@ -39,6 +39,44 @@ export interface SshCommandResult {
  * Executa comandos em servidores remotos via protocolo SSH.
  * Aceita tanto uma string simples de comando quanto um objeto de configuração completo.
  */
+const BLOCKED_SSH_PATTERNS = [
+  /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(?:\s|$|\*)/i,
+  /\b(?:mkfs|fdisk|parted|dd\s+if=|shutdown|reboot|poweroff|init\s+0)\b/i,
+  /:\(\)\s*\{\s*:\|:\s*&\s*\};:/,
+  /(?:^|[\s;&|])(?:cat|head|tail|less|more|grep|awk|sed|base64|cp|mv|scp|curl|python3?|node)\b[^\n]*(?:\.env\b|id_rsa|id_ed25519|\/etc\/shadow|\.pem\b|\.key\b)/i,
+  /(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/i
+];
+
+function assertSafeSshExecution(host: string, command: string, workingDirectory?: string) {
+  const cleanHost = String(host || '').trim().toLowerCase();
+  if (cleanHost === '169.254.169.254' || cleanHost.startsWith('169.254.')) {
+    throw new Error('Bloqueado por segurança: alvo SSH em faixa de metadados cloud.');
+  }
+  const extraHosts = new Set(String(process.env.SSH_ALLOWED_HOSTS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean));
+  const lanPrefix = (process.env.LAN_SUBNET_PREFIX || '192.168.3').trim();
+  const allowedHost =
+    cleanHost === '127.0.0.1' ||
+    cleanHost === 'localhost' ||
+    cleanHost === '::1' ||
+    cleanHost.startsWith('100.') ||
+    cleanHost.startsWith(lanPrefix + '.') ||
+    extraHosts.has(cleanHost);
+  if (!allowedHost) {
+    throw new Error(`Host SSH "${cleanHost}" não autorizado. Adicione em SSH_ALLOWED_HOSTS no .env se necessário.`);
+  }
+  if (workingDirectory) {
+    const wd = String(workingDirectory).trim();
+    if (!/^[a-zA-Z0-9_./~-]+$/.test(wd) || wd.includes('..')) {
+      throw new Error('Diretório de trabalho (workingDirectory) inválido ou bloqueado.');
+    }
+  }
+  for (const rx of BLOCKED_SSH_PATTERNS) {
+    if (rx.test(command)) {
+      throw new Error('Comando SSH bloqueado pela política de segurança (acesso a segredos ou ação destrutiva).');
+    }
+  }
+}
+
 export async function executeSshCommand(
   payloadOrCommand: string | SshExecutionPayload
 ): Promise<SshCommandResult> {
@@ -64,9 +102,9 @@ export async function executeSshCommand(
     throw new Error('O comando SSH a ser executado não pode estar vazio.');
   }
 
-  const finalCommand = payload.workingDirectory
-    ? `cd ${payload.workingDirectory} && ${payload.command}`
-    : payload.command;
+  assertSafeSshExecution(host, payload.command, payload.workingDirectory);
+  const safeWd = payload.workingDirectory ? String(payload.workingDirectory).trim() : '';
+  const finalCommand = safeWd ? `cd '${safeWd}' && ${payload.command}` : payload.command;
 
   // Execução local direta quando o alvo é a própria VM Oracle (evita falha de handshake SSH em 127.0.0.1)
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {

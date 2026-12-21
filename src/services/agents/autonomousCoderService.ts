@@ -1,3 +1,4 @@
+import { decryptSecret } from '../secretVaultService.js';
 import fs from 'fs';
 import path from 'path';
 import OpenAI from 'openai';
@@ -26,8 +27,17 @@ const HARD_LOCKED_FILES = new Set([
   'src/middlewares/securityMiddleware.ts',
   'src/services/agents/hackerProposalExecutor.ts',
   'src/services/agents/devTerminalStream.ts',
+  'src/services/agents/autonomousCoderService.ts',
+  'src/services/agents/sandboxRunnerService.ts',
   'src/routes/authRoutes.ts',
-  'src/controllers/authController.ts'
+  'src/controllers/authController.ts',
+  'src/server.ts',
+  'src/services/deviceMeshService.ts',
+  'src/services/brainSocketService.ts',
+  'src/services/sshService.ts',
+  'src/services/ssrfGuard.ts',
+  'src/services/secretVaultService.ts',
+  'src/services/securityGovernanceService.ts'
 ]);
 
 const KNOWN_URLS: Record<string, string> = {
@@ -78,7 +88,7 @@ async function callEngineerLLM(systemPrompt: string, userPrompt: string, tempera
   const cfg = cfgRes.rows[0]?.value || {};
   const provider = String(cfg.provider || process.env.LLM_PROVIDER || 'groq').toLowerCase();
   const model = String(cfg.model || process.env.LLM_MODEL || 'llama-3.3-70b-versatile').trim();
-  let apiKey = String(cfg.api_key || '').trim();
+  let apiKey = decryptSecret(String(cfg.api_key || '').trim());
 
   if (!apiKey) {
     if (provider === 'groq') apiKey = process.env.GROQ_API_KEY || '';

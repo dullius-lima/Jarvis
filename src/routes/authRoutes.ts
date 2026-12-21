@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/database.js';
 import { verifyBiometricIdentity } from '../services/biometricService.js';
-import { signJwtToken, requireJwtAuth, requireDeviceOrJwtAuth } from '../middlewares/securityMiddleware.js';
+import { signJwtToken, requireJwtAuth, requireDeviceOrJwtAuth, timingSafeEqualStr } from '../middlewares/securityMiddleware.js';
 
 const router = Router();
 
@@ -29,7 +29,7 @@ export function verifyPassword(password: string, storedPassword: string): boolea
     if (origBuf.length !== derivedBuf.length) return false;
     return crypto.timingSafeEqual(origBuf, derivedBuf);
   }
-  return password === storedPassword;
+  return false;
 }
 
 export function generateAuthToken(payload: Record<string, any>): string {
@@ -41,7 +41,7 @@ export function generateAuthToken(payload: Record<string, any>): string {
 // ============================================================================
 async function ensureDefaultAdmin() {
   const defaultEmail = process.env.ADMIN_EMAIL || 'matheus_dullius@hotmail.com';
-  const defaultPass = process.env.ADMIN_PASSWORD || '123456';
+  const defaultPass = (process.env.ADMIN_PASSWORD || '').trim();
 
   try {
     const client = await pool.connect();
@@ -65,6 +65,7 @@ async function ensureDefaultAdmin() {
       );
 
       if (check.rows.length === 0) {
+        if (!defaultPass || defaultPass.length < 10) { console.warn('⚠️ [Auth] ADMIN_PASSWORD ausente/fraca no .env.'); return; }
         const hashed = hashPassword(defaultPass);
         await client.query(
           'INSERT INTO identities (name, email, password, role) VALUES ($1, $2, $3, $4);',
@@ -107,7 +108,7 @@ router.post('/login', async (req: Request, res: Response) => {
         const envEmail = process.env.ADMIN_EMAIL || 'matheus_dullius@hotmail.com';
         const envPass = process.env.ADMIN_PASSWORD || '';
 
-        if (envPass && identifier.toLowerCase() === envEmail.toLowerCase() && password === envPass) {
+        if (envPass && identifier.toLowerCase() === envEmail.toLowerCase() && timingSafeEqualStr(String(password), envPass)) {
           const token = generateAuthToken({
             id: 1,
             email: envEmail,
@@ -137,7 +138,7 @@ router.post('/login', async (req: Request, res: Response) => {
       const isValid = verifyPassword(password, user.password);
 
       if (!isValid) {
-        return res.status(401).json({ success: false, error: 'Senha incorreta.' });
+        return res.status(401).json({ success: false, error: 'Credenciais inválidas.' });
       }
 
       // Upgrade automático para hash seguro se ainda estiver em texto puro
@@ -208,7 +209,10 @@ router.put('/update-credentials', requireJwtAuth, async (req: Request, res: Resp
       let targetHashedPass: string | null = null;
 
       if (newPassword) {
-        targetHashedPass = hashPassword(newPassword);
+        if (String(newPassword).trim().length < 10) {
+          return res.status(400).json({ success: false, error: 'A nova senha deve ter no mínimo 10 caracteres.' });
+        }
+        targetHashedPass = hashPassword(String(newPassword).trim());
       }
 
       if (checkUser.rows.length > 0) {
@@ -237,19 +241,12 @@ router.put('/update-credentials', requireJwtAuth, async (req: Request, res: Resp
           ? envContent.replace(/^ADMIN_EMAIL=.*/m, `ADMIN_EMAIL=${targetEmail}`)
           : envContent + `\nADMIN_EMAIL=${targetEmail}`;
 
-        if (newPassword) {
-          envContent = envContent.match(/^ADMIN_PASSWORD=/m)
-            ? envContent.replace(/^ADMIN_PASSWORD=.*/m, `ADMIN_PASSWORD=${newPassword}`)
-            : envContent + `\nADMIN_PASSWORD=${newPassword}`;
-        }
-
-        fs.writeFileSync(envPath, envContent, 'utf-8');
+        envContent = envContent.split('\n').filter((l) => !l.trimStart().startsWith('ADMIN_PASSWORD=')).join('\n');
+      fs.writeFileSync(envPath, envContent, { encoding: 'utf-8', mode: 0o600 });
       }
 
       process.env.ADMIN_EMAIL = targetEmail;
-      if (newPassword) {
-        process.env.ADMIN_PASSWORD = newPassword;
-      }
+      delete process.env.ADMIN_PASSWORD;
 
       return res.status(200).json({
         success: true,
