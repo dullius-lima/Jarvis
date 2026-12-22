@@ -21,159 +21,135 @@ async function despacharHomeAssistantUniversal(
   userPrompt: string,
   baseUrl: string,
   headers: Record<string, string>,
-  endpointConfigurado: string
+  endpointConfigurado: string,
+  httpMethodConfigurado = ''
 ): Promise<any> {
   const promptNorm = normalizarTexto(userPrompt);
   const serviceDataBruto =
     args?.service_data && typeof args.service_data === 'object' ? args.service_data : {};
+  const payloadUnificado: Record<string, any> = { ...args, ...serviceDataBruto };
 
-  const payloadUnificado: Record<string, any> = {
-    ...args,
-    ...serviceDataBruto
-  };
-
-  const ehToolDetector =
-    chaveLimpa.includes('detector') ||
-    chaveLimpa.includes('sensor') ||
-    chaveLimpa.includes('estado') ||
-    chaveLimpa.includes('state');
-
-  const temParametroMutacao =
-    payloadUnificado.domain !== undefined ||
-    payloadUnificado.service !== undefined ||
-    payloadUnificado.temperature !== undefined ||
-    payloadUnificado.hvac_mode !== undefined ||
-    payloadUnificado.fan_mode !== undefined ||
-    payloadUnificado.swing_mode !== undefined ||
-    payloadUnificado.preset_mode !== undefined ||
-    payloadUnificado.humidity !== undefined ||
-    payloadUnificado.action !== undefined;
-
-  // 1. Consulta de Sensores e Estados (/api/states)
-  if (ehToolDetector && !temParametroMutacao) {
-    const respEstados = await fetch(`${baseUrl}/api/states`, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(10000)
-    });
-    const todosEstados: any[] = await respEstados.json().catch(() => []);
-    if (!Array.isArray(todosEstados)) {
-      return { status: 'error', message: 'Resposta inválida do Home Assistant em /api/states' };
-    }
-
-    const filtroTexto = normalizarTexto(
-      String(args?.entity_id || args?.query || args?.device || '')
+  const ehToolAcao = /(acionar|control|disparar|comando|toggle|turn_on|turn_off)/i.test(chaveLimpa);
+  const ehToolLeitura =
+    !ehToolAcao && (
+      /(detector|sensor|estado|state|leitura|ler_|consultar|listar|status)/i.test(chaveLimpa) ||
+      String(httpMethodConfigurado || '').toUpperCase() === 'GET' ||
+      /\/api\/states\/?$/i.test(String(endpointConfigurado || '').trim())
     );
 
-    const dispositivos = todosEstados
-      .filter((st) =>
-        /^(climate|light|switch|fan|cover|remote|media_player|sensor|binary_sensor|vacuum)\./.test(
-          st.entity_id || ''
-        )
-      )
-      .map((st) => ({
-        entity_id: st.entity_id,
-        name: st.attributes?.friendly_name || st.entity_id,
-        state: st.state,
-        current_temperature: st.attributes?.current_temperature,
-        target_temperature: st.attributes?.temperature,
-        hvac_mode: st.attributes?.hvac_mode || st.state,
-        hvac_modes: st.attributes?.hvac_modes,
-        fan_mode: st.attributes?.fan_mode,
-        swing_mode: st.attributes?.swing_mode,
-        preset_mode: st.attributes?.preset_mode,
-        humidity: st.attributes?.current_humidity ?? st.attributes?.humidity,
-        unit: st.attributes?.unit_of_measurement
-      }));
+  // 1. SOMENTE LEITURA (GET /api/states — nunca cai no fluxo de mutacao)
+  if (ehToolLeitura) {
+    const respEstados = await fetch(`${baseUrl}/api/states`, { method: 'GET', headers, signal: AbortSignal.timeout(10000) });
+    if (!respEstados.ok) {
+      return { status: 'error', mode: 'read_only', http_status: respEstados.status, message: `Falha HTTP ${respEstados.status} em /api/states` };
+    }
+    const todosEstados: any[] = await respEstados.json().catch(() => []);
+    if (!Array.isArray(todosEstados)) {
+      return { status: 'error', mode: 'read_only', message: 'Resposta invalida do Home Assistant em /api/states' };
+    }
+    const compactar = (st: any) => {
+      const a = st.attributes || {};
+      const o: Record<string, any> = { entity_id: st.entity_id, name: a.friendly_name || st.entity_id, state: st.state, last_changed: st.last_changed };
+      if (a.current_temperature !== undefined) o.current_temperature = a.current_temperature;
+      if (a.temperature !== undefined) o.target_temperature = a.temperature;
+      if (a.hvac_mode !== undefined) o.hvac_mode = a.hvac_mode;
+      if (a.fan_mode !== undefined) o.fan_mode = a.fan_mode;
+      if (a.swing_mode !== undefined) o.swing_mode = a.swing_mode;
+      if (a.preset_mode !== undefined) o.preset_mode = a.preset_mode;
+      if (a.current_humidity !== undefined || a.humidity !== undefined) o.humidity = a.current_humidity ?? a.humidity;
+      if (a.unit_of_measurement !== undefined) o.unit = a.unit_of_measurement;
+      return o;
+    };
 
-    if (filtroTexto && filtroTexto.length >= 3) {
-      const filtrados = dispositivos.filter(
-        (d) =>
-          normalizarTexto(d.entity_id).includes(filtroTexto) ||
-          normalizarTexto(d.name).includes(filtroTexto)
-      );
-      if (filtrados.length > 0) {
-        return { status: 'success', count: filtrados.length, devices: filtrados };
+    const rawIds = payloadUnificado.entity_id || payloadUnificado.entities;
+    let idsReq: string[] = [];
+    if (Array.isArray(rawIds)) idsReq = rawIds.map((e) => String(e).trim()).filter(Boolean);
+    else if (typeof rawIds === 'string' && rawIds.includes('.')) idsReq = rawIds.split(',').map((e) => e.trim()).filter(Boolean);
+
+    if (idsReq.length > 0) {
+      const byId = new Map<string, any>(todosEstados.map((st) => [String(st.entity_id || '').toLowerCase(), st]));
+      const devices: any[] = [];
+      const not_found: string[] = [];
+      for (const id of idsReq) {
+        const hit = byId.get(id.toLowerCase());
+        if (hit) devices.push(compactar(hit));
+        else not_found.push(id);
       }
+      return { status: 'success', mode: 'read_only', http_method: 'GET', count: devices.length, devices, not_found };
     }
 
-    return { status: 'success', total_devices: dispositivos.length, devices: dispositivos };
+    const domainFilter = String(payloadUnificado.domain_filter || payloadUnificado.domain || '').toLowerCase().trim();
+    const filtroTexto = normalizarTexto(String(payloadUnificado.query || payloadUnificado.device || (typeof rawIds === 'string' ? rawIds : '') || ''));
+    let dispositivos = todosEstados
+      .filter((st) => {
+        const eid = String(st.entity_id || '');
+        if (domainFilter) return eid.toLowerCase().startsWith(`${domainFilter}.`);
+        return /^(climate|light|switch|fan|cover|remote|media_player|sensor|binary_sensor|vacuum|person|device_tracker)\./.test(eid);
+      })
+      .map(compactar);
+
+    if (filtroTexto.length >= 2) {
+      dispositivos = dispositivos.filter((d) => normalizarTexto(d.entity_id).includes(filtroTexto) || normalizarTexto(d.name).includes(filtroTexto));
+      return { status: 'success', mode: 'read_only', http_method: 'GET', filter: filtroTexto, domain_filter: domainFilter || null, count: dispositivos.length, devices: dispositivos };
+    }
+    return { status: 'success', mode: 'read_only', http_method: 'GET', total_devices: dispositivos.length, devices: dispositivos };
   }
 
-  // 2. Extração de Entidades Alvo
+  // 2. EXTRACAO DE ENTIDADES ALVO (SOMENTE ACIONAMENTO)
   let entidadesAlvo: string[] = [];
   const rawEntity = payloadUnificado.entity_id || payloadUnificado.entities || payloadUnificado.target;
-
-  if (Array.isArray(rawEntity)) {
-    entidadesAlvo = rawEntity.map((e) => String(e).trim()).filter(Boolean);
-  } else if (typeof rawEntity === 'string' && rawEntity.trim().length > 0) {
-    entidadesAlvo = rawEntity
-      .split(',')
-      .map((e) => e.trim())
-      .filter(Boolean);
-  }
+  if (Array.isArray(rawEntity)) entidadesAlvo = rawEntity.map((e) => String(e).trim()).filter(Boolean);
+  else if (typeof rawEntity === 'string' && rawEntity.trim().length > 0) entidadesAlvo = rawEntity.split(',').map((e) => e.trim()).filter(Boolean);
 
   if (entidadesAlvo.length === 0) {
     try {
-      const respEstados = await fetch(`${baseUrl}/api/states`, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(8000)
-      });
+      const respEstados = await fetch(`${baseUrl}/api/states`, { method: 'GET', headers, signal: AbortSignal.timeout(8000) });
       const todosEstados: any[] = await respEstados.json().catch(() => []);
       if (Array.isArray(todosEstados)) {
-        const correspondentes = todosEstados.filter((st) => {
-          const idNorm = normalizarTexto(st.entity_id || '');
-          const nomeNorm = normalizarTexto(st.attributes?.friendly_name || '');
-          return (
-            (nomeNorm.length >= 4 && promptNorm.includes(nomeNorm)) ||
-            (idNorm.length >= 4 && promptNorm.includes(idNorm))
-          );
-        });
-        entidadesAlvo = correspondentes.map((c) => c.entity_id);
+        entidadesAlvo = todosEstados
+          .filter((st) => {
+            const eid = String(st.entity_id || '');
+            if (!/^(climate|light|switch|fan|cover|vacuum)\./.test(eid)) return false;
+            const idNorm = normalizarTexto(eid);
+            const nomeNorm = normalizarTexto(st.attributes?.friendly_name || '');
+            return (nomeNorm.length >= 4 && promptNorm.includes(nomeNorm)) || (idNorm.length >= 4 && promptNorm.includes(idNorm));
+          })
+          .map((c) => c.entity_id);
       }
     } catch {}
   }
 
   if (entidadesAlvo.length === 0) {
-    return { status: 'error', message: 'Nenhuma entidade do Home Assistant identificada para executar o comando.' };
+    return { status: 'error', message: 'Nenhuma entidade acionavel do Home Assistant identificada.' };
   }
 
-  // 3. Resolução Dinâmica de Domínio e Serviço
+  // 3. RESOLUCAO DINAMICA DE DOMINIO E SERVICO
   const primeiraEntidade = entidadesAlvo[0] || '';
-  const dominioDaEntidade = primeiraEntidade.includes('.')
-    ? primeiraEntidade.split('.')[0]
-    : 'homeassistant';
-
+  const dominioDaEntidade = primeiraEntidade.includes('.') ? primeiraEntidade.split('.')[0] : 'homeassistant';
   let domain = String(payloadUnificado.domain || '').toLowerCase().trim();
   let service = String(payloadUnificado.service || payloadUnificado.action || '').toLowerCase().trim();
-
   if (service.includes('.')) {
     const partes = service.split('.');
     domain = domain || partes[0];
     service = partes[1];
   }
 
-  const temTemp =
-    payloadUnificado.temperature !== undefined && payloadUnificado.temperature !== null;
+  const temTemp = payloadUnificado.temperature !== undefined && payloadUnificado.temperature !== null;
   const temHvac = Boolean(payloadUnificado.hvac_mode);
   const temFan = Boolean(payloadUnificado.fan_mode);
   const temSwing = Boolean(payloadUnificado.swing_mode);
   const temPreset = Boolean(payloadUnificado.preset_mode);
-  const temHumidity =
-    payloadUnificado.humidity !== undefined && payloadUnificado.humidity !== null;
+  const temHumidity = payloadUnificado.humidity !== undefined && payloadUnificado.humidity !== null;
 
   if (!domain) {
-    if (temTemp || temHvac || temFan || temSwing || temPreset || temHumidity || dominioDaEntidade === 'climate') {
-      domain = 'climate';
-    } else if (entidadesAlvo.length > 1) {
-      domain = 'homeassistant';
-    } else {
-      domain = dominioDaEntidade || 'homeassistant';
-    }
+    if (temTemp || temHvac || temFan || temSwing || temPreset || temHumidity || dominioDaEntidade === 'climate') domain = 'climate';
+    else if (entidadesAlvo.length > 1) domain = 'homeassistant';
+    else domain = dominioDaEntidade || 'homeassistant';
   }
 
   if (!service || service === 'execute') {
+    const querDesligar = /\b(desligar|desligue|apagar|apague|fechar|turn_off)\b/i.test(promptNorm);
+    const querLigar = /\b(ligar|ligue|acender|acenda|abrir|turn_on)\b/i.test(promptNorm);
     if (domain === 'climate') {
       if (temTemp) service = 'set_temperature';
       else if (temHvac) service = 'set_hvac_mode';
@@ -181,18 +157,19 @@ async function despacharHomeAssistantUniversal(
       else if (temSwing) service = 'set_swing_mode';
       else if (temPreset) service = 'set_preset_mode';
       else if (temHumidity) service = 'set_humidity';
-      else if (/(desligar|desligue|apagar|apague|off)/i.test(promptNorm)) service = 'turn_off';
-      else service = 'turn_on';
+      else if (querDesligar && !querLigar) service = 'turn_off';
+      else if (querLigar && !querDesligar) service = 'turn_on';
+      else return { status: 'error', message: 'Parametro "service" obrigatorio quando o comando e ambiguo.' };
+    } else if (querDesligar && querLigar) {
+      return { status: 'error', message: 'Parametro "service" obrigatorio (turn_on ou turn_off) para evitar acionamento ambiguo.' };
+    } else if (querDesligar) {
+      service = 'turn_off';
+    } else if (querLigar) {
+      service = 'turn_on';
+    } else if (String(endpointConfigurado).endsWith('/toggle')) {
+      service = 'toggle';
     } else {
-      if (/(desligar|desligue|apagar|apague|fechar|off)/i.test(promptNorm)) {
-        service = 'turn_off';
-      } else if (/(ligar|ligue|acender|acenda|abrir|on)/i.test(promptNorm)) {
-        service = 'turn_on';
-      } else if (String(endpointConfigurado).endsWith('/toggle')) {
-        service = 'toggle';
-      } else {
-        service = 'turn_on';
-      }
+      return { status: 'error', message: 'Parametro "service" nao informado (use turn_on, turn_off ou toggle).' };
     }
   }
 
@@ -647,14 +624,7 @@ async function _executarFerramentaVinculadaCore(
     }
 
     try {
-      return await despacharHomeAssistantUniversal(
-        chaveLimpa,
-        args || {},
-        userPrompt,
-        baseUrl,
-        headers,
-        endpointAlvo
-      );
+      return await despacharHomeAssistantUniversal(chaveLimpa, args || {}, userPrompt, baseUrl, headers, endpointAlvo, String(cfg.http_method || customConn?.http_method || '').toUpperCase());
     } catch (err: any) {
       return { status: 'error', message: err.message, tool: chaveLimpa };
     }

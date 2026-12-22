@@ -23,7 +23,14 @@ import { executarFanOutJoin } from './fanOutJoinEngine.js';
 
 function buildDomainToolProperties(cleanId: string): Record<string, any> {
   const k = String(cleanId || '').toLowerCase();
-  if (/(home_assistant|ha_|sensor|detector|dispositivo|luz|clima)/.test(k)) {
+  if (/(detector|sensor|estado|state|leitura|ler_|consultar|status)/.test(k) && !/(acionar|control|disparar|executar|comando)/.test(k)) {
+    return {
+      entity_id: { type: 'string', description: 'Opcional: entity_id exatos separados por virgula para leitura.' },
+      query: { type: 'string', description: 'Opcional: filtro por comodo ou nome (ex: cozinha, sala).' },
+      domain_filter: { type: 'string', description: 'Opcional: filtrar por dominio (switch, light, climate, sensor).' }
+    };
+  }
+  if (/(home_assistant|ha_|dispositivo|luz|clima)/.test(k)) {
     return {
       entity_id: { type: 'string', description: 'ID da entidade ou vários separados por vírgula.' },
       domain: { type: 'string', description: 'Domínio HA (climate, switch, light, homeassistant).' },
@@ -746,7 +753,7 @@ Tarefa específica para você agora: ${
               role: 'tool',
               tool_call_id: oc.tcId,
               name: oc.fnName,
-              content: (() => { const _s = JSON.stringify(oc.resultadoTool); return _s.length > 3500 ? _s.slice(0, 3500) + '... [truncado]' : _s; })()
+              content: (() => { const _s = JSON.stringify(oc.resultadoTool); const _lim = /(detector|sensor|estado|state|home_assistant)/i.test(oc.fnName) ? 8000 : 3500; return _s.length > _lim ? _s.slice(0, _lim) + '... [truncado]' : _s; })()
             });
           }
           const _somenteDelegacao = _toolOutcomes.length > 0 && _toolOutcomes.every((oc: any) => oc?.resultadoTool?.status === 'delegated_to_subagent');
