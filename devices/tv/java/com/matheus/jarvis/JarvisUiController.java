@@ -32,6 +32,55 @@ public class JarvisUiController {
         String action = obj.optString("action", "");
         JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
 
+                if ("open_url".equals(action) || "open_deep_link".equals(action)) {
+            try {
+                String u = obj.optString("url", obj.optString("text", "")).trim();
+                if (u.isEmpty()) { postAck(reqId, "ERR:URL vazia."); return; }
+                String fu = u.contains("://") ? u : ("https://" + u);
+                ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fu)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                postAck(reqId, "ACK:Aberto na TV: " + fu);
+            } catch (Exception e) { postAck(reqId, "ERR:" + e.getMessage()); }
+            return;
+        }
+        if ("media_control".equals(action)) {
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                String cmd = obj.optString("command", "toggle").toLowerCase(Locale.ROOT);
+                int code = "next".equals(cmd) ? android.view.KeyEvent.KEYCODE_MEDIA_NEXT : ("previous".equals(cmd) ? android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS : android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                long now = android.os.SystemClock.uptimeMillis();
+                if (am != null) { am.dispatchMediaKeyEvent(new android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, code, 0)); am.dispatchMediaKeyEvent(new android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, code, 0)); }
+                postAck(reqId, "ACK:Mídia executada na TV (" + cmd + ").");
+            } catch (Exception e) { postAck(reqId, "ERR:" + e.getMessage()); }
+            return;
+        }
+        if ("set_volume".equals(action)) {
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                String lvl = obj.optString("level", "up").toLowerCase(Locale.ROOT);
+                if (am != null) {
+                    if ("mute".equals(lvl) || "mudo".equals(lvl)) am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0);
+                    else if ("down".equals(lvl) || "diminuir".equals(lvl)) am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, 0);
+                    else am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, 0);
+                }
+                postAck(reqId, "ACK:Volume da TV ajustado (" + lvl + ").");
+            } catch (Exception e) { postAck(reqId, "ERR:" + e.getMessage()); }
+            return;
+        }
+        if ("dpad".equals(action)) {
+            if (acc == null) { postAck(reqId, "ERR:Acessibilidade desativada na TV."); return; }
+            String k = obj.optString("key", "center").toLowerCase(Locale.ROOT);
+            if ("back".equals(k)) acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            else if ("home".equals(k)) acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+            else if ("up".equals(k) || "down".equals(k) || "left".equals(k) || "right".equals(k)) acc.scrollScreen(k);
+            else {
+                android.view.accessibility.AccessibilityNodeInfo r = acc.getRootInActiveWindow();
+                android.view.accessibility.AccessibilityNodeInfo f = r != null ? r.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) : null;
+                if (f != null) f.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+                else acc.tapPercent(50f, 50f);
+            }
+            postAck(reqId, "ACK:Navegação D-Pad (" + k + ") executada na TV.");
+            return;
+        }
         if ("search_files".equals(action)) {
             String q = obj.optString("query", "").trim();
             postAck(reqId, "ACK:" + searchLocalFiles(q));
@@ -54,7 +103,7 @@ public class JarvisUiController {
         }
 
         if (acc == null) {
-            postAck(reqId, "ACK:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
+            postAck(reqId, "ERR:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
             return;
         }
 
@@ -65,7 +114,7 @@ public class JarvisUiController {
         if ("click_text".equals(action)) {
             String target = obj.optString("text", "");
             boolean ok = acc.clickByText(target);
-            postAck(reqId, ok ? "ACK:Cliquei em " + target + "." : "ACK:Não encontrei '" + target + "' clicável na tela.");
+            postAck(reqId, ok ? "ACK:Cliquei em " + target + "." : "ERR:Não encontrei '" + target + "' clicável na tela.");
             return;
         }
         if ("tap_percent".equals(action)) {
@@ -84,7 +133,7 @@ public class JarvisUiController {
             String txt = obj.optString("text", "");
             boolean submit = "type_and_search".equals(action);
             boolean ok = acc.inputText(txt, submit);
-            postAck(reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ACK:Nenhum campo editável encontrado na tela.");
+            postAck(reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ERR:Nenhum campo editável encontrado na tela.");
             return;
         }
         if ("global".equals(action)) {
@@ -150,6 +199,7 @@ public class JarvisUiController {
 
     private static void postAck(String requestId, String payload) {
         if (requestId == null || requestId.isEmpty()) return;
+        try { if (DeviceCommandExecutor.sendWsJson(new JSONObject().put("type", "ui_ack").put("requestId", requestId).put("result", payload))) return; } catch (Exception ignored) {}
         new Thread(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL("https://163.176.111.18/api/v1/sensory/frame").openConnection();

@@ -15,6 +15,7 @@ import java.util.Locale;
 
 public class JarvisAccessibilityService extends AccessibilityService {
     public static JarvisAccessibilityService instance;
+    private final java.util.List<android.graphics.Rect> lastInteractiveBounds = new java.util.ArrayList<>();
     private boolean lastProtectedState = false;
 
     @Override public void onServiceConnected() { super.onServiceConnected(); instance = this; }
@@ -260,50 +261,94 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (android.os.Build.VERSION.SDK_INT >= 21) {
                 java.util.List<android.view.accessibility.AccessibilityWindowInfo> ws = getWindows();
                 if (ws != null) {
+                    AccessibilityNodeInfo best = null;
+                    int bestScore = -1;
                     for (android.view.accessibility.AccessibilityWindowInfo w : ws) {
                         if (w == null || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
                         AccessibilityNodeInfo r = w.getRoot();
                         if (r == null) continue;
                         CharSequence pkg = r.getPackageName();
                         if (pkg != null && "com.matheus.jarvis".equals(pkg.toString())) continue;
-                        return r;
+                        int score = w.getLayer() + (w.isActive() ? 1000 : 0) + (w.isFocused() ? 500 : 0);
+                        if (score > bestScore) { bestScore = score; best = r; }
                     }
+                    if (best != null) return best;
                 }
             }
         } catch (Exception ignored) {}
         return getRootInActiveWindow();
     }
 
+    public String getActiveForegroundPackage() {
+        try {
+            AccessibilityNodeInfo r = getTargetAppRoot();
+            if (r != null && r.getPackageName() != null) return r.getPackageName().toString();
+        } catch (Exception ignored) {}
+        return SensitiveAppGuard.getCurrentPackage();
+    }
+
+    public boolean clickByIndex(int oneBasedIndex) {
+        if (SensitiveAppGuard.isProtectedNow()) return false;
+        synchronized (lastInteractiveBounds) {
+            int idx = oneBasedIndex - 1;
+            if (idx < 0 || idx >= lastInteractiveBounds.size()) return false;
+            android.graphics.Rect r = lastInteractiveBounds.get(idx);
+            if (r == null || r.isEmpty()) return false;
+            return tapXY(r.centerX(), r.centerY());
+        }
+    }
+
     public String readScreenText() {
         if (SensitiveAppGuard.isProtectedNow()) return "";
         StringBuilder sb = new StringBuilder();
+        synchronized (lastInteractiveBounds) { lastInteractiveBounds.clear(); }
         AccessibilityNodeInfo root = getTargetAppRoot();
-        if (root != null) collect(root, sb, 0);
+        if (root != null) {
+            if (root.getPackageName() != null) sb.append("[APP:").append(root.getPackageName()).append("] ");
+            collect(root, sb, 0);
+        }
         return SensitiveAppGuard.sanitizeSensitiveText(sb.toString(), false);
     }
 
     private void collect(AccessibilityNodeInfo n, StringBuilder sb, int d) {
-        if (n == null || d > 18 || sb.length() > 3200) return;
-        String coord = "";
-        if (n.isClickable() || n.isEditable()) {
-            try {
-                DisplayMetrics dm = getResources().getDisplayMetrics();
-                android.graphics.Rect r = new android.graphics.Rect();
-                n.getBoundsInScreen(r);
-                if (!r.isEmpty() && dm.widthPixels > 0 && dm.heightPixels > 0) {
-                    int xp = Math.max(1, Math.min(99, Math.round((r.centerX() * 100f) / dm.widthPixels)));
-                    int yp = Math.max(1, Math.min(99, Math.round((r.centerY() * 100f) / dm.heightPixels)));
-                    coord = "@(" + xp + "%," + yp + "%)";
-                }
-            } catch (Exception ignored) {}
-        }
-        String tag = n.isEditable() ? ("[CAMPO" + coord + "] ") : (n.isClickable() ? ("[BTN" + coord + "] ") : "");
+        if (n == null || d > 18 || sb.length() > 3500) return;
+        if (!n.isVisibleToUser()) return;
+        boolean interactive = n.isClickable() || n.isEditable();
         CharSequence txt = n.getText();
         CharSequence desc = n.getContentDescription();
-        if (txt != null && txt.length() > 0) {
-            sb.append(tag).append(txt).append(" | ");
-        } else if (desc != null && desc.length() > 0) {
-            sb.append(tag).append(desc).append(" | ");
+        String label = (txt != null && txt.length() > 0) ? txt.toString().trim()
+            : ((desc != null && desc.length() > 0) ? desc.toString().trim() : "");
+
+        if (label.isEmpty() && interactive && n.getViewIdResourceName() != null) {
+            String vid = n.getViewIdResourceName();
+            int slash = vid.lastIndexOf('/');
+            String shortId = (slash >= 0 && slash + 1 < vid.length()) ? vid.substring(slash + 1) : vid;
+            if (shortId.matches(".*(search|send|play|pause|next|prev|back|close|menu|more|call|mic|cam|like|share|add|edit|done|ok|confirm).*")) {
+                label = "#" + shortId;
+            }
+        }
+
+        if (!label.isEmpty()) {
+            String tag = "";
+            if (interactive) {
+                try {
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    android.graphics.Rect r = new android.graphics.Rect();
+                    n.getBoundsInScreen(r);
+                    if (!r.isEmpty() && dm.widthPixels > 0 && dm.heightPixels > 0) {
+                        int num;
+                        synchronized (lastInteractiveBounds) {
+                            lastInteractiveBounds.add(new android.graphics.Rect(r));
+                            num = lastInteractiveBounds.size();
+                        }
+                        int xp = Math.max(1, Math.min(99, Math.round((r.centerX() * 100f) / dm.widthPixels)));
+                        int yp = Math.max(1, Math.min(99, Math.round((r.centerY() * 100f) / dm.heightPixels)));
+                        String kind = n.isEditable() ? "CAMPO" : (label.startsWith("#") ? "ICON" : "BTN");
+                        tag = "[" + num + ":" + kind + "@(" + xp + "%," + yp + "%)] ";
+                    }
+                } catch (Exception ignored) {}
+            }
+            sb.append(tag).append(label).append(" | ");
         }
         int c = n.getChildCount();
         for (int i = 0; i < c; i++) {

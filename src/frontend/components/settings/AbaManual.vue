@@ -142,13 +142,13 @@ async function baixarViaBlob(path: string) {
   };
   try {
     showToast(`Baixando ${filename}...`);
-    const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';
+    const tok = typeof localStorage !== 'undefined' ? ((localStorage.getItem('jarvis_auth_jwt_token') || localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '') || '') : '';
     const url = tok ? `${path}?token=${encodeURIComponent(tok)}&v=${Date.now()}` : `${path}?v=${Date.now()}`;
     const res = await fetch(url, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} });
     const ct = res.headers.get('content-type') || '';
     if (!res.ok || ct.includes('application/json')) {
       const txt = await res.text();
-      showToast(`Erro ${res.status}: ${txt.slice(0, 90)}`, true);
+      showToast(`${res.status === 401 ? 'Sessão expirada — faça logout e login novamente no painel principal ou use o link com ?token=.' : `Erro ${res.status}:`} ${txt.slice(0, 90)}`, true);
       return;
     }
     const total = Number(res.headers.get('content-length') || 0);
@@ -188,7 +188,7 @@ async function baixarViaBlob(path: string) {
 
 
 function dlUrl(path: string) {
-  const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';
+  const tok = typeof localStorage !== 'undefined' ? ((localStorage.getItem('jarvis_auth_jwt_token') || localStorage.getItem('jarvis_jwt_token') || localStorage.getItem('jarvis_auth_token') || localStorage.getItem('token') || '') || '') : '';
   return tok ? `${path}?token=${encodeURIComponent(tok)}&v=${Date.now()}` : path;
 }
 

@@ -34,6 +34,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +53,7 @@ public class DeviceCommandExecutor {
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private static final ExecutorService cmdPool = Executors.newCachedThreadPool();
     private static volatile boolean started = false;
     private static volatile String currentDeviceId = "galaxy_s25";
 
@@ -152,6 +154,16 @@ public class DeviceCommandExecutor {
         }).start();
     }
 
+
+    public static boolean sendWsJson(JSONObject obj) {
+        try {
+            Socket sk = activeSocket;
+            if (sk == null || !sk.isConnected() || sk.isClosed() || obj == null) return false;
+            sendWsFrame(sk.getOutputStream(), 0x1, obj.toString().getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
     private static synchronized void sendWsFrame(OutputStream out, int op, byte[] data) throws Exception {
         int len = data != null ? data.length : 0;
         ByteArrayOutputStream f = new ByteArrayOutputStream();
@@ -190,7 +202,15 @@ public class DeviceCommandExecutor {
                     JarvisLocationTracker.fetchAndSendNow(ctx, locReqId);
                     return;
                 }
-                if ("UI_CONTROL".equals(obj.optString("type"))) { JarvisUiController.execute(ctx, obj); return; }
+                if ("STOP_SENSORY".equals(obj.optString("type"))) {
+                try { JarvisSensoryHelper.class.getMethod("hideIdentificationPill").invoke(null); } catch (Throwable ignored) {}
+                return;
+            }
+            if ("UI_CONTROL".equals(obj.optString("type"))) {
+                final Context appC = ctx.getApplicationContext();
+                cmdPool.execute(() -> JarvisUiController.execute(appC, obj));
+                return;
+            }
                 if ("CAPTURE_SENSORY".equals(obj.optString("type")) || "CAPTURE_SENSORY".equals(obj.optString("action"))) {
                     JarvisSensoryHelper.handleCaptureRequest(ctx, currentDeviceId, obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"));
                     return;

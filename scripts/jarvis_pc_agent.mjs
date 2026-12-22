@@ -86,6 +86,40 @@ async function executePcAction(action, payload) {
   const act = String(action || '').toLowerCase();
   const val = String(payload?.app || payload?.url || payload?.text || payload?.query || payload?.path || '').trim();
 
+  if (act === 'open_deep_link') {
+    const u = val.includes('://') ? val : `https://${val}`;
+    await runPs(`Start-Process '${u.replace(/'/g, "''")}'`);
+    return `ACK:Link aberto no Windows: ${u}`;
+  }
+  if (act === 'media_control') {
+    const cmd = String(payload?.command || val || 'toggle').toLowerCase();
+    const vk = cmd === 'next' ? 0xB0 : cmd === 'previous' ? 0xB1 : 0xB3;
+    await runPs(`Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, int f, int e);' -Name K32 -Namespace W; [W.K32]::keybd_event(${vk},0,0,0); [W.K32]::keybd_event(${vk},0,2,0)`);
+    return `ACK:Mídia (${cmd}) executada no PC.`;
+  }
+  if (act === 'set_volume') {
+    const lvl = String(payload?.level || val || 'up').toLowerCase();
+    const vk = /mute|mudo/.test(lvl) ? 0xAD : /down|dimin/.test(lvl) ? 0xAE : 0xAF;
+    await runPs(`Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, int f, int e);' -Name K32 -Namespace W; [W.K32]::keybd_event(${vk},0,0,0); [W.K32]::keybd_event(${vk},0,2,0)`);
+    return `ACK:Volume ajustado (${lvl}) no PC.`;
+  }
+  if (act === 'click_text') {
+    const target = val.replace(/'/g, "''");
+    const out = await runPs(`
+      Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+      Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int c, int i);' -Name U32 -Namespace W
+      $root = [System.Windows.Automation.AutomationElement]::RootElement
+      $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '${target}', [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+      $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      if ($el -ne $null) {
+        $pt = $el.GetClickablePoint()
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point([int]$pt.X, [int]$pt.Y)
+        [W.U32]::mouse_event(2,0,0,0,0); [W.U32]::mouse_event(4,0,0,0,0)
+        Write-Output "OK"
+      } else { Write-Output "NOT_FOUND" }
+    `);
+    return out.includes('OK') ? `ACK:Cliquei em "${val}" no PC.` : `ERR:Botão "${val}" não encontrado na janela ativa do PC.`;
+  }
   if (act === 'open_url') {
     const u = /^https?:\/\//i.test(val) ? val : `https://${val}`;
     await runPs(`Start-Process '${u.replace(/'/g, "''")}'`);
@@ -286,6 +320,8 @@ async function connectLoop(cfg) {
       } else if (msg.type === 'UI_CONTROL' || msg.type === 'device_command') {
         const result = await executePcAction(msg.action, msg.payload || msg).catch((e) => `ACK:Erro no PC: ${e.message}`);
         if (msg.requestId) ws.send(JSON.stringify({ type: 'ui_ack', requestId: msg.requestId, result }));
+      } else if (msg.type === 'STOP_SENSORY') {
+        console.log('Sensory encerrado pelo servidor.');
       } else if (msg.type === 'GET_LOCATION') {
         sendPcLocation(ws, cfg, msg.requestId || '').catch(() => {});
       } else if (msg.type === 'CAPTURE_SENSORY' && msg.requestId) {

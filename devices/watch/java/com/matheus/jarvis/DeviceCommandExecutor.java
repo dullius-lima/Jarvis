@@ -34,6 +34,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,7 @@ public class DeviceCommandExecutor {
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private static final ExecutorService cmdPool = Executors.newCachedThreadPool();
     private static volatile boolean started = false;
     private static volatile Context jarvisCachedCtx;
     private static volatile String currentDeviceId = "galaxy_s25";
@@ -74,9 +76,13 @@ public class DeviceCommandExecutor {
         new Thread(() -> {
             Socket sock = null;
             try {
-                sock = new Socket();
-                sock.connect(new InetSocketAddress(VM_HOST, 80), 6000);
-                sock.setKeepAlive(true);
+                Socket rawSock = new Socket();
+                rawSock.connect(new InetSocketAddress(VM_HOST, 443), 6000);
+                rawSock.setKeepAlive(true);
+                javax.net.ssl.SSLSocketFactory sf = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+                javax.net.ssl.SSLSocket sslSock = (javax.net.ssl.SSLSocket) sf.createSocket(rawSock, VM_HOST, 443, true);
+                sslSock.startHandshake();
+                sock = sslSock;
                 InputStream in = sock.getInputStream();
                 OutputStream out = sock.getOutputStream();
 
@@ -138,6 +144,16 @@ public class DeviceCommandExecutor {
         }).start();
     }
 
+
+    public static boolean sendWsJson(JSONObject obj) {
+        try {
+            Socket sk = activeSocket;
+            if (sk == null || !sk.isConnected() || sk.isClosed() || obj == null) return false;
+            sendWsFrame(sk.getOutputStream(), 0x1, obj.toString().getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
     private static synchronized void sendWsFrame(OutputStream out, int op, byte[] data) throws Exception {
         int len = data != null ? data.length : 0;
         ByteArrayOutputStream f = new ByteArrayOutputStream();
@@ -160,6 +176,28 @@ public class DeviceCommandExecutor {
     public static void handleIncomingCommand(Context ctx, String rawJson) {
         try {
             JSONObject obj = new JSONObject(rawJson);
+                        if ("STOP_SENSORY".equals(obj.optString("type"))) return;
+            if ("UI_CONTROL".equals(obj.optString("type"))) {
+                final Context appC = ctx.getApplicationContext();
+                cmdPool.execute(() -> {
+                    String reqId = obj.optString("requestId", "");
+                    String act = obj.optString("action", "");
+                    String res = "ACK:Executado no Watch.";
+                    try {
+                        if ("open_app".equals(act)) { openInstalledApp(appC, obj.optString("app", obj.optString("text", "")).toLowerCase().trim()); res = "ACK:App aberto no Watch."; }
+                        else if ("media_control".equals(act)) { dispatchMedia(appC, obj.optString("command", "toggle").toLowerCase()); res = "ACK:Mídia executada no Watch."; }
+                        else if ("set_alarm".equals(act)) {
+                            appC.startActivity(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, obj.optInt("hour", 7)).putExtra(AlarmClock.EXTRA_MINUTES, obj.optInt("minute", 0)).putExtra(AlarmClock.EXTRA_MESSAGE, obj.optString("label", "JARVIS")).putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            res = "ACK:Alarme definido no Watch.";
+                        } else if ("set_timer".equals(act)) {
+                            appC.startActivity(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, obj.optInt("seconds", 60)).putExtra(AlarmClock.EXTRA_MESSAGE, obj.optString("label", "JARVIS")).putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            res = "ACK:Timer iniciado no Watch.";
+                        } else { res = "ERR:Ação '" + act + "' não suportada no Watch."; }
+                    } catch (Throwable ex) { res = "ERR:" + ex.getMessage(); }
+                    try { if (!reqId.isEmpty()) sendWsJson(new JSONObject().put("type", "ui_ack").put("requestId", reqId).put("result", res)); } catch (Throwable ignored) {}
+                });
+                return;
+            }
             if (!"device_command".equals(obj.optString("type"))) return;
             String action = obj.optString("action", "");
             JSONObject p = obj.optJSONObject("payload");
