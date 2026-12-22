@@ -306,6 +306,99 @@ async function gravarAmostraDeVoz(nomeAlvo?: string, papelAlvo?: 'admin' | 'fami
   }
 }
 
+const importandoAudio = ref<boolean>(false);
+const voiceFileInputRef = ref<HTMLInputElement | null>(null);
+const alvoImportacao = ref<{ nome?: string; papel?: 'admin' | 'family' | 'guest' }>({});
+
+function getVoiceAuthHeaders(): Record<string, string> {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const jwt =
+      localStorage.getItem('jarvis_auth_jwt_token') ||
+      localStorage.getItem('jarvis_jwt_token') ||
+      localStorage.getItem('jarvis_auth_token') ||
+      localStorage.getItem('token') || '';
+    if (jwt) h['Authorization'] = `Bearer ${jwt}`;
+  } catch {}
+  return h;
+}
+
+function abrirSeletorImportacao(nomeAlvo?: string, papelAlvo?: 'admin' | 'family' | 'guest') {
+  if (importandoAudio.value || gravandoAmostra.value) return;
+  const nomeFinal = (nomeAlvo || nomeNovaPessoa.value).trim();
+  if (!nomeFinal) {
+    mensagemFeedback.value = { tipo: 'erro', texto: 'Digite o nome da pessoa (ex: Estéfana) antes de importar o áudio.' };
+    return;
+  }
+  alvoImportacao.value = { nome: nomeFinal, papel: papelAlvo || papelNovaPessoa.value };
+  if (voiceFileInputRef.value) {
+    voiceFileInputRef.value.value = '';
+    voiceFileInputRef.value.click();
+  }
+}
+
+async function onImportarArquivosAudio(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const selected = Array.from(input?.files || []);
+  if (!selected.length) return;
+
+  const nomeFinal = (alvoImportacao.value.nome || nomeNovaPessoa.value).trim();
+  const papelFinal = alvoImportacao.value.papel || papelNovaPessoa.value;
+  if (!nomeFinal) {
+    mensagemFeedback.value = { tipo: 'erro', texto: 'Informe o nome da pessoa antes de importar.' };
+    return;
+  }
+
+  importandoAudio.value = true;
+  mensagemFeedback.value = {
+    tipo: 'sucesso',
+    texto: `⏳ Processando ${selected.length} arquivo(s) de áudio para ${nomeFinal} (limpeza FFmpeg + extração neural 256D)...`
+  };
+
+  try {
+    const filesPayload: Array<{ fileName: string; audioBase64: string }> = [];
+    for (const file of selected.slice(0, 6)) {
+      if (file.size > 25 * 1024 * 1024) {
+        throw new Error(`Arquivo "${file.name}" excede 25 MB.`);
+      }
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error(`Falha ao ler ${file.name}`));
+        reader.readAsDataURL(file);
+      });
+      filesPayload.push({ fileName: file.name, audioBase64: b64 });
+    }
+
+    const res = await fetch('/api/v1/voice-profiles/import-audio', {
+      method: 'POST',
+      headers: getVoiceAuthHeaders(),
+      body: JSON.stringify({ name: nomeFinal, role: papelFinal, files: filesPayload })
+    });
+    const json = await res.json();
+    if (!json?.success) throw new Error(json?.error || 'Falha ao importar áudio.');
+
+    await carregarPerfisDeVoz();
+    const segs = json.data?.importedSegments || 1;
+    const total = json.data?.samplesCount || segs;
+    const hz = json.data?.pitchHz ? ` • ${json.data.pitchHz} Hz` : '';
+    mensagemFeedback.value = {
+      tipo: 'sucesso',
+      texto: `🎉 ${segs} assinatura(s) 256D importada(s) para ${nomeFinal} (Total: ${total} amostras${hz})!`
+    };
+    if (!alvoImportacao.value.nome || alvoImportacao.value.nome === nomeNovaPessoa.value.trim()) {
+      nomeNovaPessoa.value = '';
+      etapaTreinamento.value = 1;
+    }
+  } catch (err: any) {
+    mensagemFeedback.value = { tipo: 'erro', texto: `Erro ao importar áudio: ${err?.message || err}` };
+  } finally {
+    importandoAudio.value = false;
+    alvoImportacao.value = {};
+    if (input) input.value = '';
+  }
+}
+
 function pararCaptacaoAudio() {
   gravandoAmostra.value = false;
   segundosRestantes.value = 0;
@@ -608,6 +701,16 @@ jvCarregarConfigVoz();
           <span v-if="!gravandoAmostra">🎙️ Gravar Amostra {{ etapaTreinamento }}/{{ TOTAL_ETAPAS }}</span>
           <span v-else>🔴 Gravando... ({{ segundosRestantes }}s)</span>
         </button>
+<input ref="voiceFileInputRef" type="file" accept="audio/*,.ogg,.opus,.m4a,.mp3,.wav,.webm,.aac,.amr" multiple style="display:none" @change="onImportarArquivosAudio" />
+          <button
+            type="button"
+            class="btn-import-voice-audio"
+            :disabled="importandoAudio || gravandoAmostra"
+            @click="abrirSeletorImportacao()"
+            style="margin-top:8px;width:100%;padding:10px 14px;border-radius:10px;border:1px dashed rgba(56,189,248,0.55);background:rgba(14,165,233,0.12);color:#bae6fd;font-weight:600;font-size:13px;cursor:pointer;"
+          >
+            {{ importandoAudio ? '⏳ Extraindo assinatura 256D...' : '📂 Importar Áudio (WhatsApp .ogg / .m4a / .mp3 / .wav)' }}
+          </button>
 
         <div v-if="gravandoAmostra || pitchAoVivo > 0" class="live-meter">
           <span>Tom Fundamental: <strong>{{ pitchAoVivo }} Hz</strong></span>
@@ -653,6 +756,14 @@ jvCarregarConfigVoz();
               :disabled="gravandoAmostra"
             >
               🎙️ +1 Amostra
+            </button>
+            <button
+              type="button"
+              :disabled="importandoAudio || gravandoAmostra"
+              @click="abrirSeletorImportacao(perfil.name, perfil.role)"
+              style="padding:6px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.45);background:rgba(14,165,233,0.14);color:#bae6fd;font-size:12px;font-weight:600;cursor:pointer;"
+            >
+              📂 +Áudio
             </button>
             <button
               class="btn-delete"

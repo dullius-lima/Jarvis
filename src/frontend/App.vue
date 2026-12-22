@@ -135,12 +135,13 @@
           @close="handleCloseMediaPreview"
         />
 
-        <ResponseBubble :response="lastResponse" @close="lastResponse = null">
-          <template #telemetry>
-            <AgentTelemetryBadge :telemetry="lastTelemetry" @replay="replayLastTrace" />
-            <BioMonitorDrawer />
-</template>
-        </ResponseBubble>
+        <ResponseBubble :response="lastResponse" @close="lastResponse = null" />
+        <AgentTelemetryBadge
+          :telemetry="lastTelemetry"
+          @replay="replayLastTrace"
+          @focus-agent="focusAgentFromSidebar"
+        />
+        <BioMonitorDrawer />
       </div>
 
       <!-- BARRA DE COMANDO MODULAR -->
@@ -163,6 +164,8 @@
       />
     </template>
   </div>
+
+  <BioMonitorDrawer />
 </template>
 
 <script setup lang="ts">

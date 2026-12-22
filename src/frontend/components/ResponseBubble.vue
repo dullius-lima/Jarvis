@@ -156,6 +156,7 @@ async function copyResponse() {
   padding: 9px 11px;
 }
 
+.hud-telemetry-row:empty { display: none; }
 .hud-telemetry-row {
   margin-bottom: 5px;
 }

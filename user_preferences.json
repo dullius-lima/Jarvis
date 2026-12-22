@@ -1,4 +1,25 @@
 {
   "mic_sensitivity": 1.6,
-  "voice_continuous_learning": false
+  "voice_continuous_learning": false,
+  "sensors_master_enabled": true,
+  "sensors_inject_llm_context": false,
+  "sensors_zero_token_queries": true,
+  "sensors_watch_biometrics": true,
+  "sensors_phone_environment": true,
+  "bio_hr_enabled": true,
+  "bio_hr_mode": "live_24h",
+  "bio_activity_enabled": true,
+  "bio_activity_mode": "workout_only",
+  "bio_sleep_enabled": true,
+  "bio_sleep_mode": "auto_night",
+  "bio_extra_enabled": true,
+  "bio_extra_mode": "auto_night",
+  "bio_ecg_enabled": true,
+  "bio_ecg_mode": "manual_only",
+  "bio_history_retention_days": 730,
+  "bio_storage_profile": "high_res",
+  "bio_intraday_retention_days": 30,
+  "bio_bpm_delta_threshold": 5,
+  "bio_heartbeat_min": 15,
+  "bio_daily_point_cap": 360
 }

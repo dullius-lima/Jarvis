@@ -52,6 +52,224 @@ export function useVoiceAndAudio(
   let userPrefs: JarvisAudioPrefs = { ...DEFAULT_PREFS };
   let activeTranscriptCallback: ((text: string) => void) | null = null;
 
+  // === PC_BIOMETRIC_DSP_ENGINE: Amplificador Web Audio + Ring Buffer 16kHz + Trava entre Abas ===
+  const isDesktopBrowser =
+    typeof window !== 'undefined' &&
+    !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') &&
+    window.location.protocol !== 'capacitor:' &&
+    !(window as any).Capacitor?.isNativePlatform?.();
+
+  let pcAudioCtx: AudioContext | null = null;
+  let pcMicStream: MediaStream | null = null;
+  let pcGainNode: GainNode | null = null;
+  let pcProcessor: ScriptProcessorNode | null = null;
+  const PC_TARGET_SR = 16000;
+  const PC_RING_LEN = PC_TARGET_SR * 5; // 5s em 16kHz (~160KB RAM)
+  const pcRingBuf = new Float32Array(PC_RING_LEN);
+  let pcRingPos = 0;
+  let pcRingFilled = 0;
+  let pcAmpStarting = false;
+  let externalRecLockUntil = 0;
+  let audioBusChannel: BroadcastChannel | null = null;
+
+  function isExternalRecordingLocked(): boolean {
+    const now = Date.now();
+    if (now < externalRecLockUntil) return true;
+    try {
+      const lsUntil = Number(localStorage.getItem('jarvis_recording_lock_until') || '0');
+      if (now < lsUntil) {
+        externalRecLockUntil = lsUntil;
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function computePcTargetGain(): number {
+    const raw = userPrefs.mic_sensitivity;
+    let sens = 1.4;
+    if (typeof raw === 'number' && !Number.isNaN(raw)) {
+      sens = Math.max(0.6, Math.min(2.5, raw));
+    } else if (String(raw).toLowerCase() === 'high') {
+      sens = 2.1;
+    } else if (String(raw).toLowerCase() === 'noisy') {
+      sens = 0.95;
+    }
+    return Math.max(1.15, Math.min(2.6, 0.95 + sens * 0.65));
+  }
+
+  function updatePcAmpGain() {
+    if (pcGainNode && pcAudioCtx) {
+      try {
+        pcGainNode.gain.setTargetAtTime(computePcTargetGain(), pcAudioCtx.currentTime, 0.05);
+      } catch {}
+    }
+  }
+
+  function clearPcRingBuffer() {
+    pcRingBuf.fill(0);
+    pcRingPos = 0;
+    pcRingFilled = 0;
+  }
+
+  async function initPcAudioAmplifier() {
+    if (!isDesktopBrowser || pcAudioCtx || pcAmpStarting || isExternalRecordingLocked()) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    pcAmpStarting = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1
+        }
+      });
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx: AudioContext = new AudioCtx();
+      const src = ctx.createMediaStreamSource(stream);
+
+      // Cadeia Amplificadora DSP (Voz Limpa 120Hz–3.8kHz + Compressor + Ganho)
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 120;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3800;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -28;
+      comp.knee.value = 24;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.18;
+
+      const gain = ctx.createGain();
+      gain.gain.value = computePcTargetGain();
+
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const silentOut = ctx.createGain();
+      silentOut.gain.value = 0;
+
+      const ratio = ctx.sampleRate / PC_TARGET_SR;
+      proc.onaudioprocess = (ev) => {
+        if (isJarvisSpeaking.value || isExternalRecordingLocked() || document.hidden) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const outLen = Math.floor(input.length / ratio);
+        for (let i = 0; i < outLen; i++) {
+          const idx = i * ratio;
+          const i0 = Math.floor(idx);
+          const i1 = Math.min(input.length - 1, i0 + 1);
+          const frac = idx - i0;
+          const sample = input[i0] + (input[i1] - input[i0]) * frac;
+          pcRingBuf[pcRingPos] = sample;
+          pcRingPos = (pcRingPos + 1) % PC_RING_LEN;
+          if (pcRingFilled < PC_RING_LEN) pcRingFilled++;
+        }
+      };
+
+      src.connect(hp);
+      hp.connect(lp);
+      lp.connect(comp);
+      comp.connect(gain);
+      gain.connect(proc);
+      proc.connect(silentOut);
+      silentOut.connect(ctx.destination);
+
+      pcMicStream = stream;
+      pcAudioCtx = ctx;
+      pcGainNode = gain;
+      pcProcessor = proc;
+    } catch {
+      // Sem permissão de getUserMedia: mantém SpeechRecognition normalmente
+    } finally {
+      pcAmpStarting = false;
+    }
+  }
+
+  function stopPcAudioAmplifier() {
+    try { if (pcProcessor) { pcProcessor.onaudioprocess = null; pcProcessor.disconnect(); } } catch {}
+    try { if (pcMicStream) pcMicStream.getTracks().forEach((t) => t.stop()); } catch {}
+    try { if (pcAudioCtx && pcAudioCtx.state !== 'closed') pcAudioCtx.close().catch(() => {}); } catch {}
+    pcProcessor = null;
+    pcGainNode = null;
+    pcMicStream = null;
+    pcAudioCtx = null;
+    clearPcRingBuffer();
+  }
+
+  function capturePcAmplifiedWavBase64(seconds = 3.6): string | null {
+    if (!isDesktopBrowser || pcRingFilled < PC_TARGET_SR * 0.7) return null;
+    const count = Math.min(pcRingFilled, Math.floor(PC_TARGET_SR * seconds));
+    const samples = new Float32Array(count);
+    const start = (pcRingPos - count + PC_RING_LEN) % PC_RING_LEN;
+    let sumSq = 0;
+    let active = 0;
+    for (let i = 0; i < count; i++) {
+      const v = pcRingBuf[(start + i) % PC_RING_LEN];
+      samples[i] = v;
+      if (Math.abs(v) > 0.008) { sumSq += v * v; active++; }
+    }
+    const rms = active > 40 ? Math.sqrt(sumSq / active) : 0;
+    if (rms < 0.004) return null;
+
+    // Amplificação adaptativa RMS + limitador suave tanh (sem distorcer / sem Pico:1)
+    const boost = Math.max(1.0, Math.min(4.0, 0.17 / rms));
+    const pcmLen = count * 2;
+    const wavBuf = new ArrayBuffer(44 + pcmLen);
+    const view = new DataView(wavBuf);
+    const writeStr = (off: number, str: string) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + pcmLen, true);
+    writeStr(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, PC_TARGET_SR, true);
+    view.setUint32(28, PC_TARGET_SR * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, pcmLen, true);
+    for (let i = 0; i < count; i++) {
+      const soft = Math.tanh((samples[i] * boost) / 0.94) * 0.94;
+      const s16 = Math.max(-32768, Math.min(32767, Math.round(soft * 32767)));
+      view.setInt16(44 + i * 2, s16, true);
+    }
+    const bytes = new Uint8Array(wavBuf);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return `data:audio/wav;base64,${btoa(bin)}`;
+  }
+
+  function initCrossTabAudioGuard() {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    try {
+      audioBusChannel = new BroadcastChannel('jarvis_audio_bus');
+      audioBusChannel.onmessage = (ev) => {
+        const msg = ev.data || {};
+        if (msg.type === 'recording_start') {
+          externalRecLockUntil = Number(msg.until || (Date.now() + 20000));
+          stopAllAudio();
+          stopRecognitionInstance();
+          clearPcRingBuffer();
+          voiceStatusText.value = '⏸️ Pausado: gravação de áudio ativa em outra aba';
+        } else if (msg.type === 'recording_stop') {
+          externalRecLockUntil = 0;
+          if (!userPrefs.push_to_talk_only && !document.hidden) {
+            setTimeout(() => startContinuousVigilance(false), 600);
+          }
+        }
+      };
+    } catch {}
+  }
+
 
   function buildClientAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
     const h: Record<string, string> = { ...extra };
@@ -77,6 +295,7 @@ export function useVoiceAndAudio(
   }
 
   function applyPrefsState() {
+    updatePcAmpGain();
     isVoiceMuted.value = Boolean(userPrefs.silent_text_only);
     if (userPrefs.push_to_talk_only) {
       shouldBeListening = false;
@@ -142,6 +361,7 @@ export function useVoiceAndAudio(
         audioUnlocked = true;
       }
       if ('speechSynthesis' in window) window.speechSynthesis.resume();
+      initPcAudioAmplifier();
     } catch {}
   }
 
@@ -256,7 +476,7 @@ export function useVoiceAndAudio(
       }
     };
 
-    if (isVoiceMuted.value) {
+    if (isVoiceMuted.value || isExternalRecordingLocked()) {
       doneChunk();
       return;
     }
@@ -389,6 +609,7 @@ export function useVoiceAndAudio(
 
     const followUpAfterReply = () => {
       isJarvisSpeaking.value = false;
+      clearPcRingBuffer();
       const configuredSec = Number(userPrefs.continuous_chat_seconds ?? 15);
       const normReply = cleanText.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const jarvisAskedQuestion =
@@ -409,7 +630,7 @@ export function useVoiceAndAudio(
       }
     };
 
-    if (isVoiceMuted.value || userPrefs.silent_text_only || !cleanText) {
+    if (isVoiceMuted.value || userPrefs.silent_text_only || !cleanText || isExternalRecordingLocked()) {
       followUpAfterReply();
       return;
     }
@@ -478,7 +699,7 @@ export function useVoiceAndAudio(
     }
 
     shouldBeListening = !userPrefs.push_to_talk_only;
-    if (isJarvisSpeaking.value || document.hidden) return;
+    if (isJarvisSpeaking.value || document.hidden || isExternalRecordingLocked()) return;
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -548,6 +769,9 @@ export function useVoiceAndAudio(
           playActivationSignal('confirm');
           keepAwakeWindow();
           voiceStatusText.value = `⚡ Executando: "${cleanedCommand}"`;
+          const pcSample = capturePcAmplifiedWavBase64(3.6);
+          if (pcSample) latestAudioBase64.value = pcSample;
+          clearPcRingBuffer();
           await onCommandDetected(cleanedCommand, latestAudioBase64.value || undefined);
           return;
         }
@@ -598,6 +822,7 @@ export function useVoiceAndAudio(
   function handleVisibilityChange() {
     if (document.hidden) {
       stopRecognitionInstance();
+      clearPcRingBuffer();
     } else {
       syncFrontendAudioPrefs().finally(() => {
         if (!userPrefs.push_to_talk_only) {
@@ -608,6 +833,8 @@ export function useVoiceAndAudio(
   }
 
   onMounted(() => {
+    initCrossTabAudioGuard();
+    initPcAudioAmplifier();
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('jarvis-prefs-updated', handlePrefsEvent);
     window.addEventListener('storage', loadCachedPrefs);
@@ -629,6 +856,8 @@ export function useVoiceAndAudio(
     window.removeEventListener('storage', initVoiceStreamSocket);
     window.removeEventListener('focus', initVoiceStreamSocket);
     stopContinuousVigilance();
+    stopPcAudioAmplifier();
+    try { audioBusChannel?.close(); } catch {}
   });
 
   return {

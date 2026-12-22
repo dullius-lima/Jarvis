@@ -119,7 +119,7 @@ def main():
                 repetition_penalty=1.18,
                 no_repeat_ngram_size=3,
                 vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=320, speech_pad_ms=260, threshold=0.35),
+                vad_parameters=dict(min_silence_duration_ms=320, speech_pad_ms=260, threshold=0.28),
                 no_speech_threshold=0.58,
                 condition_on_previous_text=False,
                 initial_prompt=INITIAL_PROMPT

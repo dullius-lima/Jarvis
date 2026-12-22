@@ -58,25 +58,49 @@ export function splitIntoSpeechSentences(fullText: string): string[] {
   if (!clean || !isSafeToSpeak(clean)) return [];
 
   const rawParts = clean
-    .replace(/\b(Sr|Sra|Dr|Dra|Prof|Profa|Ex|Obs|etc)\./gi, '$1\u0000')
+    .replace(/\b(Sr|Sra|Dr|Dra|Prof|Profa|Ex|Obs|etc|Art|Min|Max|Vol|Cap)\./gi, '$1\u0000')
     .split(/(?<=[.!?])\s+/)
     .map((p) => p.replace(/\u0000/g, '.').trim())
     .filter(Boolean);
 
+  // Quebra sentencas muito longas (>220 chars) em virgulas/ponto-e-virgula para manter baixa latencia
+  const atomicParts: string[] = [];
+  for (const part of rawParts) {
+    if (part.length <= 220) {
+      atomicParts.push(part);
+      continue;
+    }
+    const sub = part.split(/(?<=[;,:])\s+/);
+    let buf = '';
+    for (const seg of sub) {
+      if (buf && (buf.length + seg.length + 1) > 190) {
+        atomicParts.push(buf.trim());
+        buf = seg;
+      } else {
+        buf = buf ? `${buf} ${seg}` : seg;
+      }
+    }
+    if (buf.trim()) atomicParts.push(buf.trim());
+  }
+
   const sentences: string[] = [];
   let carry = '';
-  for (const part of rawParts) {
+  for (const part of atomicParts) {
+    const minLen = sentences.length === 0 ? 32 : 55;
     carry = carry ? `${carry} ${part}` : part;
-    if (carry.length >= 18) {
+    if (carry.length >= minLen) {
       sentences.push(carry);
       carry = '';
     }
   }
   if (carry) {
-    if (sentences.length > 0) sentences[sentences.length - 1] += ` ${carry}`;
-    else sentences.push(carry);
+    if (sentences.length > 0 && (sentences[sentences.length - 1].length + carry.length) < 220) {
+      sentences[sentences.length - 1] += ` ${carry}`;
+    } else {
+      sentences.push(carry);
+    }
   }
-  return sentences.slice(0, 8);
+  return sentences.slice(0, 16);
 }
 
 /**

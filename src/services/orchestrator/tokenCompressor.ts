@@ -194,7 +194,7 @@ export function selectDynamicToolsForTurn(
         parameters: {
           type: 'object',
           properties: {
-            slug: { type: 'string', enum: deferredSlugs, description: 'Slug do especialista.' },
+            slug: { type: 'string', description: 'Slug exato do especialista.' },
             sub_request_label: { type: 'string', description: 'Resumo curto (3-6 palavras).' },
             task_details: { type: 'string', description: 'Instrução completa da tarefa.' },
             query: { type: 'string', description: 'Parâmetro opcional.' }

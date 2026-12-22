@@ -48,11 +48,14 @@ public class JarvisVoiceService extends Service {
     private volatile long speakingCooldownUntil = 0L;
     private final java.util.concurrent.atomic.AtomicInteger speakSeq = new java.util.concurrent.atomic.AtomicInteger(0);
     private volatile android.media.MediaPlayer activeBargeInPlayer = null;
+    private volatile java.util.concurrent.CountDownLatch activePlaybackLatch = null;
     private final java.util.concurrent.ExecutorService voiceNetPool = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     public void stopSpeakingNow() {
         speakSeq.incrementAndGet();
         isSpeaking = false;
+        java.util.concurrent.CountDownLatch l = activePlaybackLatch;
+        if (l != null) { try { l.countDown(); } catch (Exception ignored) {} }
         speakingCooldownUntil = System.currentTimeMillis() + 950L;
         if (owwDetector != null) owwDetector.resetBuffers();
         Runnable killer = () -> {
@@ -100,11 +103,42 @@ public class JarvisVoiceService extends Service {
 
     public static void pauseMicForExternalApp(long durationMs) {
         if (instance != null) {
-            long until = System.currentTimeMillis() + Math.max(4000L, durationMs);
+            long until = System.currentTimeMillis() + Math.max(5000L, durationMs);
             if (until > instance.externalMicPauseUntil) instance.externalMicPauseUntil = until;
+            instance.forceAwakeUntil = 0L;
+            instance.continuousUntil = 0L;
+            instance.stopSpeakingNow();
             instance.releaseActiveRecorderImmediate();
-            instance.updateNotifStatus("⏸️ Microfone livre para outro app...");
+            JarvisFloatingOrbManager.setOrbState("idle");
+            instance.updateNotifStatus("⏸️ Silencioso: outro app gravando áudio...");
         }
+    }
+
+    private boolean isExternalMicBusyNow() {
+        long now = System.currentTimeMillis();
+        if (otherAppUsingMic || now < otherAppMicReleaseUntil || now < externalMicPauseUntil) return true;
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int mode = am.getMode();
+                if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE) {
+                    return true;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    List<AudioRecordingConfiguration> configs = am.getActiveRecordingConfigurations();
+                    if (configs != null) {
+                        for (AudioRecordingConfiguration cfg : configs) {
+                            if (cfg.getClientAudioSessionId() != currentRecSessionId) {
+                                otherAppUsingMic = true;
+                                otherAppMicReleaseUntil = now + 4500L;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private Notification buildStatusNotification(String msg) {
@@ -228,8 +262,45 @@ public class JarvisVoiceService extends Service {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:voice24h");
+            wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         } catch (Exception ignored) {}
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    recordingCallback = new AudioManager.AudioRecordingCallback() {
+                        @Override
+                        public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
+                            boolean extActive = false;
+                            if (configs != null) {
+                                for (AudioRecordingConfiguration cfg : configs) {
+                                    if (cfg.getClientAudioSessionId() != currentRecSessionId) {
+                                        extActive = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (extActive) {
+                                otherAppUsingMic = true;
+                                otherAppMicReleaseUntil = System.currentTimeMillis() + 5000L;
+                                forceAwakeUntil = 0L;
+                                continuousUntil = 0L;
+                                stopSpeakingNow();
+                                releaseActiveRecorderImmediate();
+                                JarvisFloatingOrbManager.setOrbState("idle");
+                                updateNotifStatus("⏸️ Silencioso: outro app usando microfone");
+                            } else if (otherAppUsingMic) {
+                                otherAppUsingMic = false;
+                                otherAppMicReleaseUntil = System.currentTimeMillis() + 3500L;
+                            }
+                        }
+                    };
+                    am.registerAudioRecordingCallback(recordingCallback, mainHandler);
+                }
+            } catch (Exception ignored) {}
+        }
 
         new Thread(this::prefsLoop, "JarvisPrefs").start();
         new Thread(this::listenLoop, "JarvisPhoneAudio").start();
@@ -237,8 +308,41 @@ public class JarvisVoiceService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "ACTION_WAKE_NOW".equals(intent.getAction())) wakeNow();
+        running = true;
+        if (intent != null) {
+            String act = intent.getAction();
+            if ("ACTION_WAKE_NOW".equals(act)) {
+                wakeNow();
+            } else if ("ACTION_TOGGLE_MIC_PAUSE".equals(act)) {
+                userPausedMic = !userPausedMic;
+                if (userPausedMic) {
+                    releaseActiveRecorderImmediate();
+                    updateNotifStatus("⏸️ Microfone pausado manualmente");
+                } else {
+                    otherAppUsingMic = false;
+                    externalMicPauseUntil = 0L;
+                    updateNotifStatus("🎙️ Ouvindo 'Jarvis' em segundo plano");
+                }
+            }
+        }
         return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        try {
+            Intent restart = new Intent(getApplicationContext(), JarvisVoiceService.class);
+            int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    ? (PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE)
+                    : PendingIntent.FLAG_ONE_SHOT;
+            PendingIntent pi = PendingIntent.getService(getApplicationContext(), 9912, restart, piFlags);
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + 2000L, pi);
+            }
+        } catch (Exception ignored) {}
+        super.onTaskRemoved(rootIntent);
     }
 
     private void updateNotifStatus(String msg) {
@@ -276,7 +380,7 @@ public class JarvisVoiceService extends Service {
                     else if ("noisy".equals(sMode)) prefSensitivity = 0.9f;
                     else prefSensitivity = 1.4f;
                 }
-                prefGain = Math.max(0.95f, Math.min(1.25f, 0.90f + (prefSensitivity * 0.14f)));
+                prefGain = Math.max(1.35f, Math.min(2.85f, 1.15f + (prefSensitivity * 0.72f)));
             } catch (Exception ignored) {}
             try { Thread.sleep(30000L); } catch (InterruptedException ignored) {}
         }
@@ -284,7 +388,7 @@ public class JarvisVoiceService extends Service {
 
     private boolean canListenNow() {
         if (userPausedMic) return false;
-        if (otherAppUsingMic || System.currentTimeMillis() < otherAppMicReleaseUntil || System.currentTimeMillis() < externalMicPauseUntil) return false;
+        if (isExternalMicBusyNow()) return false;
         if (!JarvisDeviceIdentity.isPaired(this)) return false;
         if (SensitiveAppGuard.isProtectedNow()) return false;
         if (MainActivity.isAppInForeground) return false;
@@ -346,7 +450,7 @@ public class JarvisVoiceService extends Service {
                 byte[] pcmBytes = new byte[n * 2];
                 for (int i = 0; i < n; i++) {
                     double x = chunk[i];
-                    double hp = 0.94 * (hpPrevOut + x - hpPrevIn);
+                    double hp = 0.90 * (hpPrevOut + x - hpPrevIn);
                     hpPrevIn = x; hpPrevOut = hp;
                     double bp = lpPrevOut + 0.85 * (hp - lpPrevOut);
                     lpPrevOut = bp;
@@ -383,7 +487,7 @@ public class JarvisVoiceService extends Service {
                 boolean phoneMediaActive = (amCheck != null && amCheck.isMusicActive());
 
                 double rms = Math.sqrt((double) rawSq / n);
-                double baseThresh = Math.max(110.0, 240.0 / Math.max(0.6, prefSensitivity));
+                double baseThresh = Math.max(75.0, 185.0 / Math.max(0.6, prefSensitivity));
                 double threshold = Math.max(baseThresh, Math.min(noiseFloor, 240.0) * 1.55);
                 boolean forced = System.currentTimeMillis() < forceAwakeUntil || System.currentTimeMillis() < continuousUntil;
 
@@ -433,7 +537,7 @@ public class JarvisVoiceService extends Service {
                     byte[] b2 = new byte[r * 2];
                     for (int i = 0; i < r; i++) {
                         double x = chunk[i];
-                        double hp = 0.94 * (hpPrevOut + x - hpPrevIn);
+                        double hp = 0.90 * (hpPrevOut + x - hpPrevIn);
                         hpPrevIn = x; hpPrevOut = hp;
                         double bp = lpPrevOut + 0.85 * (hp - lpPrevOut);
                         lpPrevOut = bp;
@@ -455,7 +559,7 @@ public class JarvisVoiceService extends Service {
                     checkSq += (long) sv * sv;
                 }
                 double fullRms = fullPcm.length > 2 ? Math.sqrt((double) checkSq / (fullPcm.length / 2)) : 0;
-                if (fullRms < 140.0) { JarvisFloatingOrbManager.setOrbState("idle"); continue; }
+                if (fullRms < 95.0) { JarvisFloatingOrbManager.setOrbState("idle"); continue; }
                 if (fullPcm.length < 12800) { JarvisFloatingOrbManager.setOrbState("idle"); continue; }
 
                 JarvisFloatingOrbManager.setOrbState("active");
@@ -490,6 +594,7 @@ public class JarvisVoiceService extends Service {
             body.put("deviceType", JarvisDeviceIdentity.getDeviceType(this));
             body.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
             body.put("deviceToken", devTok);
+            body.put("chunkedAudio", true);
 
             HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/v1/voice/turn").openConnection();
             c.setRequestMethod("POST");
@@ -529,15 +634,70 @@ public class JarvisVoiceService extends Service {
 
             updateNotifStatus("💬 " + (reply.length() > 70 ? reply.substring(0, 70) + "..." : reply));
             JarvisFloatingOrbManager.appendExternalTurn(this, transcript, reply);
-      playReply(reply, audioB64);
+      List<String> extraChunks = new ArrayList<>();
+      org.json.JSONArray rcArr = res.optJSONArray("remainingChunks");
+      if (rcArr != null) {
+          for (int ci = 0; ci < rcArr.length(); ci++) {
+              String cs = rcArr.optString(ci, "").trim();
+              if (!cs.isEmpty()) extraChunks.add(cs);
+          }
+      }
+      playReplyChunked(reply, audioB64, extraChunks);
         } catch (Exception e) {
             updateNotifStatus("❌ Erro conexão VM: " + e.getClass().getSimpleName());
             JarvisFloatingOrbManager.setOrbState("idle");
         }
     }
 
+    private File fetchTtsMp3WithRetry(String sentence, int expectedSeq) {
+        if (sentence == null || sentence.trim().isEmpty()) return null;
+        String devId = JarvisDeviceIdentity.getDeviceId(this);
+        String devTok = JarvisDeviceIdentity.getDeviceToken(this);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (speakSeq.get() != expectedSeq) return null;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(BASE + "/api/v1/audio/speak").openConnection();
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("x-device-id", devId);
+                c.setRequestProperty("x-device-token", devTok);
+                c.setConnectTimeout(4500);
+                c.setReadTimeout(11000);
+                c.setDoOutput(true);
+                JSONObject b = new JSONObject();
+                b.put("text", sentence.trim());
+                b.put("mode", "auto");
+                byte[] bytes = b.toString().getBytes("UTF-8");
+                c.setFixedLengthStreamingMode(bytes.length);
+                c.getOutputStream().write(bytes);
+                if (c.getResponseCode() == 200) {
+                    Scanner sc = new Scanner(c.getInputStream()).useDelimiter("\\A");
+                    JSONObject j = new JSONObject(sc.hasNext() ? sc.next() : "{}");
+                    String b64 = j.optString("audioBase64", "");
+                    if (!b64.isEmpty()) {
+                        File f = File.createTempFile("jv_ph_c_", ".mp3", getCacheDir());
+                        try (FileOutputStream fos = new FileOutputStream(f)) {
+                            fos.write(Base64.decode(b64, Base64.DEFAULT));
+                        }
+                        return f;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
+            }
+            try { Thread.sleep(250L); } catch (InterruptedException ignored) {}
+        }
+        return null;
+    }
+
     private void playReply(String text, String audioB64) {
-        if (SensitiveAppGuard.isProtectedNow()) return;
+        playReplyChunked(text, audioB64, Collections.emptyList());
+    }
+
+    private void playReplyChunked(String text, String audioB64, List<String> remainingChunks) {
+        if (SensitiveAppGuard.isProtectedNow() || isExternalMicBusyNow()) { JarvisFloatingOrbManager.setOrbState("idle"); return; }
         String clean = (text == null ? "" : text).replaceAll("[*#_`~>|]", "").trim();
         if (prefSilent || (clean.isEmpty() && (audioB64 == null || audioB64.isEmpty()))) {
             if (System.currentTimeMillis() < continuousUntil) JarvisFloatingOrbManager.setOrbState("active");
@@ -548,50 +708,112 @@ public class JarvisVoiceService extends Service {
         isSpeaking = true;
         requestAudioDucking(true);
         JarvisFloatingOrbManager.setOrbState("active");
-        mainHandler.post(() -> {
-            Runnable onDone = () -> {
-                isSpeaking = false; activeBargeInPlayer = null;
+
+        final File END_SENTINEL = new File("__JARVIS_END__");
+        final java.util.concurrent.LinkedBlockingQueue<File> audioQueue = new java.util.concurrent.LinkedBlockingQueue<>();
+        final List<String> extras = remainingChunks != null ? new ArrayList<>(remainingChunks) : Collections.emptyList();
+
+        Runnable onDone = () -> mainHandler.post(() -> {
+            if (speakSeq.get() != mySpeakSeq) return;
+            isSpeaking = false;
+            activeBargeInPlayer = null;
+            activePlaybackLatch = null;
             speakingCooldownUntil = System.currentTimeMillis() + 950L;
             if (owwDetector != null) owwDetector.resetBuffers();
-                requestAudioDucking(false);
-                if (System.currentTimeMillis() < continuousUntil && !SensitiveAppGuard.isProtectedNow()) {
-                    JarvisFloatingOrbManager.setOrbState("active");
-                } else {
-                    JarvisFloatingOrbManager.setOrbState("idle");
-                }
-            };
-            if (audioB64 != null && !audioB64.isEmpty()) {
-                try {
-                    File f = File.createTempFile("jv_ph_", ".mp3", getCacheDir());
-                    try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(Base64.decode(audioB64, Base64.DEFAULT)); }
-                    MediaPlayer mp = new MediaPlayer();
-        activeBargeInPlayer = mp;
-                    mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-                    mp.setDataSource(f.getAbsolutePath());
-                    mp.setOnCompletionListener(m -> { m.release(); f.delete(); onDone.run(); });
-                    mp.setOnErrorListener((m, w, e) -> {
-                        m.release(); f.delete();
-                        if (tts != null && ttsReady && !clean.isEmpty()) {
-                            tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "ph_ans_fb");
-                            mainHandler.postDelayed(onDone, Math.max(2500L, clean.length() * 65L));
-                        } else {
-                            onDone.run();
-                        }
-                        return true;
-                    });
-                    mp.prepare();
-                    mp.start();
-                    mainHandler.postDelayed(() -> { if (isSpeaking && speakSeq.get() == mySpeakSeq) onDone.run(); }, Math.min(120000L, Math.max(45000L, clean.length() * 100L)));
-                    return;
-                } catch (Exception ignored) {}
+            requestAudioDucking(false);
+            if (System.currentTimeMillis() < continuousUntil && !SensitiveAppGuard.isProtectedNow()) {
+                JarvisFloatingOrbManager.setOrbState("active");
+            } else {
+                JarvisFloatingOrbManager.setOrbState("idle");
             }
-            if (tts != null && ttsReady && !clean.isEmpty()) tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "ph_ans");
-            mainHandler.postDelayed(onDone, Math.max(2200L, clean.length() * 65L));
         });
+
+        new Thread(() -> {
+            try {
+                if (audioB64 != null && !audioB64.isEmpty()) {
+                    File f0 = File.createTempFile("jv_ph_0_", ".mp3", getCacheDir());
+                    try (FileOutputStream fos = new FileOutputStream(f0)) {
+                        fos.write(Base64.decode(audioB64, Base64.DEFAULT));
+                    }
+                    audioQueue.offer(f0);
+                } else if (!clean.isEmpty()) {
+                    File retry0 = fetchTtsMp3WithRetry(clean.length() > 360 ? clean.substring(0, 360) : clean, mySpeakSeq);
+                    if (retry0 != null) audioQueue.offer(retry0);
+                }
+                for (String chunkTxt : extras) {
+                    if (speakSeq.get() != mySpeakSeq) break;
+                    File fx = fetchTtsMp3WithRetry(chunkTxt, mySpeakSeq);
+                    if (fx != null) {
+                        if (speakSeq.get() != mySpeakSeq) { try { fx.delete(); } catch (Exception ignored) {} break; }
+                        audioQueue.offer(fx);
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                audioQueue.offer(END_SENTINEL);
+            }
+        }, "JarvisTtsPrefetch").start();
+
+        new Thread(() -> {
+            int playedCount = 0;
+            try {
+                while (speakSeq.get() == mySpeakSeq) {
+                    File nextFile = audioQueue.poll(18, java.util.concurrent.TimeUnit.SECONDS);
+                    if (nextFile == null || nextFile == END_SENTINEL) break;
+                    if (speakSeq.get() != mySpeakSeq) { try { nextFile.delete(); } catch (Exception ignored) {} break; }
+
+                    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                    activePlaybackLatch = latch;
+                    final MediaPlayer[] mpRef = new MediaPlayer[1];
+                    try {
+                        MediaPlayer mp = new MediaPlayer();
+                        mpRef[0] = mp;
+                        activeBargeInPlayer = mp;
+                        mp.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build());
+                        mp.setDataSource(nextFile.getAbsolutePath());
+                        mp.setOnCompletionListener(m -> latch.countDown());
+                        mp.setOnErrorListener((m, w, e) -> { latch.countDown(); return true; });
+                        mp.prepare();
+                        if (speakSeq.get() == mySpeakSeq) {
+                            mp.start();
+                            playedCount++;
+                            latch.await(45, java.util.concurrent.TimeUnit.SECONDS);
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        activePlaybackLatch = null;
+                        if (mpRef[0] != null) {
+                            if (activeBargeInPlayer == mpRef[0]) activeBargeInPlayer = null;
+                            try { if (mpRef[0].isPlaying()) mpRef[0].stop(); } catch (Exception ignored) {}
+                            try { mpRef[0].release(); } catch (Exception ignored) {}
+                        }
+                        try { nextFile.delete(); } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                File leftover;
+                while ((leftover = audioQueue.poll()) != null) {
+                    if (leftover != END_SENTINEL) try { leftover.delete(); } catch (Exception ignored) {}
+                }
+            }
+
+            if (playedCount == 0 && speakSeq.get() == mySpeakSeq && tts != null && ttsReady && !clean.isEmpty()) {
+                mainHandler.post(() -> {
+                    tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "ph_ans_offline");
+                    mainHandler.postDelayed(onDone, Math.max(2200L, clean.length() * 65L));
+                });
+            } else {
+                onDone.run();
+            }
+        }, "JarvisTtsPlayer").start();
     }
 
     private void playChime(boolean up) {
-        if (!prefChime || SensitiveAppGuard.isProtectedNow()) return;
+        if (!prefChime || SensitiveAppGuard.isProtectedNow() || isExternalMicBusyNow()) return;
         new Thread(() -> {
             try {
                 int sr = 16000, len = (int) (sr * 0.13);
@@ -664,17 +886,30 @@ public class JarvisVoiceService extends Service {
 
     private byte[] normalizePcmSoft(byte[] pcm) {
         if (pcm == null || pcm.length < 4) return pcm;
-        int maxAbs = 1;
+        int samples = pcm.length / 2;
+        long sumSq = 0L;
+        int activeCount = 0;
         for (int i = 0; i + 1 < pcm.length; i += 2) {
-            int s = Math.abs((short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8)));
-            if (s > maxAbs) maxAbs = s;
+            int sv = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int a = Math.abs(sv);
+            if (a > 120) {
+                sumSq += (long) sv * sv;
+                activeCount++;
+            }
         }
-        double gain = Math.min(1.8, 18500.0 / maxAbs);
+        double activeRms = activeCount > 40 ? Math.sqrt((double) sumSq / activeCount) : 0.0;
+        if (activeRms < 45.0) return pcm;
+        double targetRms = 5600.0;
+        double gain = Math.max(1.0, Math.min(4.2, targetRms / activeRms));
         if (gain <= 1.08) return pcm;
         byte[] out = new byte[pcm.length];
         for (int i = 0; i + 1 < pcm.length; i += 2) {
             short sv = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
-            int v = Math.max(-32768, Math.min(32767, (int) Math.round(sv * gain)));
+            double x = (sv * gain) / 30500.0;
+            // Soft-limiter tanh: amplifica voz distante sem clipar picos próximos
+            int v = (int) Math.round(Math.tanh(x) * 30500.0);
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
             out[i] = (byte) (v & 0xFF);
             out[i + 1] = (byte) ((v >> 8) & 0xFF);
         }
@@ -785,6 +1020,9 @@ public class JarvisVoiceService extends Service {
     public void onDestroy() {
         JarvisLocationTracker.stopPeriodic();
         running = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && recordingCallback != null) {
+            try { AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE); if (am != null) am.unregisterAudioRecordingCallback(recordingCallback); } catch (Exception ignored) {}
+        }
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
         JarvisFloatingOrbManager.setOrbState("idle");
         if (tts != null) tts.shutdown();

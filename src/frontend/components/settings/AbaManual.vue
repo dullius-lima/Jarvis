@@ -95,27 +95,27 @@
           <span class="dl-badge">📱 Celular &amp; Tablet Android</span>
           <strong>JARVIS Core (jarvis.apk)</strong>
           <p>Assistente digital, Acessibilidade, Câmera Headless e Globo 3D flutuante.</p>
-          <a :href="dlUrl('/download/jarvis.apk')" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
+          <a @click.prevent="baixarViaBlob('/download/jarvis.apk')" :href="dlUrl('/download/jarvis.apk')" download class="dl-btn">⬇️ Baixar jarvis.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">📺 Smart TV (Android / Google TV)</span>
           <strong>JARVIS TV (jarvis-tv.apk)</strong>
           <p>Modo controle remoto (Leanback) sem sobreposição flutuante em filmes.</p>
-          <a :href="dlUrl('/download/jarvis-tv.apk')" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
+          <a @click.prevent="baixarViaBlob('/download/jarvis-tv.apk')" :href="dlUrl('/download/jarvis-tv.apk')" download class="dl-btn">⬇️ Baixar jarvis-tv.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">⌚ Smartwatch (Galaxy Watch / Wear OS)</span>
           <strong>JARVIS Watch (jarvis-watch.apk)</strong>
           <p>Interface circular AMOLED sob demanda para economia máxima de bateria.</p>
-          <a :href="dlUrl('/download/jarvis-watch.apk')" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
+          <a @click.prevent="baixarViaBlob('/download/jarvis-watch.apk')" :href="dlUrl('/download/jarvis-watch.apk')" download class="dl-btn">⬇️ Baixar jarvis-watch.apk</a>
         </div>
         <div class="dl-item">
           <span class="dl-badge">💻 PC &amp; Notebook Windows</span>
           <strong>Agente Malha Windows (.bat / .mjs)</strong>
           <p>Controle de abas, pastas, aplicativos, clique e captura de tela via WebSocket.</p>
           <div class="dl-row-btns">
-            <a :href="dlUrl('/download/iniciar-jarvis-pc.bat')" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
-            <a :href="dlUrl('/download/jarvis-pc-agent.mjs')" download class="dl-btn-sec">📄 .mjs</a>
+            <a @click.prevent="baixarViaBlob('/download/iniciar-jarvis-pc.bat')" :href="dlUrl('/download/iniciar-jarvis-pc.bat')" download class="dl-btn">⬇️ iniciar-jarvis-pc.bat</a>
+            <a @click.prevent="baixarViaBlob('/download/jarvis-pc-agent.mjs')" :href="dlUrl('/download/jarvis-pc-agent.mjs')" download class="dl-btn-sec">📄 .mjs</a>
           </div>
         </div>
       </div>
@@ -125,6 +125,67 @@
 </template>
 
 <script setup lang="ts">
+
+async function baixarViaBlob(path: string) {
+  const filename = path.split('/').pop() || 'arquivo';
+  const showToast = (msg: string, isErr = false) => {
+    let el = document.getElementById('jarvis-dl-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'jarvis-dl-toast';
+      el.style.cssText = 'position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:99999;padding:11px 16px;border-radius:12px;font-size:13px;font-weight:700;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.65);max-width:90vw;text-align:center;';
+      document.body.appendChild(el);
+    }
+    el.style.background = isErr ? '#dc2626' : '#0284c7';
+    el.textContent = msg;
+    el.style.display = 'block';
+  };
+  try {
+    showToast(`Baixando ${filename}...`);
+    const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';
+    const url = tok ? `${path}?token=${encodeURIComponent(tok)}&v=${Date.now()}` : `${path}?v=${Date.now()}`;
+    const res = await fetch(url, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || ct.includes('application/json')) {
+      const txt = await res.text();
+      showToast(`Erro ${res.status}: ${txt.slice(0, 90)}`, true);
+      return;
+    }
+    const total = Number(res.headers.get('content-length') || 0);
+    let blob;
+    if (res.body && total > 0) {
+      const reader = res.body.getReader();
+      const chunks: BlobPart[] = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.length;
+          const pct = Math.min(100, Math.round((received / total) * 100));
+          showToast(`Baixando ${filename}... ${pct}%`);
+        }
+      }
+      blob = new Blob(chunks, { type: 'application/octet-stream' });
+    } else {
+      blob = await res.blob();
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+    showToast(`✅ ${filename} salvo em Downloads!`);
+    setTimeout(() => { const el = document.getElementById('jarvis-dl-toast'); if (el) el.style.display = 'none'; }, 5000);
+  } catch (e: any) {
+    showToast(`Falha na transferência: ${e?.message || 'erro de rede'}`, true);
+  }
+}
+
 
 function dlUrl(path: string) {
   const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('jarvis_auth_jwt_token') || '') : '';

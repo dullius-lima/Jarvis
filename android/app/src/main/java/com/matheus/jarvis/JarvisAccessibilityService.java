@@ -20,6 +20,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     @Override public void onServiceConnected() { super.onServiceConnected(); instance = this; }
 
     private long lastPasswordScanMs = 0L;
+    private long lastRecordingScanMs = 0L;
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent e) {
@@ -66,11 +67,22 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     lowMeta.contains("voice_input") || lowMeta.contains("audio_btn") ||
                     lowMeta.contains("mic_button") || lowMeta.contains("microphone") ||
                     lowMeta.contains("falar") || lowMeta.contains("record")) {
-                    JarvisVoiceService.pauseMicForExternalApp(18000L);
+                    JarvisVoiceService.pauseMicForExternalApp(25000L);
                 }
             }
         }
         long now = System.currentTimeMillis();
+        if (now - lastRecordingScanMs > 700L) {
+            lastRecordingScanMs = now;
+            CharSequence curPkgCs = e.getPackageName();
+            String curPkg = curPkgCs != null ? curPkgCs.toString() : "";
+            if (!"com.matheus.jarvis".equals(curPkg)) {
+                AccessibilityNodeInfo rCheck = getRootInActiveWindow();
+                if (hasActiveRecordingUi(rCheck, 0)) {
+                    JarvisVoiceService.pauseMicForExternalApp(10000L);
+                }
+            }
+        }
         if (now - lastPasswordScanMs > 300L) {
             lastPasswordScanMs = now;
             AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -82,6 +94,28 @@ public class JarvisAccessibilityService extends AccessibilityService {
             JarvisFloatingOrbManager.setSuspendedForSecurity(this, nowProtected);
             JarvisVoiceService.onSecurityLockChanged(nowProtected);
         }
+    }
+
+    
+    private boolean hasActiveRecordingUi(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 7) return false;
+        StringBuilder sb = new StringBuilder();
+        if (n.getText() != null) sb.append(n.getText()).append(' ');
+        if (n.getContentDescription() != null) sb.append(n.getContentDescription()).append(' ');
+        if (n.getViewIdResourceName() != null) sb.append(n.getViewIdResourceName()).append(' ');
+        String low = norm(sb.toString());
+        if (low.contains("deslize para cancelar") || low.contains("pausar gravacao") ||
+            low.contains("cancelar gravacao") || low.contains("parar gravacao") ||
+            low.contains("gravando audio") || low.contains("stop recording") ||
+            low.contains("voice_note_slide_to_cancel") || low.contains("voice_note_cancel") ||
+            low.contains("voice_note_pause") || low.contains("recording_indicator")) {
+            return true;
+        }
+        int cnt = Math.min(n.getChildCount(), 16);
+        for (int i = 0; i < cnt; i++) {
+            if (hasActiveRecordingUi(n.getChild(i), depth + 1)) return true;
+        }
+        return false;
     }
 
     private boolean containsPasswordField(AccessibilityNodeInfo n, int depth) {

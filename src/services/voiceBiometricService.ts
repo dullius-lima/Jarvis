@@ -311,7 +311,7 @@ export async function enrollSpeakerVoice(
       ? row.reference_embeddings.filter((v: any) => Array.isArray(v) && v.length === features.embedding.length)
       : [];
     const oldCount = oldRefs.length;
-    const nextRefs = [...oldRefs, features.embedding].slice(-12);
+    const nextRefs = [...oldRefs, features.embedding].slice(-32);
     const newCount = nextRefs.length;
 
     const mergedPitch = oldCount > 0
@@ -358,33 +358,74 @@ export async function enrollSpeakerVoice(
 async function reinforceProfileContinuously(
   profile: VoiceProfile,
   incoming: { pitchHz: number; energy: number; embedding: number[]; activeFrames: number },
-  bestSimilarity: number
+  bestSimilarity: number,
+  secondBestSimilarity = -1
 ): Promise<boolean> {
   if (!isContinuousLearningEnabled()) return false;
   if (incoming.embedding.length < 200 || incoming.activeFrames < 20) return false;
-  // Só adiciona um novo template se for claramente a mesma pessoa (0.58..0.86) cobrindo uma nova distância/acústica
-  if (bestSimilarity < 0.37 || bestSimilarity > 0.88) return false;
+  // Faixa segura: evita ruído (<0.46) e evita gravar cópias idênticas (>0.92)
+  if (bestSimilarity < 0.46 || bestSimilarity > 0.92) return false;
+  if (secondBestSimilarity > 0 && (bestSimilarity - secondBestSimilarity) < 0.08) return false;
 
   const now = Date.now();
   const lastAt = lastAdaptationByProfile.get(profile.id) || 0;
   if (now - lastAt < 10000) return false;
 
-  const existingRefs = getProfileTemplates(profile);
-  const nextRefs = [...existingRefs, incoming.embedding].slice(-12);
+  const MAX_TEMPLATES = 32;
+  const ANCHORS = 3;
+  const existingRefs = getProfileTemplates(profile).slice(0, MAX_TEMPLATES);
+
+  // Trava anti-drift: exige compatibilidade mínima com os 3 templates-âncora originais
+  const anchorSlice = existingRefs.slice(0, Math.min(ANCHORS, existingRefs.length));
+  let anchorMax = 0;
+  for (const anc of anchorSlice) {
+    if (anc.length === incoming.embedding.length) {
+      const aSim = cosineSimilarity(anc, incoming.embedding);
+      if (aSim > anchorMax) anchorMax = aSim;
+    }
+  }
+  if (anchorSlice.length > 0 && anchorMax < 0.36) return false;
+
+  let nextRefs: number[][];
+  let modeLabel = 'novo';
+
+  if (existingRefs.length < MAX_TEMPLATES) {
+    nextRefs = [...existingRefs, incoming.embedding];
+  } else {
+    // Pool cheio (32/32): localiza a gaveta acústica mais próxima (preservando os 3 âncoras) e funde via EMA (85/15)
+    let targetIdx = ANCHORS;
+    let highestSim = -1;
+    for (let i = ANCHORS; i < existingRefs.length; i++) {
+      const sim = cosineSimilarity(existingRefs[i], incoming.embedding);
+      if (sim > highestSim) {
+        highestSim = sim;
+        targetIdx = i;
+      }
+    }
+    const alpha = 0.15;
+    const blended = existingRefs[targetIdx].map(
+      (v, idx) => (v * (1 - alpha)) + (incoming.embedding[idx] * alpha)
+    );
+    nextRefs = [...existingRefs];
+    nextRefs[targetIdx] = l2Normalize(blended);
+    modeLabel = `EMA#${targetIdx + 1}`;
+  }
+
   const meanVec = new Array(incoming.embedding.length).fill(0);
   for (const ref of nextRefs) {
     for (let i = 0; i < ref.length; i++) meanVec[i] += ref[i];
   }
   const centroid = l2Normalize(meanVec.map((v) => v / nextRefs.length));
+  const totalSamples = Math.max(nextRefs.length, (Number(profile.samples_count) || 0) + 1);
 
   lastAdaptationByProfile.set(profile.id, now);
   await query(
     `UPDATE family_voice_profiles
      SET neural_embedding = $1::jsonb, reference_embeddings = $2::jsonb, samples_count = $3, updated_at = CURRENT_TIMESTAMP
      WHERE id = $4`,
-    [JSON.stringify(centroid), JSON.stringify(nextRefs), nextRefs.length, profile.id]
+    [JSON.stringify(centroid), JSON.stringify(nextRefs), totalSamples, profile.id]
   );
-  console.log(`🧬 [VoiceLearning] Novo template acústico (distância/ambiente) adicionado para ${profile.name} (${nextRefs.length}/12).`);
+  console.log(`🧬 [VoiceLearning] ${profile.name} evoluído (${modeLabel} | gavetas=${nextRefs.length}/${MAX_TEMPLATES} | total_falas=${totalSamples} | sim=${bestSimilarity.toFixed(2)} | anc=${anchorMax.toFixed(2)}).`);
   return true;
 }
 
@@ -463,7 +504,7 @@ export async function identifySpeaker(
   const MIN_MARGIN = calibratedProfiles.length > 1 ? 0.06 : 0;
 
   if (bestProfile && bestScore >= THRESHOLD && (bestScore - secondBestScore) >= MIN_MARGIN) {
-    const continuousLearned = await reinforceProfileContinuously(bestProfile, incoming, bestScore).catch(() => false);
+    const continuousLearned = await reinforceProfileContinuously(bestProfile, incoming, bestScore, secondBestScore).catch(() => false);
     return {
       identified: true,
       name: bestProfile.name,

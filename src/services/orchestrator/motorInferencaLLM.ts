@@ -64,6 +64,7 @@ function _converterXmlToolCallsParaNativo(completion: any, permitirTools: boolea
   let cleanedContent = rawContent;
   const dsmlCalls: any[] = [];
   if (hasDsml) {
+    console.log('🔧 [DSML] Bloco DSML interceptado (' + rawContent.length + ' chars)');
     const invRx = /<[\s|｜]*DSML[\s|｜]*invoke\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/[\s|｜]*DSML[\s|｜]*invoke\s*>/gi;
     let mi: RegExpExecArray | null;
     while ((mi = invRx.exec(rawContent)) !== null) {
@@ -253,6 +254,12 @@ export async function chamarLLMCompativelOpenAI(options: {
     });
   }
   const temTools = Array.isArray(options.tools) && options.tools.length > 0;
+  // __PAYLOAD_SHAPE_LOG__
+  const _sysC = (options.messages || []).filter((m: any) => m?.role === 'system').reduce((acc: number, m: any) => acc + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length), 0);
+  const _msgC = (options.messages || []).filter((m: any) => m?.role !== 'system').reduce((acc: number, m: any) => acc + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length), 0);
+  const _toolsN = Array.isArray(options.tools) ? options.tools.length : 0;
+  const _toolsC = _toolsN > 0 ? JSON.stringify(options.tools).length : 0;
+  const _shapeStr = ` | 📐 sys=${_sysC}c msgs=${_msgC}c tools=${_toolsN}(${_toolsC}c)`;
 
   // 0. DETECÇÃO DE IMAGEM NO TURNO (respeita 100% a LLM cadastrada, sem desviar para Gemini)
   const temImagemNoTurno = Array.isArray(options.messages) && options.messages.some(
@@ -507,7 +514,7 @@ export async function chamarLLMCompativelOpenAI(options: {
       ));
       const _u = (respLLM as any)?.usage;
       const _tokStr = _u ? ` | 📊 in=${_u.prompt_tokens || 0} (cached=${_u.prompt_cache_hit_tokens ?? _u.prompt_tokens_details?.cached_tokens ?? 0}) out=${_u.completion_tokens || 0} total=${_u.total_tokens || 0}` : '';
-      console.log('🧠 [LLM Real] Provedor: ' + provider.toUpperCase() + ' | Solicitado: ' + modelo + ' | Respondido: ' + (respLLM?.model || modelo) + _tokStr);
+      console.log('🧠 [LLM Real] Provedor: ' + provider.toUpperCase() + ' | Solicitado: ' + modelo + ' | Respondido: ' + (respLLM?.model || modelo) + _tokStr + _shapeStr);
       return respLLM;
     } catch (err: any) {
       ultimoErro = err;

@@ -29,6 +29,7 @@ public class JarvisVoiceService extends Service {
     private WindowManager wm;
     private EdgeGlowView glowView;
     private TextToSpeech tts;
+    private PowerManager.WakeLock wakeLock;
     private volatile boolean ttsReady = false;
     private volatile boolean running = true;
     private volatile boolean isSpeaking = false;
@@ -38,7 +39,7 @@ public class JarvisVoiceService extends Service {
     private volatile boolean prefScreenOff = true;
     private volatile boolean prefOnlyUnlocked = false;
     private volatile boolean prefOnlyAppOpen = false;
-    private volatile boolean prefPushToTalk = true;
+    private volatile boolean prefPushToTalk = false;
     private volatile boolean prefSilent = false;
     private volatile boolean prefChime = true;
     private volatile int prefContinuousSec = 15;
@@ -119,6 +120,7 @@ public class JarvisVoiceService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         else startForeground(101, n);
 
+        try { PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE); wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:watch24h"); wakeLock.setReferenceCounted(false); wakeLock.acquire(); } catch (Exception ignored) {}
         new Thread(this::prefsLoop, "JarvisPrefs").start();
         new Thread(this::listenLoop, "JarvisPhoneAudio").start();
     }
@@ -144,12 +146,13 @@ public class JarvisVoiceService extends Service {
                 prefScreenOff = d.optBoolean("listen_screen_off", true);
                 prefOnlyUnlocked = d.optBoolean("listen_only_unlocked", false);
                 prefOnlyAppOpen = d.optBoolean("listen_only_app_open", false);
-                prefPushToTalk = true;
+                prefPushToTalk = d.optBoolean("push_to_talk_only", false);
                 prefSilent = d.optBoolean("silent_text_only", false);
                 prefChime = d.optBoolean("chime_enabled", true);
                 prefContinuousSec = d.optInt("continuous_chat_seconds", 15);
-                double sens = d.optDouble("mic_sensitivity", 1.3);
-                prefGain = 1.8f;
+                Object rawSens = d.opt("mic_sensitivity");
+                double sens = (rawSens instanceof Number) ? ((Number) rawSens).doubleValue() : ("high".equalsIgnoreCase(String.valueOf(rawSens)) ? 2.2 : 1.4);
+                prefGain = (float) Math.max(1.5, Math.min(3.2, 1.2 + sens * 0.75));
             } catch (Exception ignored) {}
             try { Thread.sleep(60000L); } catch (InterruptedException ignored) {}
         }
@@ -208,7 +211,7 @@ public class JarvisVoiceService extends Service {
                 long sumSq = 0;
                 byte[] pcmBytes = new byte[n * 2];
                 for (int i = 0; i < n; i++) {
-                    int amp = Math.max(-32768, Math.min(32767, (int) (chunk[i] * prefGain)));
+                    double tx = (chunk[i] * prefGain) / 30500.0; int amp = (int) Math.round(Math.tanh(tx) * 30500.0);
                     sumSq += (long) amp * amp;
                     pcmBytes[i * 2] = (byte) (amp & 0xFF);
                     pcmBytes[i * 2 + 1] = (byte) ((amp >> 8) & 0xFF);
@@ -241,7 +244,7 @@ public class JarvisVoiceService extends Service {
                     long s2 = 0;
                     byte[] b2 = new byte[r * 2];
                     for (int i = 0; i < r; i++) {
-                        int a = Math.max(-32768, Math.min(32767, (int) (chunk[i] * prefGain)));
+                        double tx = (chunk[i] * prefGain) / 30500.0; int a = (int) Math.round(Math.tanh(tx) * 30500.0);
                         s2 += (long) a * a;
                         b2[i * 2] = (byte) (a & 0xFF);
                         b2[i * 2 + 1] = (byte) ((a >> 8) & 0xFF);
@@ -271,7 +274,7 @@ public class JarvisVoiceService extends Service {
             body.put("audioBase64", Base64.encodeToString(wav, Base64.NO_WRAP));
             body.put("mimeType", "audio/wav");
             body.put("requireWakeWord", requireWake);
-            body.put("identityToken", "Matheus-Admin");
+            // Biometria 256D + Aprendizagem Contínua ativa no servidor
             body.put("sessionId", "sess_main_admin");
             body.put("deviceId", JarvisDeviceIdentity.getDeviceId(this));
             body.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(this));
@@ -412,6 +415,6 @@ public class JarvisVoiceService extends Service {
     }
 
     @Override public void onDestroy() {
-        JarvisLocationTracker.stopPeriodic(); running = false; hideGlow(); if (tts != null) tts.shutdown(); super.onDestroy(); }
+        JarvisLocationTracker.stopPeriodic(); running = false; try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {} hideGlow(); if (tts != null) tts.shutdown(); super.onDestroy(); }
     @Override public IBinder onBind(Intent i) { return null; }
 }

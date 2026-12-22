@@ -71,8 +71,8 @@ async def main():
 
     c = get_cfg()
     voice = ov_v or c["voice"]
-    rn = pnum(ov_r or c["rate"], "%", -30, 40)
-    pn = pnum(ov_p or c["pitch"], "Hz", -25, 25)
+    rn = pnum(ov_r or c["rate"], "%", -30, 50)
+    pn = pnum(ov_p or c["pitch"], "Hz", -30, 30)
     mode = c["mode"] if mode_arg == "auto" else mode_arg
     out = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False).name
     eng = ""

@@ -16,6 +16,8 @@ import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -82,7 +84,7 @@ public class JarvisVoiceService extends Service {
                     .setContentText("Pronto para o botão do controle ou comandos do celular")
                     .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                     .build();
-            startForeground(1002, n);
+            try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(1002, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); else startForeground(1002, n); } catch (Throwable t) { try { startForeground(1002, n); } catch (Throwable ignored) {} }
         }
     }
 
@@ -314,6 +316,8 @@ public class JarvisVoiceService extends Service {
                 int bufSz = Math.max(minBuf * 2, 8192);
                 int[] sources = new int[]{
                         MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.CAMCORDER,
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                         MediaRecorder.AudioSource.MIC,
                         MediaRecorder.AudioSource.DEFAULT
                 };
@@ -331,6 +335,7 @@ public class JarvisVoiceService extends Service {
                     try {
                         if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(ar.getAudioSessionId()).setEnabled(true);
                         if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(ar.getAudioSessionId()).setEnabled(true);
+                        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(ar.getAudioSessionId()).setEnabled(true);
                     } catch (Exception ignored) {}
 
                     ar.startRecording();
@@ -349,13 +354,13 @@ public class JarvisVoiceService extends Service {
                         for (int i = 0; i < n; i++) {
                             int rawAbs = Math.abs(buf[i]);
                             if (rawAbs > maxAbs) maxAbs = rawAbs;
-                            int v = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 2.8f)));
+                            double tx = (buf[i] * 3.2) / 30500.0; int v = (int) Math.round(Math.tanh(tx) * 30500.0);
                             sum += (double) v * v;
                             pcm.write(v & 0xFF);
                             pcm.write((v >> 8) & 0xFF);
                         }
                         double rms = Math.sqrt(sum / n);
-                        if (rms > 240.0) { heard = true; lastVoice = System.currentTimeMillis(); }
+                        if (rms > 155.0) { heard = true; lastVoice = System.currentTimeMillis(); }
                         // Se após 900ms o canal só entregou zeros digitais, troca para a próxima fonte de áudio
                         if (!heard && maxAbs < 25 && (System.currentTimeMillis() - start) > 900L) {
                             deadChannel = true;
@@ -385,7 +390,7 @@ public class JarvisVoiceService extends Service {
                     return;
                 }
 
-                byte[] wav = pcmToWav(capturedPcm, rate);
+                byte[] wav = pcmToWav(amplifyTvPcmAdaptive(capturedPcm), rate);
                 JarvisTvOverlayBar.update("thinking", "Processando voz...");
                 String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
 
@@ -551,6 +556,31 @@ public class JarvisVoiceService extends Service {
         } else {
             JarvisTvOverlayBar.hideDelayed(4000L);
         }
+    }
+
+    private byte[] amplifyTvPcmAdaptive(byte[] pcm) {
+        if (pcm == null || pcm.length < 4) return pcm;
+        long sumSq = 0L;
+        int active = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int sv = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            if (Math.abs(sv) > 100) { sumSq += (long) sv * sv; active++; }
+        }
+        double rms = active > 30 ? Math.sqrt((double) sumSq / active) : 0.0;
+        if (rms < 35.0) return pcm;
+        double gain = Math.max(1.0, Math.min(5.5, 6200.0 / rms));
+        if (gain <= 1.08) return pcm;
+        byte[] out = new byte[pcm.length];
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            short sv = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            double x = (sv * gain) / 30500.0;
+            int v = (int) Math.round(Math.tanh(x) * 30500.0);
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
+            out[i] = (byte) (v & 0xFF);
+            out[i + 1] = (byte) ((v >> 8) & 0xFF);
+        }
+        return out;
     }
 
     private byte[] pcmToWav(byte[] pcm, int rate) {

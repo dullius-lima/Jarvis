@@ -7,7 +7,7 @@ trap 'rm -rf android/app/src/main/java/com/matheus/jarvis/* && cp -f devices/pho
 rm -rf android/app/src/main/java/com/matheus/jarvis/* android/app/src/main/assets/public
 cp -f devices/watch/java/com/matheus/jarvis/* android/app/src/main/java/com/matheus/jarvis/
 cp -f devices/watch/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-(cd android && ./gradlew assembleDebug)
+(cd android && ./gradlew assembleDebug -PwatchBuild=true)
 cp -f android/app/build/outputs/apk/debug/app-debug.apk /home/ubuntu/jarvis_releases/jarvis-watch.apk
 chmod 644 /home/ubuntu/jarvis_releases/jarvis-watch.apk
 ls -lh /home/ubuntu/jarvis_releases/jarvis-watch.apk
