@@ -363,13 +363,11 @@ export async function montarContextoEConexoes(
   const blocoPropostasHacker = propostasHackerRes.rows.length > 0 ? `\n\n[PROPOSTAS DO AGENTE HACKER AGUARDANDO AUTORIZAÇÃO]:\n${propostasHackerRes.rows.map((p: any) => `- [#${p.id} | ${p.execution_id}] ${p.agent_name}: ${p.approval_prompt}`).join('\n')}\nREGRA: Discuta com o usuário e NUNCA chame gerenciar_propostas_hacker(acao="aprovar") sem ordem explícita.` : '';
   let promptSistemaCompleto = `${configuracaoCerebro.system_prompt}
 URL Base: ${configuracaoCerebro.server_base_url}
-Locutor: ${activeSpeakerName} (${speakerRole})${agentesInativos.length > 0 ? ` | Pausados: ${agentesInativos.map((a: any) => a.name).join(', ')}` : ''}
-
---- MEMÓRIA DO SISTEMA ---
-${contextoMemoriaCompleto}
-
---- CONTEXTO DO TURNO ---
-${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}`;
+Locutor: ${activeSpeakerName} (${speakerRole})${agentesInativos.length > 0 ? ` | Pausados: ${agentesInativos.map((a: any) => a.name).join(', ')}` : ''}`;
+  let contextoDinamicoTurno = [
+    contextoMemoriaCompleto ? `--- MEMÓRIA DO SISTEMA ---\n${contextoMemoriaCompleto}` : '',
+    `--- CONTEXTO DO TURNO ---\n${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosContexto : ''}`
+  ].filter(Boolean).join('\n\n');
 
   // [WEBMCP_MONTADOR_START]
   try {
@@ -393,7 +391,7 @@ ${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosConte
         }
       }
       if (typeof promptSistemaCompleto === 'string') {
-        promptSistemaCompleto += `\n\n[FERRAMENTAS DE TELA ATIVAS (WEBMCP)]:\n${_liveWmcp
+        contextoDinamicoTurno += `\n\n[FERRAMENTAS DE TELA ATIVAS (WEBMCP)]:\n${_liveWmcp
           .map((t) => `- ${sanitizeToolName(t.name)}: ${t.description}`)
           .join('\n')}\nREGRA CRÍTICA: Para executar qualquer ação visual acima, CHAME A FERRAMENTA NATIVA correspondente apenas quando o usuário ordenar explicitamente abrir ou navegar para a tela.`;
       }
@@ -401,10 +399,10 @@ ${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosConte
   } catch {}
   // [WEBMCP_MONTADOR_END]
 
-  if (typeof promptSistemaCompleto === 'string') { promptSistemaCompleto += blocoPropostasHacker; }
+  if (typeof promptSistemaCompleto === 'string') { contextoDinamicoTurno += blocoPropostasHacker; }
   const ehDemandaHacker = /\b(hacker|vm|oracle|cpu|ram|swap|pm2|disco|servidor|sandbox|auditar|auditoria|codebase|c[oó]digo|src\/|bug|erro|falha|logs?|propostas?|reparo|patch|red\s*team|otimiz|migrar)\b/i.test(userPrompt) || propostasHackerRes.rows.length > 0;
   if (ehDemandaHacker && typeof promptSistemaCompleto === 'string') {
-    promptSistemaCompleto += `\n\n[ROTEAMENTO E MAPA DO AGENTE HACKER]: Para telemetria da VM Oracle (CPU/RAM/disco/PM2), auditoria de src/, depuração ou propostas, acione EXCLUSIVAMENTE "hacker_sec_agent". Projeto 100% TypeScript (src/) + PostgreSQL (tabela ai_agents). Rode mode='codebase_audit' sem target_path antes de abrir ou alterar arquivos em src/.`;
+    contextoDinamicoTurno += `\n\n[ROTEAMENTO E MAPA DO AGENTE HACKER]: Para telemetria da VM Oracle (CPU/RAM/disco/PM2), auditoria de src/, depuração ou propostas, acione EXCLUSIVAMENTE "hacker_sec_agent". Projeto 100% TypeScript (src/) + PostgreSQL (tabela ai_agents). Rode mode='codebase_audit' sem target_path antes de abrir ou alterar arquivos em src/.`;
   }
   const ehDemandaAdminTools = /\b(criar|crie|novo|nova|editar|edite|modificar|alterar|excluir|exclua|deletar|remover|apagar|conector|conex[aã]o|subagente|especialista|agente|webhook|mcp|api)\b/i.test(userPrompt);
   const _seenTools = new Set<string>();
@@ -499,6 +497,7 @@ ${contextoTemporal}${instrucaoVisual}${metadadosContexto ? '\n' + metadadosConte
     validToolSlugs,
     tools,
     promptSistemaCompleto,
+    contextoDinamicoTurno,
     memoryTrace
   };
 }

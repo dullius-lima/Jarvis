@@ -139,64 +139,49 @@ function normTokensSimple(txt: string): Set<string> {
 export function selectDynamicToolsForTurn(
   tools: any[],
   agentSlugs: string[],
-  userPrompt: string,
-  threadConversa: Array<{ role: string; content: string }> = [],
-  maxDirectAgents = 5
+  _userPrompt: string,
+  _threadConversa: Array<{ role: string; content: string }> = [],
+  _maxDirectAgents = 5
 ): any[] {
+  // __CACHE_STABLE_TOOLS_V1__
   if (!Array.isArray(tools) || tools.length === 0) return [];
   const slugSet = new Set(agentSlugs.map((s) => String(s || '').toLowerCase()));
-  const recentUserCtx = threadConversa
-    .filter((m) => m.role === 'user')
-    .slice(-2)
-    .map((m) => String(m.content || '').slice(0, 140))
-    .join(' ');
-  const combinedPrompt = `${userPrompt || ''} ${recentUserCtx}`.trim();
-  const promptTokens = normTokensSimple(combinedPrompt);
-
   const metaTools: any[] = [];
-  const agentTools: Array<{ tool: any; name: string; score: number }> = [];
+  const agentTools: Array<{ name: string; desc: string }> = [];
 
   for (const t of tools) {
-    const nm = String(t?.function?.name || '').toLowerCase();
+    const rawName = String(t?.function?.name || '').trim();
+    const nm = rawName.toLowerCase();
     if (!nm) continue;
     if (!slugSet.has(nm)) {
       metaTools.push(t);
-      continue;
+    } else {
+      const cleanDesc = String(t?.function?.description || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 56);
+      agentTools.push({ name: rawName, desc: cleanDesc });
     }
-    const desc = String(t?.function?.description || '');
-    const sig = `${nm.replace(/_/g, ' ')} ${desc}`;
-    const agTokens = normTokensSimple(sig);
-
-    let score = 0;
-    for (const tok of promptTokens) {
-      if (agTokens.has(tok)) score += 2;
-    }
-    for (const h of DOMAIN_HINTS) {
-      if (h.promptRx.test(combinedPrompt) && h.agentRx.test(sig)) {
-        score += 5;
-      }
-    }
-    agentTools.push({ tool: t, name: String(t.function.name), score });
   }
 
-  agentTools.sort((a, b) => b.score - a.score);
-  const directAgents = agentTools.filter((a) => a.score > 0).slice(0, maxDirectAgents);
-  const directNames = new Set(directAgents.map((a) => a.name));
-  const deferredSlugs = agentTools.filter((a) => !directNames.has(a.name)).map((a) => a.name);
+  metaTools.sort((a, b) => String(a?.function?.name || '').localeCompare(String(b?.function?.name || '')));
+  agentTools.sort((a, b) => a.name.localeCompare(b.name));
 
-  const finalTools: any[] = [...directAgents.map((a) => a.tool), ...metaTools];
-  if (deferredSlugs.length > 0) {
+  const finalTools: any[] = [...metaTools];
+  if (agentTools.length > 0) {
+    const allSlugs = agentTools.map((a) => a.name);
+    const catalog = agentTools.map((a) => `${a.name}: ${a.desc}`).join(' | ');
     finalTools.push({
       type: 'function',
       function: {
         name: 'acionar_especialista',
-        description: `Delega tarefa a outro especialista ativo pelo slug exato: ${deferredSlugs.join(', ')}.`,
+        description: `Aciona especialista ativo (pode chamar em paralelo). Catálogo: ${catalog}`,
         parameters: {
           type: 'object',
           properties: {
-            slug: { type: 'string', description: 'Slug exato do especialista.' },
-            sub_request_label: { type: 'string', description: 'Resumo curto (3-6 palavras).' },
-            task_details: { type: 'string', description: 'Instrução completa da tarefa.' },
+            slug: { type: 'string', enum: allSlugs, description: 'Slug exato do especialista.' },
+            sub_request_label: { type: 'string', description: 'Resumo curto (3-5 palavras).' },
+            task_details: { type: 'string', description: 'Instrução objetiva da tarefa.' },
             query: { type: 'string', description: 'Parâmetro opcional.' }
           },
           required: ['slug', 'task_details']

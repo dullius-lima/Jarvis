@@ -439,10 +439,17 @@ export async function processarExecucaoWorkflow(
     // 3.1 Aprendizado unificado via gerenciar_memoria_cognitiva e update_persona_and_behavior
     const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}`;
 
+    const _ctxDinamicoTurno = String((dadosContexto as any).contextoDinamicoTurno || '').trim();
+    const _conteudoUsuarioFinal = _ctxDinamicoTurno
+      ? Array.isArray(visual.conteudoMensagemUsuario)
+        ? [{ type: 'text', text: `${_ctxDinamicoTurno}\n\n[PEDIDO DO USUÁRIO]:` }, ...visual.conteudoMensagemUsuario]
+        : `${_ctxDinamicoTurno}\n\n[PEDIDO DO USUÁRIO]:\n${visual.conteudoMensagemUsuario}`
+      : visual.conteudoMensagemUsuario;
+
     const mensagensBase = [
       { role: 'system', content: promptSistemaBlindado },
       ...dadosContexto.threadConversa,
-      { role: 'user', content: visual.conteudoMensagemUsuario }
+      { role: 'user', content: _conteudoUsuarioFinal }
     ];
 
     // 4. Primeira Passada Cognitiva

@@ -123,6 +123,7 @@ export async function extractOrganicMemoryPostTurn(params: {
     const out: any = await callOpenAICompatibleLLM({
       provider: bgLlm.provider,
       model: bgLlm.model,
+      maxTokens: 320,
       apiKey: bgLlm.apiKey,
       baseUrl: bgLlm.baseUrl,
       temperature: 0.1,
@@ -282,10 +283,11 @@ export async function maybeRefreshSessionSummary(
       apiKey: bgSumLlm.apiKey,
       baseUrl: bgSumLlm.baseUrl,
       temperature: 0.15,
+        maxTokens: 420,
       messages: [
         {
           role: 'system',
-          content: 'Atualize o resumo contínuo da conversa do JARVIS com o usuário em português do Brasil. Seja denso e objetivo (máximo 900 caracteres, em tópicos curtos): preserve apenas assuntos em aberto, decisões tomadas, nomes/preferências citados e contexto útil para retomar a conversa depois. Descarte saudações e comandos já concluídos.'
+          content: 'Atualize o resumo contínuo da conversa em pt-BR (máximo 6 tópicos curtos, até 700 caracteres). Retorne APENAS o resumo final direto, sem raciocínio, sem comentários e sem repetir o diálogo. Preserve só pendências, decisões e preferências úteis; descarte saudações e ruído.'
         },
         {
           role: 'user',

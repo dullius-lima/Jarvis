@@ -224,6 +224,7 @@ export async function chamarLLMCompativelOpenAI(options: {
   messages: any[];
   tools?: any[];
   temperature?: number;
+  maxTokens?: number;
 }): Promise<any> {
   const creds = resolveProviderCredentials(
     options.provider,
@@ -276,6 +277,7 @@ export async function chamarLLMCompativelOpenAI(options: {
           model: creds.model || options.model || 'gemini-3.5-flash-lite',
           apiKey,
           messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}),
           tools: options.tools,
           temperature: options.temperature,
           skipProviders: ['gemini']
@@ -368,7 +370,7 @@ export async function chamarLLMCompativelOpenAI(options: {
     const urlGemini = 'https://generativelanguage.googleapis.com/v1beta/models/' + modeloPrimario + ':generateContent?key=' + apiKey;
     const payloadGemini: any = {
       contents: contentsGemini.length > 0 ? contentsGemini : [{ role: 'user', parts: [{ text: 'Olá' }] }],
-      generationConfig: { temperature: options.temperature ?? 0.2 }
+      generationConfig: { temperature: options.temperature ?? 0.2, ...(options.maxTokens ? { maxOutputTokens: options.maxTokens } : {}) }
     };
     if (sysTexts.length > 0) {
       payloadGemini.systemInstruction = { parts: [{ text: sysTexts.join('\n\n') }] };
@@ -437,6 +439,7 @@ export async function chamarLLMCompativelOpenAI(options: {
         model: modeloPrimario,
         apiKey,
         messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}),
         tools: options.tools,
         temperature: options.temperature,
         skipProviders: ['gemini']
@@ -456,6 +459,7 @@ export async function chamarLLMCompativelOpenAI(options: {
         model: creds.model || options.model || '',
         apiKey,
         messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}),
         tools: options.tools,
         temperature: options.temperature,
         skipProviders: [provider]
@@ -496,7 +500,8 @@ export async function chamarLLMCompativelOpenAI(options: {
   for (const modelo of modelosCandidatos) {
     if (!modelo) continue;
     try {
-      const payload: any = { model: modelo, messages: options.messages };
+      const payload: any = { model: modelo, messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}),};
       const semTemperatura = /^(o1|o3|o4|gpt-5)/i.test(modelo) || /deepseek-reasoner|\br1\b/i.test(modelo);
       const semTools = modelo === 'deepseek-reasoner';
 
@@ -535,6 +540,7 @@ export async function chamarLLMCompativelOpenAI(options: {
             model: modelo,
             apiKey,
             messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}),
             tools: options.tools,
             temperature: options.temperature,
             skipProviders: [provider]
@@ -571,7 +577,8 @@ export async function chamarLLMCompativelOpenAI(options: {
     if (groqBackupKey) {
       try {
         const groqClient = new OpenAI({ apiKey: groqBackupKey, baseURL: 'https://api.groq.com/openai/v1', timeout: 20000, maxRetries: 0 });
-        const backupPayload: any = { model: 'openai/gpt-oss-20b', messages: options.messages, temperature: options.temperature ?? 0.2 };
+        const backupPayload: any = { model: 'openai/gpt-oss-20b', messages: options.messages,
+        ...(options.maxTokens && options.maxTokens > 0 ? { max_tokens: options.maxTokens } : {}), temperature: options.temperature ?? 0.2 };
         if (options.tools && options.tools.length > 0) {
           backupPayload.tools = options.tools;
           backupPayload.tool_choice = 'auto';
