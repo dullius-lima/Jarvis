@@ -20,6 +20,7 @@ import java.util.Locale;
 
 public class JarvisUiController {
     private static Context appCtx;
+    private static volatile boolean torchState = false;
     private static String norm(String s) {
         if (s == null) return "";
         return Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
@@ -79,7 +80,9 @@ public class JarvisUiController {
           postAck(ctx, reqId, "ERR:Número de telefone insuficiente para abrir conversa direta.");
           return;
         }
-        Intent wi = new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=" + phone));
+        String msgTxt = obj.optString("text", "").trim();
+                String waUrl = "https://api.whatsapp.com/send?phone=" + phone + (msgTxt.isEmpty() ? "" : "&text=" + Uri.encode(msgTxt));
+                Intent wi = new Intent(Intent.ACTION_VIEW, Uri.parse(waUrl));
         wi.setPackage("com.whatsapp");
         wi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -147,10 +150,10 @@ public class JarvisUiController {
                 return;
             }
             new Thread(() -> {
-                try { Thread.sleep(1800); } catch (Exception ignored) {}
+                waitAppReady(acc, 2200);
                 JarvisAccessibilityService liveAcc = JarvisAccessibilityService.instance;
                 if (liveAcc == null) {
-                    postAck(ctx, reqId, "ACK:Abri " + app + ", mas a Acessibilidade do JARVIS Core está desativada.");
+                    postAck(ctx, reqId, "ERR:Abri " + app + ", mas a Acessibilidade do JARVIS Core está desativada.");
                     return;
                 }
                 String screenTxt = liveAcc.readScreenText();
@@ -171,10 +174,10 @@ public class JarvisUiController {
                 return;
             }
             new Thread(() -> {
-                try { Thread.sleep(1600); } catch (Exception ignored) {}
+                waitAppReady(acc, 2000);
                 JarvisAccessibilityService liveAcc = JarvisAccessibilityService.instance;
                 boolean ok = (liveAcc != null && liveAcc.inputTextAndSearch(txt, true));
-                postAck(ctx, reqId, ok ? "ACK:Abri " + app + " e pesquisei por '" + txt + "'." : "ACK:Abri " + app + ", mas a barra de pesquisa não respondeu para '" + txt + "'.");
+                postAck(ctx, reqId, ok ? "ACK:Abri " + app + " e pesquisei por '" + txt + "'." : "ERR:Abri " + app + ", mas a barra de pesquisa não respondeu para '" + txt + "'.");
             }).start();
             return;
         }
@@ -190,7 +193,7 @@ public class JarvisUiController {
         }
 
         if (acc == null) {
-            postAck(ctx, reqId, "ACK:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
+            postAck(ctx, reqId, "ERR:A Acessibilidade do JARVIS está desativada neste aparelho. Ative em Configurações > Acessibilidade > JARVIS Core.");
             return;
         }
 
@@ -201,14 +204,20 @@ public class JarvisUiController {
         if ("click_text".equals(action)) {
             String target = obj.optString("text", "");
             boolean ok = acc.clickByText(target);
-            postAck(ctx, reqId, ok ? "ACK:Cliquei em " + target + "." : "ACK:Não encontrei '" + target + "' clicável na tela.");
+            postAck(ctx, reqId, ok ? "ACK:Cliquei em " + target + "." : "ERR:Não encontrei '" + target + "' clicável na tela.");
+            return;
+        }
+        if ("click_index".equals(action)) {
+            int idx = obj.optInt("index", 1);
+            boolean ok = acc.clickByIndex(idx);
+            postAck(ctx, reqId, ok ? "ACK:Cliquei no elemento #" + idx + "." : "ERR:Índice #" + idx + " não disponível; execute read_screen antes.");
             return;
         }
         if ("tap_percent".equals(action)) {
             float x = (float) obj.optDouble("xPct", 50.0);
             float y = (float) obj.optDouble("yPct", 50.0);
             boolean ok = acc.tapPercent(x, y);
-            postAck(ctx, reqId, ok ? "ACK:Toque executado." : "ACK:Falha ao tocar na coordenada.");
+            postAck(ctx, reqId, ok ? "ACK:Toque executado." : "ERR:Falha ao tocar na coordenada.");
             return;
         }
         if ("scroll".equals(action)) {
@@ -220,7 +229,7 @@ public class JarvisUiController {
             String txt = obj.optString("text", "");
             boolean submit = "type_and_search".equals(action);
             boolean ok = acc.inputText(txt, submit);
-            postAck(ctx, reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ACK:Nenhum campo editável encontrado na tela.");
+            postAck(ctx, reqId, ok ? "ACK:Texto '" + txt + "' inserido." : "ERR:Nenhum campo editável encontrado na tela.");
             return;
         }
         if ("global".equals(action)) {
@@ -286,6 +295,24 @@ public class JarvisUiController {
 
 
 
+
+    private static void waitAppReady(JarvisAccessibilityService acc, long maxMs) {
+        String prevPkg = (acc != null) ? acc.getActiveForegroundPackage() : "";
+        long deadline = System.currentTimeMillis() + maxMs;
+        try { Thread.sleep(350); } catch (Exception ignored) {}
+        while (System.currentTimeMillis() < deadline) {
+            JarvisAccessibilityService live = JarvisAccessibilityService.instance;
+            if (live != null) {
+                String cur = live.getActiveForegroundPackage();
+                if (cur != null && !cur.isEmpty() && !cur.equals(prevPkg) && !"com.matheus.jarvis".equals(cur)) {
+                    try { Thread.sleep(300); } catch (Exception ignored) {}
+                    return;
+                }
+            }
+            try { Thread.sleep(180); } catch (Exception ignored) {}
+        }
+    }
+
     private static void postAck(String requestId, String payload) {
         postAck(appCtx, requestId, payload);
     }
@@ -293,6 +320,13 @@ public class JarvisUiController {
     private static void postAck(Context ctx, String requestId, String payload) {
         if (requestId == null || requestId.isEmpty()) return;
         final Context useCtx = (ctx != null) ? ctx.getApplicationContext() : appCtx;
+        try {
+            JSONObject wsAck = new JSONObject();
+            wsAck.put("type", "ui_ack");
+            wsAck.put("requestId", requestId);
+            wsAck.put("result", payload);
+            if (DeviceCommandExecutor.sendWsJson(wsAck)) return;
+        } catch (Exception ignored) {}
         new Thread(() -> {
             try {
                 String devId = "phone_galaxy_s25_2591";

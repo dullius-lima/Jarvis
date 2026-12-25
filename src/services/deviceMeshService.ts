@@ -38,6 +38,7 @@ interface DeviceSession {
   ws: WebSocket;
   connectedAt: string;
   apps: Array<{ name: string; packageName: string }>;
+  capabilities: string[];
 }
 
 const connectedDevices = new Map<string, DeviceSession>();
@@ -126,7 +127,8 @@ export function attachDeviceMeshWebSocket(wss: WebSocketServer) {
             platform: String(msg.platform || authDev.platform || 'android'),
             ws,
             connectedAt: new Date().toISOString(),
-            apps: deviceAppsRegistry.get(registeredId) || []
+            apps: deviceAppsRegistry.get(registeredId) || [],
+            capabilities: Array.isArray(msg.capabilities) ? msg.capabilities.map((c: any) => String(c)) : (authDev.device_type === 'pc' ? ['ui', 'files', 'media', 'volume', 'screen'] : authDev.device_type === 'tv' ? ['ui', 'dpad', 'media', 'volume'] : ['ui', 'camera', 'screen', 'media'])
           });
           ws.send(JSON.stringify({ type: 'device_auth_status', status: 'approved', deviceId: registeredId, customName: authDev.custom_name }));
           console.log(`📡 [DeviceMesh] Nó online: ${authDev.custom_name} (${registeredId} | ${authDev.device_type})`);
@@ -482,7 +484,7 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
 
   app.get('/api/v1/device/mesh-status', async (req: Request, res: Response) => {
     if (!(await isAuthorizedDeviceOrAdmin(req))) return res.status(401).json({ success: false, error: 'Não autorizado' });
-    const list = Array.from(connectedDevices.values()).map((d) => ({ deviceId: d.deviceId, customName: d.customName, deviceType: d.deviceType, platform: d.platform, connectedAt: d.connectedAt, appsCount: d.apps.length }));
+    const list = Array.from(connectedDevices.values()).map((d) => ({ deviceId: d.deviceId, customName: d.customName, deviceType: d.deviceType, platform: d.platform, connectedAt: d.connectedAt, appsCount: d.apps.length, capabilities: d.capabilities || [] }));
     return res.json({ success: true, devices: list });
   });
 

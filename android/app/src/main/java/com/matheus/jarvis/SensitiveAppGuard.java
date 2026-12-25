@@ -70,6 +70,11 @@ public final class SensitiveAppGuard {
         return isProtectedNow();
     }
 
+    public static void clearOnScreenOff() {
+        protectedPackageActive = false;
+        passwordFieldVisible = false;
+    }
+
     public static boolean isProtectedNow() {
         return protectedPackageActive || passwordFieldVisible;
     }

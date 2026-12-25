@@ -70,6 +70,32 @@ public class JarvisSensoryHelper {
         });
     }
 
+    public static void stopAllSensory(Context ctx) {
+        liveArmed = false;
+        JarvisHeadlessCamera.cancelActiveCapture();
+        hideIdentificationPill();
+    }
+
+    private static void notifyServerStopAsync(Context ctx) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("https://163.176.111.18/api/v1/sensory/stop").openConnection();
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("x-device-id", JarvisDeviceIdentity.getDeviceId(app));
+                c.setRequestProperty("x-device-token", JarvisDeviceIdentity.getDeviceToken(app));
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(3000);
+                c.setDoOutput(true);
+                try (OutputStream os = c.getOutputStream()) { os.write("{}".getBytes("UTF-8")); }
+                c.getResponseCode();
+                c.disconnect();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
     public static void hideIdentificationPill() {
         liveArmed = false;
         new Handler(Looper.getMainLooper()).post(() -> {

@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo;
 import android.graphics.*;
 import android.media.*;
 import android.media.audiofx.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
@@ -32,6 +33,10 @@ public class JarvisVoiceService extends Service {
     private EdgeGlowView glowView;
     private TextToSpeech tts;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private BroadcastReceiver screenStateReceiver;
+    private volatile int lastOwnedRecSessionId = -1;
+    private volatile long lastOwnedRecReleasedAt = 0L;
     private volatile boolean ttsReady = false;
     private volatile boolean running = true;
     private volatile boolean isSpeaking = false;
@@ -94,6 +99,7 @@ public class JarvisVoiceService extends Service {
         activeAec = null;
         AudioRecord r = activeRecRef;
         activeRecRef = null;
+        if (currentRecSessionId > 0) { lastOwnedRecSessionId = currentRecSessionId; lastOwnedRecReleasedAt = System.currentTimeMillis(); }
         currentRecSessionId = -1;
         if (r != null) {
             try { r.stop(); } catch (Exception ignored) {}
@@ -116,7 +122,8 @@ public class JarvisVoiceService extends Service {
 
     private boolean isExternalMicBusyNow() {
         long now = System.currentTimeMillis();
-        if (otherAppUsingMic || now < otherAppMicReleaseUntil || now < externalMicPauseUntil) return true;
+        if (now < otherAppMicReleaseUntil || now < externalMicPauseUntil) return true;
+        if (otherAppUsingMic) { otherAppUsingMic = false; }
         try {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (am != null) {
@@ -128,7 +135,8 @@ public class JarvisVoiceService extends Service {
                     List<AudioRecordingConfiguration> configs = am.getActiveRecordingConfigurations();
                     if (configs != null) {
                         for (AudioRecordingConfiguration cfg : configs) {
-                            if (cfg.getClientAudioSessionId() != currentRecSessionId) {
+                            int _sid = cfg.getClientAudioSessionId();
+                    if (_sid != currentRecSessionId && !(_sid == lastOwnedRecSessionId && (System.currentTimeMillis() - lastOwnedRecReleasedAt) < 3500L)) {
                                 otherAppUsingMic = true;
                                 otherAppMicReleaseUntil = now + 4500L;
                                 return true;
@@ -175,6 +183,7 @@ public class JarvisVoiceService extends Service {
             instance.forceAwakeUntil = System.currentTimeMillis() + 9000L;
             instance.playChime(true);
             JarvisFloatingOrbManager.setOrbState("active");
+            JarvisLockWakeActivity.showIfScreenOffOrLocked(instance, "Ouvindo...");
         }
     }
 
@@ -184,6 +193,7 @@ public class JarvisVoiceService extends Service {
             instance.forceAwakeUntil = 0L;
             instance.continuousUntil = 0L;
             instance.hideGlow();
+            JarvisLockWakeActivity.dismissIfOpen();
         }
     }
 
@@ -254,7 +264,7 @@ public class JarvisVoiceService extends Service {
             .build();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(101, n, (Build.VERSION.SDK_INT >= 34 ? (ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) : ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE));
+            startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         } else {
             startForeground(101, n);
         }
@@ -264,6 +274,32 @@ public class JarvisVoiceService extends Service {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:voice24h");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
+            try {
+                WifiManager wmNet = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wmNet != null) {
+                    int wMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wmNet.createWifiLock(wMode, "jarvis:wifi24h");
+                    wifiLock.setReferenceCounted(false);
+                    wifiLock.acquire();
+                }
+            } catch (Exception ignored) {}
+            try {
+                screenStateReceiver = new BroadcastReceiver() {
+                    @Override public void onReceive(Context c, Intent i) {
+                        if (i != null && Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                            SensitiveAppGuard.clearOnScreenOff();
+                            if (System.currentTimeMillis() >= otherAppMicReleaseUntil) otherAppUsingMic = false;
+                            try { if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(); } catch (Exception ignored) {}
+                            try { if (wifiLock != null && !wifiLock.isHeld()) wifiLock.acquire(); } catch (Exception ignored) {}
+                        }
+                    }
+                };
+                IntentFilter sf = new IntentFilter();
+                sf.addAction(Intent.ACTION_SCREEN_OFF);
+                sf.addAction(Intent.ACTION_SCREEN_ON);
+                if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenStateReceiver, sf, Context.RECEIVER_NOT_EXPORTED);
+                else registerReceiver(screenStateReceiver, sf);
+            } catch (Exception ignored) {}
         } catch (Exception ignored) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -276,7 +312,8 @@ public class JarvisVoiceService extends Service {
                             boolean extActive = false;
                             if (configs != null) {
                                 for (AudioRecordingConfiguration cfg : configs) {
-                                    if (cfg.getClientAudioSessionId() != currentRecSessionId) {
+                                    int _sid = cfg.getClientAudioSessionId();
+                    if (_sid != currentRecSessionId && !(_sid == lastOwnedRecSessionId && (System.currentTimeMillis() - lastOwnedRecReleasedAt) < 3500L)) {
                                         extActive = true;
                                         break;
                                     }
@@ -390,6 +427,10 @@ public class JarvisVoiceService extends Service {
         if (userPausedMic) return false;
         if (isExternalMicBusyNow()) return false;
         if (!JarvisDeviceIdentity.isPaired(this)) return false;
+        PowerManager pmTmp = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pmTmp != null && !pmTmp.isInteractive() && SensitiveAppGuard.isProtectedNow()) {
+            SensitiveAppGuard.clearOnScreenOff();
+        }
         if (SensitiveAppGuard.isProtectedNow()) return false;
         if (MainActivity.isAppInForeground) return false;
         if (isSpeaking && (owwDetector == null || !owwDetector.isReady())) return false;
@@ -415,6 +456,7 @@ public class JarvisVoiceService extends Service {
         double hpPrevIn = 0.0, hpPrevOut = 0.0, lpPrevOut = 0.0;
         ArrayDeque<byte[]> preRoll = new ArrayDeque<>();
         int consecutiveSpeechChunks = 0;
+        int zeroRmsStreak = 0;
 
         while (running) {
             if (!canListenNow()) {
@@ -487,6 +529,17 @@ public class JarvisVoiceService extends Service {
                 boolean phoneMediaActive = (amCheck != null && amCheck.isMusicActive());
 
                 double rms = Math.sqrt((double) rawSq / n);
+                if (rms < 0.5) {
+                    if (++zeroRmsStreak >= 25) {
+                        zeroRmsStreak = 0;
+                        releaseActiveRecorderImmediate();
+                        rec = null;
+                        Thread.sleep(300L);
+                        continue;
+                    }
+                } else {
+                    zeroRmsStreak = 0;
+                }
                 double baseThresh = Math.max(75.0, 185.0 / Math.max(0.6, prefSensitivity));
                 double threshold = Math.max(baseThresh, Math.min(noiseFloor, 240.0) * 1.55);
                 boolean forced = System.currentTimeMillis() < forceAwakeUntil || System.currentTimeMillis() < continuousUntil;
@@ -495,17 +548,21 @@ public class JarvisVoiceService extends Service {
                         ? owwDetector.processPcm16(filteredShorts, n, phoneMediaActive ? 0.56f : 0.42f)
                         : -1f;
 
+                PowerManager pmLoop = (PowerManager) getSystemService(POWER_SERVICE);
+                boolean isScreenOffNow = (pmLoop != null && !pmLoop.isInteractive());
                 boolean localWakeHit = phoneMediaActive
-                        ? (owwScore >= 0.60f && rms >= threshold * 1.35)
-                        : (owwScore >= 0.45f && rms >= threshold);
+                    ? (owwScore >= 0.60f && rms >= threshold * 1.35)
+                    : (owwScore >= (isScreenOffNow ? 0.34f : 0.45f) && rms >= threshold);
                 if (rms >= threshold) consecutiveSpeechChunks++;
+                else if (isScreenOffNow && consecutiveSpeechChunks > 0 && rms >= threshold * 0.65) { /* tolera pausa entre silabas */ }
                 else consecutiveSpeechChunks = 0;
 
                 boolean owwOnline = (owwDetector != null && owwDetector.isReady());
-                // Se o próprio celular está tocando mídia, bloqueia disparo cego por volume
-                boolean sustainedSpeech = !phoneMediaActive && (owwOnline
+                boolean sustainedSpeech = !phoneMediaActive && (isScreenOffNow
+                    ? (consecutiveSpeechChunks >= 3 && rms >= threshold * 1.20)
+                    : (owwOnline
                         ? (consecutiveSpeechChunks >= 5 && rms >= threshold * 1.55)
-                        : (consecutiveSpeechChunks >= 3));
+                        : (consecutiveSpeechChunks >= 3)));
 
                 if (!forced && !localWakeHit && !sustainedSpeech) {
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
@@ -517,6 +574,7 @@ public class JarvisVoiceService extends Service {
                 if (localWakeHit && !forced) {
                     playChime(true);
                     JarvisFloatingOrbManager.setOrbState("active");
+                    JarvisLockWakeActivity.showIfScreenOffOrLocked(this, "Ouvindo...");
                 }
 
                 ByteArrayOutputStream utterance = new ByteArrayOutputStream();
@@ -618,6 +676,7 @@ public class JarvisVoiceService extends Service {
 
             updateNotifStatus(transcript.isEmpty() ? "🎙️ Ouvindo 'Jarvis'..." : "👂 Ouviu: " + transcript);
             if (!woke && reply.isEmpty()) { JarvisFloatingOrbManager.setOrbState("idle"); return; }
+            JarvisLockWakeActivity.showIfScreenOffOrLocked(this, reply.isEmpty() ? "Ouvindo..." : "Respondendo...");
             forceAwakeUntil = 0L;
 
             if (transcript.toLowerCase().matches(".*(obrigado|pode descansar|encerrar|tchau).*")) {
@@ -708,6 +767,7 @@ public class JarvisVoiceService extends Service {
         isSpeaking = true;
         requestAudioDucking(true);
         JarvisFloatingOrbManager.setOrbState("active");
+        JarvisLockWakeActivity.updateStatusIfVisible("Respondendo...");
 
         final File END_SENTINEL = new File("__JARVIS_END__");
         final java.util.concurrent.LinkedBlockingQueue<File> audioQueue = new java.util.concurrent.LinkedBlockingQueue<>();
@@ -767,6 +827,7 @@ public class JarvisVoiceService extends Service {
                     final MediaPlayer[] mpRef = new MediaPlayer[1];
                     try {
                         MediaPlayer mp = new MediaPlayer();
+                        mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
                         mpRef[0] = mp;
                         activeBargeInPlayer = mp;
                         mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -1024,6 +1085,8 @@ public class JarvisVoiceService extends Service {
             try { AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE); if (am != null) am.unregisterAudioRecordingCallback(recordingCallback); } catch (Exception ignored) {}
         }
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
+        try { if (screenStateReceiver != null) { unregisterReceiver(screenStateReceiver); screenStateReceiver = null; } } catch (Exception ignored) {}
         JarvisFloatingOrbManager.setOrbState("idle");
         if (tts != null) tts.shutdown();
         JarvisFloatingOrbManager.detach();

@@ -11,7 +11,6 @@ backups_prefs/
 .backup_*
 .backups_ui/
 user_preferences.json
-data/
 data/vision_snapshots/
 *.pt
 *.bak
@@ -26,3 +25,4 @@ android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
+data/

@@ -118,6 +118,7 @@ public class JarvisFloatingOrbManager {
     }
     new Handler(Looper.getMainLooper()).post(() -> {
       if (orbView != null) orbView.invalidate();
+            if ("idle".equals(orbState)) JarvisLockWakeActivity.dismissIfOpen();
     });
   }
 

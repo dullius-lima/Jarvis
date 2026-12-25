@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -80,6 +81,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".JarvisLockWakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".JarvisVoiceInteractionService"
             android:label="JARVIS Core"
@@ -115,7 +125,7 @@
         <service
             android:name=".JarvisVoiceService"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera|location" />
+            android:foregroundServiceType="microphone|location" />
 
         <service
             android:name=".JarvisAccessibilityService"

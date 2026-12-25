@@ -33,6 +33,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +45,7 @@ public class DeviceCommandExecutor {
     private static volatile Socket activeSocket;
     private static volatile boolean connecting = false;
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private static final ExecutorService cmdPool = Executors.newCachedThreadPool();
     private static volatile boolean started = false;
     private static volatile String currentDeviceId = "galaxy_s25";
 
@@ -114,6 +116,7 @@ public class DeviceCommandExecutor {
                 reg.put("deviceToken", devToken);
                 reg.put("deviceType", JarvisDeviceIdentity.getDeviceType(ctx));
                 reg.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
+                    reg.put("capabilities", new JSONArray(java.util.Arrays.asList("ui", "camera", "screen", "files", "media", "torch", "volume", "deeplinks")));
                 sendWsFrame(out, 0x1, reg.toString().getBytes(StandardCharsets.UTF_8));
 
                 DataInputStream dis = new DataInputStream(in);
@@ -142,6 +145,17 @@ public class DeviceCommandExecutor {
                 if (sock != null) try { sock.close(); } catch (Exception ignored) {}
             }
         }).start();
+    }
+
+    public static boolean sendWsJson(JSONObject obj) {
+        try {
+            Socket sk = activeSocket;
+            if (sk == null || !sk.isConnected() || sk.isClosed() || obj == null) return false;
+            sendWsFrame(sk.getOutputStream(), 0x1, obj.toString().getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static synchronized void sendWsFrame(OutputStream out, int op, byte[] data) throws Exception {
@@ -180,7 +194,7 @@ public class DeviceCommandExecutor {
                 return;
             }
             if ("STOP_SENSORY".equals(obj.optString("type"))) {
-                JarvisSensoryHelper.hideIdentificationPill();
+                JarvisSensoryHelper.stopAllSensory(ctx);
                 return;
             }
             if ("JARVIS_ALERT".equals(obj.optString("type")) || "proactive_alert".equals(obj.optString("type"))) {
@@ -200,13 +214,13 @@ public class DeviceCommandExecutor {
                     return;
                 }
                 if ("UI_CONTROL".equals(obj.optString("type"))) {
-                if (SensitiveAppGuard.isProtectedNow()) return;
-                JarvisUiController.execute(ctx, obj);
+                final Context appC = ctx.getApplicationContext();
+                cmdPool.execute(() -> JarvisUiController.execute(appC, obj));
                 return;
             }
             if ("CAPTURE_SENSORY".equals(obj.optString("type")) || "CAPTURE_SENSORY".equals(obj.optString("action"))) {
-                if (SensitiveAppGuard.isProtectedNow()) return;
-                JarvisSensoryHelper.handleCaptureRequest(ctx, currentDeviceId, obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"), obj.optBoolean("keepArmed", false), obj.optBoolean("allowContacts", false));
+                final Context appC = ctx.getApplicationContext();
+                cmdPool.execute(() -> JarvisSensoryHelper.handleCaptureRequest(appC, currentDeviceId, obj.optString("requestId"), obj.optString("modality", "camera"), obj.optString("facing", "front"), obj.optBoolean("keepArmed", false), obj.optBoolean("allowContacts", false)));
                 return;
             }
 

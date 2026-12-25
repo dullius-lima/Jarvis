@@ -123,6 +123,37 @@ async function despacharHomeAssistantUniversal(
     return { status: 'error', message: 'Nenhuma entidade acionavel do Home Assistant identificada.' };
   }
 
+  // 2B. Validacao real das entidades no HA (evita falso HTTP 200 para IDs inexistentes ou unavailable)
+  try {
+    const respCheck = await fetch(`${baseUrl}/api/states`, { method: 'GET', headers, signal: AbortSignal.timeout(8000) });
+    if (respCheck.ok) {
+      const listaAtual: any[] = await respCheck.json().catch(() => []);
+      if (Array.isArray(listaAtual) && listaAtual.length > 0) {
+        const mapaAtual = new Map<string, any>(listaAtual.map((st) => [String(st.entity_id || '').toLowerCase(), st]));
+        const invalidas = entidadesAlvo.filter((id) => !mapaAtual.has(id.toLowerCase()));
+        if (invalidas.length > 0) {
+          const sugestoes = listaAtual
+            .filter((st) => /^(climate|light|switch|fan|cover|vacuum)\./.test(String(st.entity_id || '')))
+            .map((st) => ({ entity_id: st.entity_id, name: st.attributes?.friendly_name || st.entity_id, state: st.state }));
+          return {
+            status: 'error',
+            error: `Entidade(s) inexistente(s) no Home Assistant: ${invalidas.join(', ')}. Use o entity_id real da lista abaixo.`,
+            invalid_entities: invalidas,
+            available_devices: sugestoes.slice(0, 40)
+          };
+        }
+        const indisponiveis = entidadesAlvo.filter((id) => String(mapaAtual.get(id.toLowerCase())?.state || '').toLowerCase() === 'unavailable');
+        if (indisponiveis.length === entidadesAlvo.length) {
+          return {
+            status: 'error',
+            error: `Dispositivo(s) offline (unavailable) no Home Assistant: ${indisponiveis.join(', ')}.`,
+            unavailable_entities: indisponiveis
+          };
+        }
+      }
+    }
+  } catch {}
+
   // 3. RESOLUCAO DINAMICA DE DOMINIO E SERVICO
   const primeiraEntidade = entidadesAlvo[0] || '';
   const dominioDaEntidade = primeiraEntidade.includes('.') ? primeiraEntidade.split('.')[0] : 'homeassistant';

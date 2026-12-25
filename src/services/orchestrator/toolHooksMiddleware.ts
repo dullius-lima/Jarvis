@@ -282,7 +282,8 @@ export function runPostToolUseHooks(input: PostToolHookInput): any {
 
   // 2. Poda inteligente de payloads gigantes
   const _cleanVal = stripJsonNoise(safeVal);
-  const { value: prunedVal, truncated, originalChars } = prunePayload(_cleanVal, MAX_POST_TOOL_CHARS);
+  const _effectiveMax = /(detector|sensor|estado|state|home_assistant)/i.test(tool) ? Math.max(MAX_POST_TOOL_CHARS, 8000) : MAX_POST_TOOL_CHARS;
+  const { value: prunedVal, truncated, originalChars } = prunePayload(_cleanVal, _effectiveMax);
   if (truncated) {
     console.log(`✂️ [PostToolHook] Saida de ${tool} podada (${originalChars} -> <=${MAX_POST_TOOL_CHARS} chars)`);
   }
