@@ -1205,10 +1205,10 @@ function readLocalSensorPrefs(): any {
     const assetsPrefsPath = path.join(process.cwd(), 'assets', 'user_preferences.json');
     const prefsPath = fs.existsSync(assetsPrefsPath) ? assetsPrefsPath : path.join(process.cwd(), 'user_preferences.json');
     if (fs.existsSync(prefsPath)) {
-      return JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
+      return { ...DEFAULT_USER_PREFS, ...JSON.parse(fs.readFileSync(prefsPath, 'utf-8')) };
     }
   } catch {}
-  return {};
+  return { ...DEFAULT_USER_PREFS };
 }
 
 async function listAllWearableRecords(): Promise<any[]> {

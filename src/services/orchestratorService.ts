@@ -1,4 +1,5 @@
 import { tryHandleDeviceLocationPrompt } from './deviceLocationService.js';
+import { handleUniversalBioAndDeviceFastPath, executeBioAndDeviceBrainTool } from './universalWearableEngine.js';
 import { tryHandlePersonalAssistantFastPath, getDrivingModeInstruction } from "./personalAssistantService.js";
 import { extractOrganicMemoryPostTurn, maybeRefreshSessionSummary } from "./organicMemoryService.js";
 import { recordTrainingTurn } from "./trainingDatasetService.js";
@@ -250,7 +251,34 @@ export async function processarExecucaoWorkflow(
     return { success: true, triggeredSuccess: true, agent: 'JARVIS (Biometria Visual 512D)', agentId: 'jarvis_visual_bio', nodeType: 'core', executedTools: ['jarvis_visual_memory'], response: msgFam, executionTimeMs: Date.now() - inicioExecucao, data: null as any };
   }
 
-  const uiRes = await tryHandleUiControlCommand(userPrompt, originDev);
+  const bioFast = await handleUniversalBioAndDeviceFastPath(userPrompt, originDev, activeSpeakerName).catch(() => ({ handled: false } as any));
+    if (bioFast?.handled && bioFast.response) {
+      const _respBio: any = {
+        success: true,
+        triggeredSuccess: true,
+        agent: bioFast.agent || 'JARVIS (Bio-Monitor & Dispositivos)',
+        agentId: 'jarvis_bio_devices',
+        nodeType: 'code',
+        executedTools: bioFast.tool ? [bioFast.tool] : ['consultar_biometria_e_dispositivos'],
+        executionTrace: [{ step: 1, kind: 'tool', slug: 'consultar_biometria_e_dispositivos', name: bioFast.agent || 'Bio-Monitor & Dispositivos', parentSlug: 'jarvis_core', status: 'ok' }],
+        rotaCompleta: `🧠 JARVIS ➔ ⚡ ${bioFast.agent || 'Bio-Monitor & Dispositivos'}`,
+        pipelineBranches: [],
+        memoryStored: true,
+        identity: activeSpeakerName,
+        sessionId,
+        response: bioFast.response,
+        executionTimeMs: Date.now() - inicioExecucao,
+        data: null as any
+      };
+      _respBio.data = { ..._respBio };
+      pool.query(`INSERT INTO jarvis_chat_memory (session_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3);`, [sessionId, userPrompt, bioFast.response]).catch(() => {});
+      return _respBio;
+    }
+    if (bioFast?.bioContextTag) {
+      metadadosTurno.push(bioFast.bioContextTag);
+    }
+
+    const uiRes = await tryHandleUiControlCommand(userPrompt, originDev);
   if (uiRes && uiRes.handled) {
     return { success: true, triggeredSuccess: true, agent: 'JARVIS (Controle de Tela & Cursor)', agentId: 'jarvis_ui_control', nodeType: 'core', executedTools: ['ui_control'], response: uiRes.response, executionTimeMs: Date.now() - inicioExecucao, data: null as any };
   }
@@ -427,7 +455,7 @@ export async function processarExecucaoWorkflow(
             type: 'object',
             properties: {
               dispositivo: { type: 'string', enum: ['galaxy_s25', 'tv_sala', 'pc_windows', 'galaxy_watch'], description: 'Dispositivo alvo.' },
-              acao: { type: 'string', enum: ['open_app', 'open_url', 'organize_folder', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file', 'set_alarm', 'set_timer', 'open_whatsapp_chat'], description: 'Ação a executar na tela ou armazenamento.' },
+              acao: { type: 'string', enum: ['open_app', 'open_url', 'organize_folder', 'read_screen', 'click_text', 'type_text', 'type_and_search', 'scroll', 'global', 'search_files', 'open_file', 'set_alarm', 'set_timer', 'open_whatsapp_chat', 'check_vitals'], description: 'Ação a executar na tela ou armazenamento.' },
               valor: { type: 'string', description: 'Nome do app, texto para clicar/digitar, direção (up/down/left/right), tecla (back/home), termo de busca de arquivo ou caminho completo do arquivo.' }
             },
             required: ['acao']
@@ -437,6 +465,25 @@ export async function processarExecucaoWorkflow(
     }
 
     // 3.1 Aprendizado unificado via gerenciar_memoria_cognitiva e update_persona_and_behavior
+    const _ehDemandaBioOuStatus = /\b(batimento|bpm|frequ[eê]ncia|sinais|bateria|rel[oó]gio|watch|passos|spo2|press[aã]o|glicemia|sono|[aá]gua|sa[uú]de|health|hrv|dispositivo|online|conectado)\b/i.test(userPrompt);
+    if (_ehDemandaBioOuStatus && !dadosContexto.tools.some((t: any) => t.function?.name === 'consultar_biometria_e_dispositivos')) {
+      dadosContexto.tools.push({
+        type: 'function',
+        function: {
+          name: 'consultar_biometria_e_dispositivos',
+          description: 'Lê diretamente do banco de telemetria e da malha /ws os sinais vitais reais (BPM, passos, calorias, sono, água, pressão, SpO2, HRV), a bateria e o status online do relógio/celular, ou dispara medição óptica ao vivo no relógio. USE SEMPRE ESTA FERRAMENTA para saúde e bateria — NUNCA use WebMCP nem leitura de tela.',
+          parameters: {
+            type: 'object',
+            properties: {
+              acao: { type: 'string', enum: ['resumo_saude', 'checar_relogio_ao_vivo', 'status_dispositivos', 'sincronizar_health_connect'], description: 'Ação de telemetria desejada.' },
+              pessoa: { type: 'string', description: 'Nome da pessoa (padrão Matheus).' }
+            },
+            required: ['acao']
+          }
+        }
+      });
+    }
+
     const promptSistemaBlindado = `${dadosContexto.promptSistemaCompleto}`;
 
     const _ctxDinamicoTurno = String((dadosContexto as any).contextoDinamicoTurno || '').trim();
@@ -679,7 +726,33 @@ export async function processarExecucaoWorkflow(
         _parciais5.push(textoRespostaFinal);
         textoRespostaFinal = _parciais5.join('\n\n');
       }
-      const _otherCalls = mensagemEscolha.tool_calls.filter((tc: any) => !['controlar_dispositivo', 'salvar_memoria_permanente'].includes(sanitizeToolName(tc.function?.name)));
+      const callBioDev = mensagemEscolha.tool_calls.find(
+        (tc: any) => sanitizeToolName(tc.function?.name) === 'consultar_biometria_e_dispositivos'
+      );
+      if (callBioDev) {
+        let bArgs: any = {};
+        try { bArgs = JSON.parse(callBioDev.function?.arguments || '{}'); } catch {}
+        const bioOut = await executeBioAndDeviceBrainTool(bArgs);
+        executedTools.push('consultar_biometria_e_dispositivos');
+        triggeredAgentName = 'JARVIS (Bio-Monitor & Dispositivos)';
+        triggeredAgentId = 'jarvis_bio_devices';
+        triggeredNodeType = 'api';
+        const synthBio: any = await callOpenAICompatibleLLM({
+          provider: dadosContexto.configuracaoCerebro.provider,
+          model: dadosContexto.configuracaoCerebro.model,
+          apiKey: dadosContexto.configuracaoCerebro.api_key,
+          baseUrl: dadosContexto.configuracaoCerebro.base_url,
+          messages: [
+            { role: 'system', content: 'Você é o JARVIS. Responda de forma clara, objetiva e natural em português usando exclusivamente os dados reais de telemetria/dispositivos retornados. Nunca mencione WebMCP nem Acessibilidade de tela.' },
+            { role: 'user', content: `Pedido: "${userPrompt}"\nDados reais: ${JSON.stringify(bioOut)}` }
+          ],
+          temperature: 0.2
+        });
+        const bioTxt = synthBio?.choices?.[0]?.message?.content?.trim() || bioOut.mensagem || bioOut.summaryText || 'Telemetria consultada.';
+        _parciais5.push(bioTxt);
+        textoRespostaFinal = _parciais5.join('\n\n');
+      }
+      const _otherCalls = mensagemEscolha.tool_calls.filter((tc: any) => !['controlar_dispositivo', 'salvar_memoria_permanente', 'consultar_biometria_e_dispositivos'].includes(sanitizeToolName(tc.function?.name)));
       if (_otherCalls.length > 0) {
         for (const tc of _otherCalls) {
           const rawName = tc.function?.name || '';
@@ -1180,7 +1253,7 @@ export async function processarExecucaoWorkflowComCache(
     lastCacheHitBySession.delete(sessionId);
     console.log(`🧹 [Cache Semântico] Rota invalidada por feedback negativo: ${_lastHit.slug}`);
   }
-  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela|qual\s+dispositivo|qual\s+aparelho|de\s+onde|neste\s+aparelho|nesse\s+aparelho|aqui)\b/i.test(userPrompt);
+  const ehMutacaoOuEstado = /\b(registr\w+|salv\w+|atualiz\w+|cri\w+|apag\w+|exclu\w+|lembr\w+|memoriz\w+|grafo|que horas|c[aâ]mera|tela|qual\s+dispositivo|qual\s+aparelho|de\s+onde|neste\s+aparelho|nesse\s+aparelho|aqui|batimento\w*|bpm|frequ[eê]ncia|sinais|bateria|rel[oó]gio|watch|passos|spo2|press[aã]o|glicemia|sono|[aá]gua|sa[uú]de|health|dispositivo\w*)\b/i.test(userPrompt);
   const temMidia = Boolean(sensoryInput?.audioBase64 || sensoryInput?.screenFrame || sensoryInput?.webcamFrame || sensoryInput?.sensorData?.audioBase64 || sensoryInput?.sensorData?.screenFrame || sensoryInput?.sensorData?.webcamFrame);
 
   const _hasCoord = /(?:,|;|\be\b|\btamb[eé]m\b|\bdepois\b|\bem\s+seguida\b|\bal[eé]m\s+disso\b)/i.test(userPrompt);

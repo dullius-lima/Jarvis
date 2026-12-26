@@ -1,3 +1,6 @@
+import { waitForSensoryAck } from './sensoryRouterService.js';
+import { sendToDeviceById } from './deviceMeshService.js';
+import { pool } from '../config/database.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -164,4 +167,364 @@ export function tryHandleWearablePeriodVoiceCommand(norm: string): { handled: bo
   }
 
   return { handled: false, response: '' };
+}
+
+// ==================== CONEXÃO DIRETA CÉREBRO ⇄ DISPOSITIVOS & BIO-TELEMETRIA (TODOS OS CANAIS) ====================
+function readMergedWearablePrefs(): Record<string, any> {
+  const defaults = {
+    sensors_master_enabled: true,
+    sensors_zero_token_queries: true,
+    sensors_inject_llm_context: false,
+    sensors_person_name: 'Matheus',
+    sensors_water_goal_ml: 2500,
+    sensors_steps_goal: 8000,
+    ...UNIVERSAL_WEARABLE_DEFAULTS
+  };
+  try {
+    const p1 = path.join(process.cwd(), 'assets', 'user_preferences.json');
+    const p2 = path.join(process.cwd(), 'user_preferences.json');
+    const fp = fs.existsSync(p1) ? p1 : (fs.existsSync(p2) ? p2 : '');
+    if (fp) return { ...defaults, ...JSON.parse(fs.readFileSync(fp, 'utf8')) };
+  } catch {}
+  return defaults;
+}
+
+function fmtHoraBR(iso?: string | null): string {
+  if (!iso) return 'sem horário';
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Campo_Grande',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(new Date(iso));
+  } catch {
+    return String(iso).slice(0, 16);
+  }
+}
+
+export async function getLiveDevicesAndVitalsSnapshot(personHint?: string): Promise<{
+  personName: string;
+  vitals: Record<string, any>;
+  recordedAt: string | null;
+  devices: Array<{
+    deviceId: string;
+    customName: string;
+    deviceType: string;
+    online: boolean;
+    batteryPct: number | null;
+    charging: boolean;
+    lastSyncAt: string | null;
+    bpm: number | null;
+    steps: number | null;
+  }>;
+  summaryText: string;
+}> {
+  const prefs = readMergedWearablePrefs();
+  const personName = String(personHint || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+  const sockets: Map<string, any> = (globalThis as any).__jarvisDeviceSockets || new Map();
+
+  const [devRes, sensRes, locRes] = await Promise.all([
+    pool.query(`SELECT device_id, custom_name, device_type, platform, status FROM jarvis_devices WHERE status = 'approved' ORDER BY is_primary DESC, custom_name ASC;`).catch(() => ({ rows: [] as any[] })),
+    pool.query(`SELECT event_id, document_data, created_at FROM dynamic_collections WHERE collection_name = 'wearable_sensors' ORDER BY created_at DESC LIMIT 30;`).catch(() => ({ rows: [] as any[] })),
+    pool.query(`SELECT DISTINCT ON (device_id) device_id, battery_level, recorded_at FROM device_locations ORDER BY device_id, recorded_at DESC;`).catch(() => ({ rows: [] as any[] }))
+  ]);
+
+  const locMap = new Map<string, any>();
+  for (const r of locRes.rows || []) locMap.set(String(r.device_id), r);
+
+  const sensorRecords = (sensRes.rows || []).map((r: any) => ({
+    ...(r.document_data || {}),
+    eventKey: r.event_id,
+    recordedAt: r.document_data?.recordedAt || r.created_at
+  }));
+
+  const vitals: Record<string, any> = {
+    heart_rate_bpm: null,
+    resting_hr_bpm: null,
+    spo2_pct: null,
+    hrv_ms: null,
+    blood_pressure_sys: null,
+    blood_pressure_dia: null,
+    temperature_c: null,
+    respiratory_rate: null,
+    glucose_mg_dl: null,
+    weight_kg: null,
+    steps_today: 0,
+    calories_kcal: 0,
+    sleep_hours: null,
+    water_ml: 0,
+    activity_type: 'Repouso',
+    battery_pct: null,
+    readiness_score: null
+  };
+
+  let latestRecordedAt: string | null = null;
+  const sensorByDevId = new Map<string, any>();
+  for (const rec of sensorRecords) {
+    const m = rec.metrics || {};
+    if (rec.deviceId && !sensorByDevId.has(String(rec.deviceId))) {
+      sensorByDevId.set(String(rec.deviceId), rec);
+    }
+    if (!latestRecordedAt && rec.recordedAt) latestRecordedAt = String(rec.recordedAt);
+    if (m.heart_rate_bpm != null && vitals.heart_rate_bpm == null) vitals.heart_rate_bpm = Number(m.heart_rate_bpm);
+    if (m.resting_hr_bpm != null && vitals.resting_hr_bpm == null) vitals.resting_hr_bpm = Number(m.resting_hr_bpm);
+    if (m.spo2_pct != null && vitals.spo2_pct == null) vitals.spo2_pct = Number(m.spo2_pct);
+    if (m.hrv_ms != null && vitals.hrv_ms == null) vitals.hrv_ms = Number(m.hrv_ms);
+    if (m.blood_pressure_sys != null && vitals.blood_pressure_sys == null) vitals.blood_pressure_sys = Number(m.blood_pressure_sys);
+    if (m.blood_pressure_dia != null && vitals.blood_pressure_dia == null) vitals.blood_pressure_dia = Number(m.blood_pressure_dia);
+    if (m.temperature_c != null && vitals.temperature_c == null) vitals.temperature_c = Number(m.temperature_c);
+    if (m.respiratory_rate != null && vitals.respiratory_rate == null) vitals.respiratory_rate = Number(m.respiratory_rate);
+    if (m.glucose_mg_dl != null && vitals.glucose_mg_dl == null) vitals.glucose_mg_dl = Number(m.glucose_mg_dl);
+    if (m.weight_kg != null && vitals.weight_kg == null) vitals.weight_kg = Number(m.weight_kg);
+    const st = Number(m.steps_today ?? 0);
+    if (st > vitals.steps_today) vitals.steps_today = st;
+    const kc = Number(m.calories_kcal ?? 0);
+    if (kc > vitals.calories_kcal) vitals.calories_kcal = kc;
+    if (m.sleep_hours != null && vitals.sleep_hours == null) vitals.sleep_hours = Number(m.sleep_hours);
+    if (m.water_ml != null) vitals.water_ml = Math.max(vitals.water_ml, Number(m.water_ml));
+    if (m.activity_type && vitals.activity_type === 'Repouso') vitals.activity_type = String(m.activity_type);
+    if (m.battery_pct != null && vitals.battery_pct == null && normalizeSourceCategory(rec.sourceType) === 'watch') {
+      vitals.battery_pct = Number(m.battery_pct);
+    }
+  }
+  if (vitals.calories_kcal <= 0 && vitals.steps_today > 0) vitals.calories_kcal = Math.round(vitals.steps_today * 0.042);
+  vitals.readiness_score = computeReadinessScore(vitals);
+
+  const devices: Array<any> = [];
+  const seenIds = new Set<string>();
+
+  for (const row of devRes.rows || []) {
+    const id = String(row.device_id);
+    seenIds.add(id);
+    const wsSess = sockets.get(id);
+    const online = Boolean(wsSess && wsSess.ws && wsSess.ws.readyState === 1);
+    const sRec = sensorByDevId.get(id);
+    const lRec = locMap.get(id);
+    const bat = sRec?.metrics?.battery_pct != null
+      ? Number(sRec.metrics.battery_pct)
+      : (lRec?.battery_level != null ? Number(lRec.battery_level) : null);
+    devices.push({
+      deviceId: id,
+      customName: String(row.custom_name || id),
+      deviceType: String(row.device_type || 'other'),
+      online,
+      batteryPct: bat,
+      charging: Boolean(sRec?.metrics?.charging),
+      lastSyncAt: sRec?.recordedAt || lRec?.recorded_at || null,
+      bpm: sRec?.metrics?.heart_rate_bpm != null ? Number(sRec.metrics.heart_rate_bpm) : null,
+      steps: sRec?.metrics?.steps_today != null ? Number(sRec.metrics.steps_today) : null
+    });
+  }
+
+  for (const [id, sRec] of sensorByDevId.entries()) {
+    if (seenIds.has(id) || String(sRec.sourceType || '').startsWith('manual')) continue;
+    const wsSess = sockets.get(id);
+    devices.push({
+      deviceId: id,
+      customName: String(sRec.deviceName || id),
+      deviceType: normalizeSourceCategory(sRec.sourceType),
+      online: Boolean(wsSess && wsSess.ws && wsSess.ws.readyState === 1),
+      batteryPct: sRec?.metrics?.battery_pct != null ? Number(sRec.metrics.battery_pct) : null,
+      charging: Boolean(sRec?.metrics?.charging),
+      lastSyncAt: sRec?.recordedAt || null,
+      bpm: sRec?.metrics?.heart_rate_bpm != null ? Number(sRec.metrics.heart_rate_bpm) : null,
+      steps: sRec?.metrics?.steps_today != null ? Number(sRec.metrics.steps_today) : null
+    });
+  }
+
+  const vParts: string[] = [];
+  if (vitals.heart_rate_bpm != null) vParts.push(`BPM=${vitals.heart_rate_bpm}`);
+  if (vitals.blood_pressure_sys != null && vitals.blood_pressure_dia != null) vParts.push(`PA=${vitals.blood_pressure_sys}/${vitals.blood_pressure_dia}mmHg`);
+  if (vitals.spo2_pct != null) vParts.push(`SpO2=${vitals.spo2_pct}%`);
+  if (vitals.hrv_ms != null) vParts.push(`HRV=${vitals.hrv_ms}ms`);
+  if (vitals.temperature_c != null) vParts.push(`Temp=${vitals.temperature_c}C`);
+  if (vitals.glucose_mg_dl != null) vParts.push(`Glicemia=${vitals.glucose_mg_dl}mg/dL`);
+  vParts.push(`Passos=${vitals.steps_today}`);
+  vParts.push(`Kcal=${vitals.calories_kcal}`);
+  if (vitals.sleep_hours != null) vParts.push(`Sono=${vitals.sleep_hours}h`);
+  vParts.push(`Agua=${vitals.water_ml}ml`);
+  if (vitals.readiness_score != null) vParts.push(`Prontidao=${vitals.readiness_score}/100`);
+
+  const dParts = devices.map((d) =>
+    `${d.customName}(${d.deviceType}|${d.online ? 'ONLINE' : 'offline'}${d.batteryPct != null ? '|bat=' + d.batteryPct + '%' : ''}${d.bpm != null ? '|bpm=' + d.bpm : ''}${d.lastSyncAt ? '|sync=' + fmtHoraBR(d.lastSyncAt) : ''})`
+  );
+
+  const summaryText = `[BIO_TELEMETRIA_REAL (${personName}, ultima_leitura=${fmtHoraBR(latestRecordedAt)})]: ${vParts.join(', ')} || [DISPOSITIVOS_MALHA_WS]: ${dParts.length ? dParts.join('; ') : 'nenhum dispositivo registrado'}`;
+  return { personName, vitals, recordedAt: latestRecordedAt, devices, summaryText };
+}
+
+export async function triggerWatchCheckDirect(timeoutMs = 17000): Promise<{ ok: boolean; live: boolean; ackMessage: string; snapshot: Awaited<ReturnType<typeof getLiveDevicesAndVitalsSnapshot>> }> {
+  const reqId = `bio_brain_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const sent = sendToDeviceById('watch', { type: 'UI_CONTROL', requestId: reqId, action: 'check_vitals' });
+  if (!sent) {
+    const snap = await getLiveDevicesAndVitalsSnapshot();
+    return { ok: false, live: false, ackMessage: 'Relógio em standby/offline na malha /ws no momento.', snapshot: snap };
+  }
+  const ack = await waitForSensoryAck(reqId, timeoutMs);
+  const snap = await getLiveDevicesAndVitalsSnapshot();
+  if (!ack) {
+    return { ok: false, live: false, ackMessage: 'Comando enviado ao relógio, mas o sensor óptico não respondeu dentro do tempo limite.', snapshot: snap };
+  }
+  const clean = ack.replace(/^(?:ACK|ERR):/i, '').trim();
+  return { ok: !/^ERR:/i.test(ack), live: !/^ERR:/i.test(ack), ackMessage: clean, snapshot: snap };
+}
+
+export async function executeBioAndDeviceBrainTool(args: Record<string, any> = {}): Promise<Record<string, any>> {
+  const acao = String(args.acao || 'resumo_saude').toLowerCase().trim();
+  if (acao === 'checar_relogio_ao_vivo' || acao === 'check_vitals') {
+    const chk = await triggerWatchCheckDirect(17000);
+    return {
+      success: true,
+      live: chk.live,
+      mensagem: chk.ackMessage,
+      vitals: chk.snapshot.vitals,
+      recordedAt: fmtHoraBR(chk.snapshot.recordedAt),
+      devices: chk.snapshot.devices
+    };
+  }
+  if (acao === 'sincronizar_health_connect') {
+    const reqId = `hc_brain_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const sent = sendToDeviceById('phone', { type: 'UI_CONTROL', requestId: reqId, action: 'sync_health_connect' });
+    const ack = sent ? await waitForSensoryAck(reqId, 15000) : null;
+    const snap = await getLiveDevicesAndVitalsSnapshot();
+    return {
+      success: Boolean(sent && ack && !/^ERR:/i.test(ack)),
+      mensagem: !sent ? 'Celular offline na malha /ws.' : (ack || 'Sincronização solicitada ao Health Connect.'),
+      vitals: snap.vitals,
+      devices: snap.devices
+    };
+  }
+  const snap = await getLiveDevicesAndVitalsSnapshot(args.pessoa);
+  return {
+    success: true,
+    personName: snap.personName,
+    recordedAt: fmtHoraBR(snap.recordedAt),
+    vitals: snap.vitals,
+    devices: snap.devices,
+    summaryText: snap.summaryText
+  };
+}
+
+export async function handleUniversalBioAndDeviceFastPath(
+  userPrompt: string,
+  _originDev = '',
+  activeSpeakerName = 'Matheus'
+): Promise<{ handled: boolean; response?: string; agent?: string; tool?: string; bioContextTag?: string }> {
+  const raw = String(userPrompt || '').trim();
+  if (!raw) return { handled: false };
+  const norm = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const prefs = readMergedWearablePrefs();
+
+  // 0. Comandos de pausa/reativação de vestíveis (0 tokens em qualquer canal)
+  const periodCmd = tryHandleWearablePeriodVoiceCommand(norm);
+  if (periodCmd.handled) {
+    return { handled: true, agent: 'JARVIS (Vestíveis Universais)', tool: 'consultar_biometria_e_dispositivos', response: periodCmd.response }
+
+  // 0.5 Ativar / abrir / sincronizar Health Connect direto (0 tokens, sem Acessibilidade)
+  if (/\b(?:ativ[ae]|habilit[ae]|configur[ae]|conect[ae]|abr[ae]|sincroniz[ae]|pux[ae]|atualiz[ae])\b.{0,30}\b(?:health\s*connect|saude\s*connect)\b/.test(norm)) {
+    const wantOpen = /\b(?:ativ[ae]|habilit[ae]|configur[ae]|conect[ae]|abr[ae]|permiss)\b/.test(norm);
+    const reqId = `hc_fast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const sent = sendToDeviceById('phone', { type: 'UI_CONTROL', requestId: reqId, action: wantOpen ? 'open_health_connect' : 'sync_health_connect' });
+    const ack = sent ? await waitForSensoryAck(reqId, 15000) : null;
+    const msg = !sent
+      ? 'O Galaxy S25 está offline na malha /ws. Abra Configurações > Health Connect > Permissões de apps > JARVIS Core.'
+      : (ack ? ack.replace(/^(?:ACK|ERR):/i, '').trim() : 'Pedido enviado ao Health Connect do Galaxy S25.');
+    return { handled: true, agent: 'JARVIS (Health Connect • 0 Tokens)', tool: 'consultar_biometria_e_dispositivos', response: msg };
+  };
+  }
+
+  const isBatteryOrDeviceStatus = /\b(bateria|carga|porcentagem|nivel\s+de\s+bateria)\b.{0,25}\b(relogio|watch|celular|telefone|s25|galaxy|tablet|dispositivo)\b|\b(relogio|watch|celular|s25)\b.{0,25}\b(bateria|carga|online|conectado|offline|status)\b|\b(quais|status\s+dos)\s+dispositivos\b/.test(norm);
+  const isHealthTopic = /\b(batimento|batimentos|bpm|frequencia\s+cardiaca|fc\b|pulso|passos|caloria|calorias|gasto\s+calorico|sono|agua|hidratacao|spo2|saturacao|oxigenacao|pressao\s+arterial|glicemia|hrv|prontidao|sinais\s+vitais|biometria|bio\s*monitor)\b/.test(norm);
+  const wantsAiAnalysis = /\b(analis|avali|relatorio|dica|recomend|melhorar|diagnost|sugest|tendencia|historico|evolucao|compar)\b/.test(norm);
+  const wantsLiveMeasure = /\b(chequ[ea]|checar|verifiqu[ea]|verificar|med[ei]|medir|atualiz[ae]|ler|leia|le\b|pux[ae]|faz(?:er)?\s+(?:uma\s+)?checagem)\b.{0,35}\b(sinais\s+vitais|batimento|batimentos|frequencia\s+cardiaca|bpm|pulso|biometria)\b/.test(norm)
+    && !/\b(registra|anota|salva|lanca|coloca|inserir)\b/.test(norm);
+
+  if (!isBatteryOrDeviceStatus && !isHealthTopic && !wantsLiveMeasure) {
+    return { handled: false };
+  }
+
+  // 1. Pergunta direta sobre bateria ou status online de dispositivos (0 tokens — NUNCA chama Acessibilidade ou WebMCP)
+  if (isBatteryOrDeviceStatus && !isHealthTopic && !wantsAiAnalysis) {
+    const snap = await getLiveDevicesAndVitalsSnapshot(activeSpeakerName);
+    const asksWatch = /\b(relogio|watch)\b/.test(norm);
+    const asksPhone = /\b(celular|telefone|s25)\b/.test(norm);
+
+    let list = snap.devices;
+    if (asksWatch) list = snap.devices.filter((d) => d.deviceType === 'watch' || /relogio|relógio|watch|sm-l/i.test(d.customName + ' ' + d.deviceId));
+    else if (asksPhone) list = snap.devices.filter((d) => d.deviceType === 'phone' || /s25|celular|phone/i.test(d.customName + ' ' + d.deviceId));
+
+    if (list.length === 0) list = snap.devices;
+    if (list.length === 0) {
+      return { handled: true, agent: 'JARVIS (Malha de Dispositivos)', tool: 'consultar_biometria_e_dispositivos', response: 'Nenhum dispositivo sincronizou telemetria de bateria ainda.' };
+    }
+
+    const lines = list.map((d) => {
+      const st = d.online ? 'online na malha' : 'em standby';
+      const bat = d.batteryPct != null ? `bateria em ${d.batteryPct}%${d.charging ? ' (carregando)' : ''}` : 'bateria ainda não enviada';
+      const sync = d.lastSyncAt ? `última sincronização às ${fmtHoraBR(d.lastSyncAt)}` : 'sem sincronização recente';
+      return `${d.customName}: ${bat}, ${st} (${sync})`;
+    });
+    return {
+      handled: true,
+      agent: 'JARVIS (Malha & Telemetria • 0 Tokens)',
+      tool: 'consultar_biometria_e_dispositivos',
+      response: `${lines.join('. ')}.`
+    };
+  }
+
+  // 2. Checagem ATIVA ao vivo no relógio via malha /ws ("cheque meus sinais vitais", "lê minha frequência cardíaca")
+  if (wantsLiveMeasure && !wantsAiAnalysis && prefs.sensors_zero_token_queries !== false) {
+    const chk = await triggerWatchCheckDirect(17000);
+    const v = chk.snapshot.vitals;
+    const parts: string[] = [];
+    if (v.heart_rate_bpm != null) parts.push(`batimentos em ${v.heart_rate_bpm} BPM`);
+    if (v.blood_pressure_sys != null && v.blood_pressure_dia != null) parts.push(`pressão ${v.blood_pressure_sys} por ${v.blood_pressure_dia}`);
+    if (v.spo2_pct != null) parts.push(`SpO2 em ${v.spo2_pct}%`);
+    if (v.steps_today > 0) parts.push(`${v.steps_today} passos hoje (${v.calories_kcal} kcal)`);
+    if (v.battery_pct != null) parts.push(`bateria do relógio em ${v.battery_pct}%`);
+    const hora = fmtHoraBR(chk.snapshot.recordedAt);
+    const resp = chk.live
+      ? `Leitura ao vivo concluída no relógio (${hora}): ${parts.length ? parts.join(', ') : chk.ackMessage}.`
+      : (parts.length
+          ? `${chk.ackMessage} Última leitura registrada no banco (${hora}): ${parts.join(', ')}.`
+          : `${chk.ackMessage} Ainda não há leitura de batimentos gravada no banco.`);
+    return {
+      handled: true,
+      agent: 'JARVIS (Bio-Monitor Direto • 0 Tokens)',
+      tool: 'consultar_biometria_e_dispositivos',
+      response: resp
+    };
+  }
+
+  // 3. Consulta rápida de sinais vitais direto do banco (0 tokens)
+  if (isHealthTopic && !wantsAiAnalysis && prefs.sensors_zero_token_queries !== false) {
+    const snap = await getLiveDevicesAndVitalsSnapshot(activeSpeakerName);
+    const v = snap.vitals;
+    const parts: string[] = [];
+    if (v.heart_rate_bpm != null) parts.push(`frequência cardíaca em ${v.heart_rate_bpm} BPM`);
+    if (v.blood_pressure_sys != null && v.blood_pressure_dia != null) parts.push(`pressão ${v.blood_pressure_sys} por ${v.blood_pressure_dia}`);
+    if (v.spo2_pct != null) parts.push(`SpO2 em ${v.spo2_pct}%`);
+    if (v.hrv_ms != null) parts.push(`HRV em ${v.hrv_ms} ms`);
+    if (v.steps_today > 0) parts.push(`${v.steps_today} passos hoje (${v.calories_kcal} kcal)`);
+    if (v.sleep_hours != null) parts.push(`sono de ${v.sleep_hours}h`);
+    if (v.water_ml > 0) parts.push(`hidratação em ${v.water_ml} ml`);
+    if (v.battery_pct != null) parts.push(`bateria do relógio em ${v.battery_pct}%`);
+
+    const hora = fmtHoraBR(snap.recordedAt);
+    return {
+      handled: true,
+      agent: 'JARVIS (Bio-Monitor • 0 Tokens)',
+      tool: 'consultar_biometria_e_dispositivos',
+      response: parts.length
+        ? `Seus sinais registrados (${hora}): ${parts.join(', ')}.`
+        : 'Ainda não há sinais vitais registrados no banco hoje. Toque em Medir Agora no relógio ou diga "cheque meus sinais vitais".'
+    };
+  }
+
+  // 4. Quando o usuário pedir análise da IA, injeta telemetria real + regra anti-alucinação no cérebro
+  const snap = await getLiveDevicesAndVitalsSnapshot(activeSpeakerName);
+  const tag = `${snap.summaryText}\n[DIRETRIZ OBRIGATÓRIA DE TELEMETRIA]: Os dados acima são REAIS e diretos do banco de sensores e da malha /ws. NUNCA diga que precisa de WebMCP ou Acessibilidade de tela para ler batimentos cardíacos, passos ou bateria de dispositivos. Use os dados reais acima ou acione a ferramenta consultar_biometria_e_dispositivos.`;
+  return { handled: false, bioContextTag: tag };
 }
