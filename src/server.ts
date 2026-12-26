@@ -1226,6 +1226,40 @@ async function listAllWearableRecords(): Promise<any[]> {
 }
 
 async function upsertWearableRecord(eventKey: string, entry: any): Promise<void> {
+  try {
+    if (entry && entry.metrics && entry.sourceType !== 'manual_daily') {
+      let prev = latestWearableCache.get(eventKey);
+      if (!prev) {
+        const r = await pool.query(
+          `SELECT document_data FROM dynamic_collections WHERE collection_name = 'wearable_sensors' AND event_id = $1 LIMIT 1;`,
+          [eventKey]
+        ).catch(() => ({ rows: [] as any[] }));
+        if (r.rows[0]?.document_data) prev = r.rows[0].document_data;
+      }
+      if (prev?.metrics) {
+        const pm = prev.metrics;
+        const nm = entry.metrics;
+        const prevMs = new Date(pm.bpm_measured_at || prev.recordedAt || 0).getTime();
+        const fresh6h = Number.isFinite(prevMs) && (Date.now() - prevMs) <= 6 * 60 * 60 * 1000;
+        if (nm.heart_rate_bpm != null) {
+          nm.bpm_measured_at = entry.recordedAt || new Date().toISOString();
+        } else if (pm.heart_rate_bpm != null && fresh6h) {
+          nm.heart_rate_bpm = pm.heart_rate_bpm;
+          nm.bpm_measured_at = pm.bpm_measured_at || prev.recordedAt;
+        }
+        const sameDay = String(prev.recordedAt || '').slice(0, 10) === String(entry.recordedAt || '').slice(0, 10);
+        if (sameDay && Number(pm.steps_today || 0) > Number(nm.steps_today || 0)) {
+          nm.steps_today = pm.steps_today;
+        }
+        for (const k of ['resting_hr_bpm', 'spo2_pct', 'hrv_ms', 'skin_temp_c', 'blood_pressure_sys', 'blood_pressure_dia', 'sleep_hours', 'sleep_quality']) {
+          if (nm[k] == null && pm[k] != null && fresh6h) nm[k] = pm[k];
+        }
+      } else if (entry.metrics.heart_rate_bpm != null) {
+        entry.metrics.bpm_measured_at = entry.recordedAt || new Date().toISOString();
+      }
+    }
+  } catch {}
+
   latestWearableCache.set(eventKey, entry);
   capMapSize(latestWearableCache, 500);
   await pool.query(
