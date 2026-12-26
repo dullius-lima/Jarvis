@@ -114,6 +114,9 @@ public class DeviceCommandExecutor {
                                 reg.put("deviceToken", JarvisDeviceIdentity.getDeviceToken(ctx));
                 reg.put("deviceType", JarvisDeviceIdentity.getDeviceType(ctx));
                 reg.put("modelInfo", JarvisDeviceIdentity.getModelInfo());
+                    JSONArray caps = new JSONArray();
+                    caps.put("ui").put("vitals").put("apps").put("media").put("alarm").put("timer").put("usage_learning");
+                    reg.put("capabilities", caps);
                 sendWsFrame(out, 0x1, reg.toString().getBytes(StandardCharsets.UTF_8));
 
                 DataInputStream dis = new DataInputStream(in);
@@ -184,15 +187,65 @@ public class DeviceCommandExecutor {
                     String act = obj.optString("action", "");
                     String res = "ACK:Executado no Watch.";
                     try {
-                        if ("open_app".equals(act)) { openInstalledApp(appC, obj.optString("app", obj.optString("text", "")).toLowerCase().trim()); res = "ACK:App aberto no Watch."; }
-                        else if ("media_control".equals(act)) { dispatchMedia(appC, obj.optString("command", "toggle").toLowerCase()); res = "ACK:Mídia executada no Watch."; }
-                        else if ("set_alarm".equals(act)) {
+                        if ("check_vitals".equals(act)) {
+                            res = JarvisLocationTracker.syncSensorsBlocking(appC);
+                        } else if ("open_app".equals(act)) {
+                            openInstalledApp(appC, obj.optString("app", obj.optString("text", "")).toLowerCase().trim());
+                            res = "ACK:App aberto no Watch.";
+                        } else if ("media_control".equals(act)) {
+                            dispatchMedia(appC, obj.optString("command", "toggle").toLowerCase());
+                            res = "ACK:Mídia executada no Watch.";
+                        } else if ("set_alarm".equals(act)) {
                             appC.startActivity(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, obj.optInt("hour", 7)).putExtra(AlarmClock.EXTRA_MINUTES, obj.optInt("minute", 0)).putExtra(AlarmClock.EXTRA_MESSAGE, obj.optString("label", "JARVIS")).putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                             res = "ACK:Alarme definido no Watch.";
                         } else if ("set_timer".equals(act)) {
                             appC.startActivity(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, obj.optInt("seconds", 60)).putExtra(AlarmClock.EXTRA_MESSAGE, obj.optString("label", "JARVIS")).putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                             res = "ACK:Timer iniciado no Watch.";
-                        } else { res = "ERR:Ação '" + act + "' não suportada no Watch."; }
+                        } else if ("read_screen".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else res = "TEXT:" + acc.dumpScreenText();
+                        } else if ("click_text".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            String txt = obj.optString("text", "");
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else res = acc.clickByText(txt) ? ("ACK:Cliquei em " + txt + " no relógio.") : ("ERR:Não encontrei '" + txt + "' na tela do relógio.");
+                        } else if ("tap_percent".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else {
+                                float xp = (float) obj.optDouble("xPct", 50.0) / 100f;
+                                float yp = (float) obj.optDouble("yPct", 50.0) / 100f;
+                                android.util.DisplayMetrics dm = appC.getResources().getDisplayMetrics();
+                                acc.tapXY(dm.widthPixels * xp, dm.heightPixels * yp);
+                                res = "ACK:Toque executado no relógio.";
+                            }
+                        } else if ("scroll".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else { acc.scrollScreen(obj.optString("direction", "down")); res = "ACK:Tela rolada no relógio."; }
+                        } else if ("type_text".equals(act) || "type_and_search".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else res = acc.typeInFocused(obj.optString("text", "")) ? "ACK:Texto digitado no relógio." : "ERR:Nenhum campo de texto focado no relógio.";
+                        } else if ("global".equals(act)) {
+                            JarvisAccessibilityService acc = JarvisAccessibilityService.instance;
+                            String k = obj.optString("key", "back");
+                            if (acc == null) res = "ERR:Ative Acessibilidade > JARVIS Core no relógio.";
+                            else {
+                                int gAct = "home".equals(k) ? android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                                        : "notifications".equals(k) ? android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                                        : "recents".equals(k) ? android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS
+                                        : android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK;
+                                acc.performGlobalAction(gAct);
+                                res = "ACK:Ação " + k + " executada no relógio.";
+                            }
+                        } else if ("list_apps".equals(act)) {
+                            syncDeviceContext(appC, currentDeviceId);
+                            res = "ACK:Apps e padrões de uso do relógio sincronizados com o JARVIS.";
+                        } else {
+                            res = "ERR:Ação '" + act + "' não suportada no Watch.";
+                        }
                     } catch (Throwable ex) { res = "ERR:" + ex.getMessage(); }
                     try { if (!reqId.isEmpty()) sendWsJson(new JSONObject().put("type", "ui_ack").put("requestId", reqId).put("result", res)); } catch (Throwable ignored) {}
                 });
@@ -308,7 +361,7 @@ public class DeviceCommandExecutor {
                     }
                 }
             }
-            postSecureJson("/api/v1/device/sync-context", new JSONObject().put("deviceId", deviceId).put("apps", apps).put("contacts", contacts).toString());
+            postSecureJson("/api/v1/device/sync-context", new JSONObject().put("deviceId", deviceId).put("apps", apps).put("contacts", contacts).put("usagePatterns", JarvisAccessibilityService.exportLearnedUsage(ctx)).toString());
         } catch (Throwable ignored) {}
     }
 

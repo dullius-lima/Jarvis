@@ -116,7 +116,7 @@ public class JarvisSensoryHelper {
 
     private static void postFrame(String requestId, String deviceId, String imageBase64) {
         try {
-            URL url = new URL("http://163.176.111.18/api/v1/sensory/frame");
+            URL url = new URL("https://163.176.111.18/api/v1/sensory/frame");
             HttpURLConnection c = (HttpURLConnection) url.openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");

@@ -1,7 +1,39 @@
 <template>
   <div class="bio-root">
     <!-- Aba lateral retrátil posicionada imediatamente abaixo da aba > HUD -->
-    <button
+    
+  
+      <div style="margin-top:8px;padding:8px;border:1px solid rgba(56,189,248,0.28);border-radius:10px;background:rgba(15,23,42,0.75);">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" @click="showManualVitals = !showManualVitals"
+            style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid #38bdf8;background:#0c4a6e;color:#e0f2fe;font-size:11px;cursor:pointer;">
+            {{ showManualVitals ? '▲ Fechar Manual' : '➕ Sinais Manuais' }}
+          </button>
+          <button type="button" :disabled="checkingWatchNow" @click="triggerWatchCheckFromDrawer"
+            style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid #34d399;background:#064e3b;color:#d1fae5;font-size:11px;cursor:pointer;">
+            {{ checkingWatchNow ? '⏳ Medindo...' : '📡 Checar Relógio' }}
+          </button>
+        </div>
+
+        <div v-if="showManualVitals" style="margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+          <input v-model="mvBpm" type="number" placeholder="BPM (ex: 72)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvSpo2" type="number" placeholder="SpO2 % (ex: 98)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvPas" type="number" placeholder="PA Sis (ex: 120)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvPad" type="number" placeholder="PA Dia (ex: 80)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvTemp" type="text" placeholder="Temp °C (36.5)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvFr" type="number" placeholder="FR irpm (16)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvGlu" type="number" placeholder="Glicemia mg/dL" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <input v-model="mvPeso" type="text" placeholder="Peso kg (80.5)" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#020617;color:#e2e8f0;font-size:11px;" />
+          <button type="button" :disabled="savingManualVitals" @click="submitManualVitals"
+            style="grid-column:1 / span 2;padding:7px;border-radius:7px;border:none;background:#22d3ee;color:#020617;font-weight:700;font-size:11.5px;cursor:pointer;">
+            {{ savingManualVitals ? 'Gravando...' : '💾 Salvar Sinais no Banco' }}
+          </button>
+        </div>
+
+        <div v-if="manualFeedback" style="margin-top:6px;font-size:10.5px;color:#7dd3fc;">{{ manualFeedback }}</div>
+      </div>
+
+      <button
       type="button"
       class="bio-edge-tab"
       :class="{ open: isOpen, live: hasLivePulse }"
@@ -307,10 +339,17 @@
         </div>
       </aside>
     </transition>
-  </div>
+
+</div>
 </template>
 
 <script setup lang="ts">
+
+function bioAuthHeaders(extra: Record<string, string> = {}) {
+  const tok = localStorage.getItem('jarvis_token') || localStorage.getItem('token') || localStorage.getItem('jwt') || '';
+  return tok ? { Authorization: `Bearer ${tok}`, ...extra } : { ...extra };
+}
+
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 
 const isOpen = ref(false);
@@ -514,7 +553,7 @@ function formatShortTime(iso?: string) {
 
 async function fetchSummary() {
   try {
-    const r = await fetch('/api/v1/sensors/summary');
+    const r = await fetch('/api/v1/sensors/summary', { headers: bioAuthHeaders() });
     const j = await r.json();
     if (j?.success && Array.isArray(j.data)) {
       people.value = j.data;
@@ -563,7 +602,7 @@ async function addWater(ml: number) {
   try {
     const r = await fetch('/api/v1/sensors/daily-log', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: bioAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ personName: activePerson.value?.personName || 'Matheus', addWaterMl: ml })
     });
     const j = await r.json();
@@ -580,7 +619,7 @@ async function promptSleepLog() {
   try {
     const r = await fetch('/api/v1/sensors/daily-log', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: bioAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ personName: activePerson.value?.personName || 'Matheus', sleepHours: hrs })
     });
     const j = await r.json();
@@ -597,7 +636,7 @@ async function promptEcgLog() {
   try {
     await fetch('/api/v1/sensors/ecg', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: bioAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         personName: activePerson.value?.personName || 'Matheus',
         classification: cls.trim(),
@@ -650,6 +689,71 @@ onMounted(() => {
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer);
 });
+
+const showManualVitals = ref(false);
+const savingManualVitals = ref(false);
+const checkingWatchNow = ref(false);
+const manualFeedback = ref('');
+const mvBpm = ref('');
+const mvPas = ref('');
+const mvPad = ref('');
+const mvSpo2 = ref('');
+const mvTemp = ref('');
+const mvFr = ref('');
+const mvGlu = ref('');
+const mvPeso = ref('');
+
+async function submitManualVitals() {
+  savingManualVitals.value = true;
+  manualFeedback.value = 'Salvando no banco...';
+  try {
+    const res = await fetch('/api/v1/sensors/manual-vitals', {
+      method: 'POST',
+      headers: bioAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        heart_rate_bpm: mvBpm.value || undefined,
+        blood_pressure_sys: mvPas.value || undefined,
+        blood_pressure_dia: mvPad.value || undefined,
+        spo2_pct: mvSpo2.value || undefined,
+        temperature_c: mvTemp.value || undefined,
+        respiratory_rate: mvFr.value || undefined,
+        glucose_mg_dl: mvGlu.value || undefined,
+        weight_kg: mvPeso.value || undefined
+      })
+    });
+    const j = await res.json();
+    if (!res.ok || !j.success) throw new Error(j.error || `HTTP ${res.status}`);
+    manualFeedback.value = '✅ Salvo: ' + (j.savedFields || []).join(', ');
+    mvBpm.value = mvPas.value = mvPad.value = mvSpo2.value = mvTemp.value = mvFr.value = mvGlu.value = mvPeso.value = '';
+    if (typeof loadBioSummary === 'function') await loadBioSummary();
+    else if (typeof fetchSummary === 'function') await fetchSummary();
+  } catch (e: any) {
+    manualFeedback.value = '❌ ' + (e?.message || 'Erro ao salvar');
+  } finally {
+    savingManualVitals.value = false;
+  }
+}
+
+async function triggerWatchCheckFromDrawer() {
+  checkingWatchNow.value = true;
+  manualFeedback.value = '📡 Acionando sensor do relógio...';
+  try {
+    const res = await fetch('/api/v1/sensors/check-watch', {
+      method: 'POST',
+      headers: bioAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ deviceId: 'watch' })
+    });
+    const j = await res.json();
+    manualFeedback.value = (j.live ? '✅ ' : '⚠️ ') + (j.message || 'Concluído');
+    if (typeof loadBioSummary === 'function') await loadBioSummary();
+    else if (typeof fetchSummary === 'function') await fetchSummary();
+  } catch (e: any) {
+    manualFeedback.value = '❌ ' + (e?.message || 'Falha de rede');
+  } finally {
+    checkingWatchNow.value = false;
+  }
+}
+
 </script>
 
 <style scoped>

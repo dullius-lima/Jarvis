@@ -1,3 +1,4 @@
+import { UNIVERSAL_WEARABLE_DEFAULTS, getWearablePauseState, enrichUniversalVitalsFromRecords, tryHandleWearablePeriodVoiceCommand } from './services/universalWearableEngine.js';
 import { decryptSecret } from './services/secretVaultService.js';
 import { synthesizeWithRamTtsWorker, warmUpTtsWorker } from './services/ttsWorkerService.js';
 import { transcribeLongMeetingAudio } from './services/meetingTranscriberService.js';
@@ -13,8 +14,8 @@ import { asyncWebhookQueueMiddleware } from './services/queue/webhookQueueBridge
 import { queueRouter } from './routes/queueRoutes.js';
 import { startQueueWorker } from './services/queue/queueWorker.js';
 import { enqueueJob } from './services/queue/queueRepository.js';
-import { resolveSensoryFrame } from './services/sensoryRouterService';
-import { attachDeviceMeshWebSocket, registerDeviceMeshRoutes } from './services/deviceMeshService';
+import { resolveSensoryFrame, waitForSensoryAck } from './services/sensoryRouterService';
+import { attachDeviceMeshWebSocket, registerDeviceMeshRoutes, sendToDeviceById } from './services/deviceMeshService';
 import { handleWebMcpJsonRpc } from "./services/webMcpService.js";
 import crypto from 'crypto';
 // src/server.ts
@@ -823,6 +824,7 @@ app.get('/api/v1/prompts/versions/:slug', requireJwtAuth, async (req: Request, r
 const DEFAULT_USER_PREFS = {
   listen_screen_off: true,
   sensors_master_enabled: true,
+  ...UNIVERSAL_WEARABLE_DEFAULTS,
   sensors_inject_llm_context: false,
   sensors_zero_token_queries: true,
   sensors_watch_biometrics: true,
@@ -1331,6 +1333,12 @@ async function buildPeopleBioSummary(): Promise<any[]> {
       p.vitals.charging = Boolean(m.charging);
     }
     if (m.light_lux != null && p.vitals.light_lux == null) p.vitals.light_lux = Number(m.light_lux);
+      if (m.blood_pressure_sys != null && p.vitals.blood_pressure_sys == null) p.vitals.blood_pressure_sys = Number(m.blood_pressure_sys);
+      if (m.blood_pressure_dia != null && p.vitals.blood_pressure_dia == null) p.vitals.blood_pressure_dia = Number(m.blood_pressure_dia);
+      if (m.temperature_c != null && p.vitals.temperature_c == null) p.vitals.temperature_c = Number(m.temperature_c);
+      if (m.respiratory_rate != null && p.vitals.respiratory_rate == null) p.vitals.respiratory_rate = Number(m.respiratory_rate);
+      if (m.glucose_mg_dl != null && p.vitals.glucose_mg_dl == null) p.vitals.glucose_mg_dl = Number(m.glucose_mg_dl);
+      if (m.weight_kg != null && p.vitals.weight_kg == null) p.vitals.weight_kg = Number(m.weight_kg);
   }
 
   // Estima gasto calórico e distância a partir dos passos caso o dispositivo não envie direto
@@ -1346,6 +1354,9 @@ async function buildPeopleBioSummary(): Promise<any[]> {
     }
   }
 
+  for (const p of byPerson.values()) {
+    enrichUniversalVitalsFromRecords(p, records.filter((r) => String(r.personName || defaultPerson).toLowerCase() === p.personName.toLowerCase()));
+  }
   return Array.from(byPerson.values());
 }
 
@@ -1355,6 +1366,13 @@ function formatCompactBioLine(person: any): string {
   const parts: string[] = [];
   if (v.heart_rate_bpm != null) parts.push(`BPM ${v.heart_rate_bpm}`);
   if (v.spo2_pct != null) parts.push(`SpO2 ${v.spo2_pct}%`);
+  if (v.hrv_ms != null) parts.push(`HRV ${v.hrv_ms}ms`);
+  if (v.readiness_score != null) parts.push(`Prontidão ${v.readiness_score}/100`);
+  if (v.blood_pressure_sys != null && v.blood_pressure_dia != null) parts.push(`PA ${v.blood_pressure_sys}/${v.blood_pressure_dia} mmHg`);
+  if (v.temperature_c != null) parts.push(`Temp ${v.temperature_c}°C`);
+  if (v.respiratory_rate != null) parts.push(`FR ${v.respiratory_rate} irpm`);
+  if (v.glucose_mg_dl != null) parts.push(`Glicemia ${v.glucose_mg_dl} mg/dL`);
+  if (v.weight_kg != null) parts.push(`Peso ${v.weight_kg} kg`);
   parts.push(`Atividade ${v.activity_type || 'Repouso'}`);
   parts.push(`Passos ${v.steps_today || 0}/${g.steps || 8000}`);
   parts.push(`Gasto ${v.calories_kcal || 0} kcal`);
@@ -1636,7 +1654,11 @@ async function getBioDailyHistory(personName: string, days = 7): Promise<any[]> 
 app.post('/api/v1/sensors/ingest', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
   try {
     const prefs = readLocalSensorPrefs();
+    const pauseState = getWearablePauseState(prefs);
     const { deviceId, deviceName, sourceType = 'other', personName, metrics } = req.body || {};
+    if (pauseState.paused && pauseState.mode === 'pause_all' && !String(sourceType).startsWith('manual')) {
+      return res.json({ success: true, paused: true, until: pauseState.untilIso });
+    }
     if (!deviceId || !metrics) {
       return res.status(400).json({ success: false, error: 'deviceId e metrics são obrigatórios.' });
     }
@@ -1660,6 +1682,15 @@ app.post('/api/v1/sensors/ingest', sensorRateLimiter, requireDeviceOrJwtAuth, as
     await upsertWearableRecord(eventKey, entry);
     await updateDailyBioArchive(entry);
     const hiResMeta = await recordHighResIntradayAndAnomalies(entry);
+    if (hiResMeta?.anomalyRecorded && prefs.wearable_mod_clinical_guardian && !pauseState.paused) {
+      import('./services/proactiveChatService.js').then(({ deliverToJarvisChat }) => {
+        deliverToJarvisChat(`⚠️ Guardião Clínico (${entry.personName}): ${hiResMeta.anomalyRecorded} detectado em ${entry.deviceName}.`, {
+          title: 'Guardião Clínico JARVIS',
+          source: 'clinical_guardian',
+          sessionId: 'sess_main_admin'
+        }).catch(() => {});
+      }).catch(() => {});
+    }
     return res.json({ success: true, data: { ...entry, eventKey, ...hiResMeta } });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao gravar sensor.' });
@@ -1821,6 +1852,173 @@ app.get('/api/v1/sensors/summary', sensorRateLimiter, requireDeviceOrJwtAuth, as
     return res.json({ success: true, data: people });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao consolidar bio-monitor.' });
+  }
+});
+
+// ==================== FUNÇÃO DEFINIDA: ENTRADA MANUAL DE SINAIS VITAIS + CHECAGEM ATIVA NO RELÓGIO ====================
+async function saveManualVitalsToDb(raw: any): Promise<{ entry: any; savedFields: string[]; summary: any[] }> {
+  const prefs = readLocalSensorPrefs();
+  const personName = String(raw?.personName || prefs.sensors_person_name || 'Matheus').trim() || 'Matheus';
+  const slug = personName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'principal';
+  const today = getLocalDateKeyBR();
+  const nowIso = new Date().toISOString();
+
+  const metrics: any = { dateKey: today, trigger_reason: 'manual_check', on_wrist: true };
+  const savedFields: string[] = [];
+
+  const numOrNull = (v: any) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(String(v).replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const bpm = numOrNull(raw?.heart_rate_bpm ?? raw?.heartRateBpm ?? raw?.bpm);
+  if (bpm != null && bpm >= 25 && bpm <= 240) { metrics.heart_rate_bpm = Math.round(bpm); savedFields.push(`BPM ${metrics.heart_rate_bpm}`); }
+
+  const spo2 = numOrNull(raw?.spo2_pct ?? raw?.spo2Pct ?? raw?.spo2);
+  if (spo2 != null && spo2 >= 50 && spo2 <= 100) { metrics.spo2_pct = Math.round(spo2); savedFields.push(`SpO2 ${metrics.spo2_pct}%`); }
+
+  let sys = numOrNull(raw?.blood_pressure_sys ?? raw?.bloodPressureSys ?? raw?.pas);
+  let dia = numOrNull(raw?.blood_pressure_dia ?? raw?.bloodPressureDia ?? raw?.pad);
+  if (sys != null && dia != null) {
+    if (sys < 30 && dia < 20) { sys = Math.round(sys * 10); dia = Math.round(dia * 10); }
+    if (sys >= 50 && sys <= 280 && dia >= 30 && dia <= 180) {
+      metrics.blood_pressure_sys = Math.round(sys);
+      metrics.blood_pressure_dia = Math.round(dia);
+      savedFields.push(`PA ${metrics.blood_pressure_sys}/${metrics.blood_pressure_dia} mmHg`);
+    }
+  }
+
+  const temp = numOrNull(raw?.temperature_c ?? raw?.temperatureC ?? raw?.temp);
+  if (temp != null && temp >= 32 && temp <= 43) { metrics.temperature_c = Math.round(temp * 10) / 10; savedFields.push(`Temp ${metrics.temperature_c}°C`); }
+
+  const fr = numOrNull(raw?.respiratory_rate ?? raw?.respiratoryRate ?? raw?.fr);
+  if (fr != null && fr >= 5 && fr <= 60) { metrics.respiratory_rate = Math.round(fr); savedFields.push(`FR ${metrics.respiratory_rate} irpm`); }
+
+  const glu = numOrNull(raw?.glucose_mg_dl ?? raw?.glucoseMgDl ?? raw?.glicemia);
+  if (glu != null && glu >= 25 && glu <= 600) { metrics.glucose_mg_dl = Math.round(glu); savedFields.push(`Glicemia ${metrics.glucose_mg_dl} mg/dL`); }
+
+  const wt = numOrNull(raw?.weight_kg ?? raw?.weightKg ?? raw?.peso);
+  if (wt != null && wt >= 15 && wt <= 300) { metrics.weight_kg = Math.round(wt * 10) / 10; savedFields.push(`Peso ${metrics.weight_kg} kg`); }
+
+  const steps = numOrNull(raw?.steps_today ?? raw?.stepsToday);
+  if (steps != null && steps >= 0) { metrics.steps_today = Math.round(steps); savedFields.push(`Passos ${metrics.steps_today}`); }
+
+  const sleep = numOrNull(raw?.sleep_hours ?? raw?.sleepHours);
+  if (sleep != null && sleep > 0 && sleep <= 24) {
+    metrics.sleep_hours = Math.round(sleep * 10) / 10;
+    metrics.sleep_quality = raw?.sleepQuality || (sleep >= 7 ? 'Bom' : sleep >= 5.5 ? 'Moderado' : 'Curto');
+    savedFields.push(`Sono ${metrics.sleep_hours}h`);
+  }
+
+  const waterAdd = numOrNull(raw?.addWaterMl);
+  const waterSet = numOrNull(raw?.water_ml ?? raw?.setWaterMl);
+  if (waterAdd != null || waterSet != null) {
+    const allPrev = await listAllWearableRecords();
+    const prevMan = allPrev.find((r) => r.eventKey === `sensor:manual_vitals:${slug}` || r.eventKey === `sensor:manual_daily:${slug}`);
+    const prevWater = prevMan?.metrics?.dateKey === today ? Number(prevMan.metrics.water_ml || 0) : 0;
+    metrics.water_ml = waterSet != null ? Math.max(0, Math.round(waterSet)) : Math.max(0, prevWater + Math.round(waterAdd || 0));
+    savedFields.push(`Água ${metrics.water_ml} ml`);
+  }
+
+  if (raw?.notes) metrics.notes = sanitizeBioText(raw.notes, 200);
+
+  if (savedFields.length === 0) {
+    throw new Error('Informe ao menos um sinal vital válido (BPM, PA, SpO2, Temperatura, FR, Glicemia ou Peso).');
+  }
+
+  const eventKey = `sensor:manual_vitals:${slug}`;
+  const entry = {
+    deviceId: `manual_${slug}`,
+    deviceName: `Entrada Manual (${personName})`,
+    sourceType: 'manual_vitals',
+    personName,
+    metrics,
+    recordedAt: nowIso
+  };
+
+  await upsertWearableRecord(eventKey, entry);
+  await updateDailyBioArchive(entry);
+  await recordHighResIntradayAndAnomalies(entry);
+
+  // Grava log auditável da medição manual no histórico de 2 anos
+  const logKey = `bio_manual:${slug}:${Date.now()}`;
+  await pool.query(
+    `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+     VALUES ('bio_manual_vitals', $1, $2::jsonb, $3, 'RECORDED')
+     ON CONFLICT (event_id) DO NOTHING;`,
+    [logKey, JSON.stringify({ ...entry, logKey }), slug]
+  ).catch(() => {});
+
+  const summary = await buildPeopleBioSummary();
+  return { entry, savedFields, summary };
+}
+
+async function triggerLiveWatchVitalsCheck(targetHint = 'watch', timeoutMs = 18000): Promise<{ ok: boolean; live: boolean; message: string; summary: any[] }> {
+  const reqId = `bio_chk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const sent = sendToDeviceById(targetHint, { type: 'UI_CONTROL', requestId: reqId, action: 'check_vitals' });
+  if (!sent) {
+    const summary = await buildPeopleBioSummary();
+    return {
+      ok: false,
+      live: false,
+      message: 'O relógio está offline na malha agora; exibindo o último registro salvo no banco.',
+      summary
+    };
+  }
+  const ack = await waitForSensoryAck(reqId, timeoutMs);
+  const summary = await buildPeopleBioSummary();
+  if (!ack) {
+    return {
+      ok: false,
+      live: false,
+      message: 'Pedido enviado ao relógio, mas a medição óptica não respondeu a tempo. Último registro carregado.',
+      summary
+    };
+  }
+  const cleanAck = ack.replace(/^(?:ACK|ERR):/i, '').trim();
+  return {
+    ok: !/^ERR:/i.test(ack),
+    live: !/^ERR:/i.test(ack),
+    message: cleanAck || 'Checagem ao vivo concluída no relógio.',
+    summary
+  };
+}
+
+app.post('/api/v1/sensors/manual-vitals', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const out = await saveManualVitalsToDb(req.body || {});
+    return res.json({ success: true, ...out });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || 'Erro ao gravar sinais vitais manuais.' });
+  }
+});
+
+app.post('/api/v1/sensors/sync-health-connect', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const action = req.body?.openPermissions ? 'open_health_connect' : 'sync_health_connect';
+    const target = String(req.body?.deviceId || 'phone');
+    const reqId = `hc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const sent = sendToDeviceById(target, { type: 'UI_CONTROL', requestId: reqId, action });
+    if (!sent) {
+      return res.status(200).json({ success: false, message: 'Celular offline na malha /ws agora. Abra o JARVIS no celular e tente novamente.' });
+    }
+    const ack = await waitForSensoryAck(reqId, 16000);
+    const summary = await buildPeopleBioSummary();
+    const clean = (ack || 'Comando enviado ao celular.').replace(/^(?:ACK|ERR):/i, '').trim();
+    return res.json({ success: !/^ERR:/i.test(ack || ''), message: clean, summary });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao acionar Health Connect.' });
+  }
+});
+
+app.post('/api/v1/sensors/check-watch', sensorRateLimiter, requireDeviceOrJwtAuth, async (req: Request, res: Response) => {
+  try {
+    const target = String(req.body?.deviceId || 'watch');
+    const out = await triggerLiveWatchVitalsCheck(target, 18000);
+    return res.json({ success: true, ...out });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao checar sinais no relógio.' });
   }
 });
 

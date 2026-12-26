@@ -233,7 +233,73 @@
     </section>
 
     <div v-if="statusMsg" class="toast-msg">{{ statusMsg }}</div>
-  </div>
+  
+    <div style="margin-top:16px;padding:14px;border-radius:12px;border:1px solid rgba(34,211,238,0.35);background:rgba(15,23,42,0.82);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <div style="font-size:14px;font-weight:700;color:#38bdf8;">🌐 Motor Universal de Vestíveis & Health Connect</div>
+          <div style="font-size:11.5px;color:#94a3b8;">Qualquer marca (Relógios, Anéis, Óculos, Balanças e Medidores) • Liga/Desliga por época • 0 Tokens</div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:12px;">
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.sensors_health_connect_ring" @change="uwSavePatch({ sensors_health_connect_ring: ($event.target as HTMLInputElement).checked }, '✅ Ponte Health Connect atualizada')" />
+          <span><strong>Ponte Health Connect</strong> (Anéis, Samsung Health, Oura, Garmin)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.wearable_universal_fusion_enabled" @change="uwSavePatch({ wearable_universal_fusion_enabled: ($event.target as HTMLInputElement).checked }, '✅ Fusão Multi-Dispositivo atualizada')" />
+          <span><strong>Fusão Multi-Dispositivo</strong> (Prioridade inteligente sem duplicar)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.wearable_mod_workout_adaptive" @change="uwSavePatch({ wearable_mod_workout_adaptive: ($event.target as HTMLInputElement).checked }, '✅ Modo Treino atualizado')" />
+          <span><strong>Modo Treino Adaptativo</strong> (Zonas de FC + resumo único)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.wearable_mod_clinical_guardian" @change="uwSavePatch({ wearable_mod_clinical_guardian: ($event.target as HTMLInputElement).checked }, '✅ Guardião Clínico atualizado')" />
+          <span><strong>Guardião Clínico</strong> (Alertas reais de BPM/SpO2 • 0 tokens)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.wearable_mod_home_context" @change="uwSavePatch({ wearable_mod_home_context: ($event.target as HTMLInputElement).checked }, '✅ Gatilhos Corpo+Casa atualizados')" />
+          <span><strong>Gatilhos Corpo + Casa</strong> (Sono/Acordar com Home Assistant)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" :checked="uwUniversalPrefs.wearable_mod_usage_learning" @change="uwSavePatch({ wearable_mod_usage_learning: ($event.target as HTMLInputElement).checked }, '✅ Aprendizado Global atualizado')" />
+          <span><strong>Aprendizado de Uso Global</strong> (Apps e horários em qualquer dispositivo)</span>
+        </label>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">
+        <span style="font-size:11.5px;color:#cbd5e1;font-weight:600;">⏸️ Pausa por Época / Férias:</span>
+        <select :value="uwUniversalPrefs.wearable_pause_mode" @change="uwSavePatch({ wearable_pause_mode: ($event.target as HTMLSelectElement).value }, '✅ Modo de pausa salvo')"
+          style="padding:4px 8px;border-radius:6px;background:#020617;color:#e2e8f0;border:1px solid #334155;font-size:11px;">
+          <option value="alerts_only">Silenciar só alertas/rotinas</option>
+          <option value="pause_all">Pausar coleta e alertas</option>
+        </select>
+        <button type="button" :disabled="uwBusy" @click="uwSetPauseHours(24)" style="padding:5px 9px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:11px;cursor:pointer;">24h</button>
+        <button type="button" :disabled="uwBusy" @click="uwSetPauseHours(168)" style="padding:5px 9px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:11px;cursor:pointer;">7 dias</button>
+        <button type="button" :disabled="uwBusy" @click="uwSetPauseHours(720)" style="padding:5px 9px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:11px;cursor:pointer;">30 dias</button>
+        <button type="button" :disabled="uwBusy" @click="uwSetPauseHours(0)" style="padding:5px 9px;border-radius:6px;border:1px solid #10b981;background:#064e3b;color:#d1fae5;font-size:11px;cursor:pointer;">▶ Reativar Agora</button>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="button" :disabled="uwBusy" @click="uwTriggerHealthConnect(false)"
+          style="padding:6px 12px;border-radius:8px;border:1px solid #22d3ee;background:#0c4a6e;color:#e0f2fe;font-size:11.5px;font-weight:600;cursor:pointer;">
+          🔄 Sincronizar Health Connect (Celular)
+        </button>
+        <button type="button" :disabled="uwBusy" @click="uwTriggerHealthConnect(true)"
+          style="padding:6px 12px;border-radius:8px;border:1px solid #a855f7;background:#3b0764;color:#f3e8ff;font-size:11.5px;font-weight:600;cursor:pointer;">
+          🔓 Liberar Permissões Health Connect no Celular
+        </button>
+      </div>
+
+      <div v-if="uwUniversalPrefs.wearable_pause_until" style="margin-top:6px;font-size:11px;color:#fbbf24;">
+        ⏸️ Pausa ativa até: {{ new Date(uwUniversalPrefs.wearable_pause_until).toLocaleString('pt-BR') }} ({{ uwUniversalPrefs.wearable_pause_mode === 'pause_all' ? 'Coleta + Alertas' : 'Somente Alertas' }})
+      </div>
+      <div v-if="uwStatusMsg" style="margin-top:6px;font-size:11.5px;color:#7dd3fc;">{{ uwStatusMsg }}</div>
+    </div>
+
+</div>
 </template>
 
 <script setup lang="ts">
@@ -542,6 +608,84 @@ function stopMicTest() {
 }
 
 onUnmounted(stopMicTest);
+
+import { onMounted as uwOnMounted, ref as uwRef } from 'vue';
+
+const uwUniversalPrefs = uwRef<Record<string, any>>({
+  sensors_health_connect_ring: false,
+  wearable_universal_fusion_enabled: true,
+  wearable_mod_workout_adaptive: true,
+  wearable_mod_clinical_guardian: false,
+  wearable_mod_home_context: false,
+  wearable_mod_usage_learning: true,
+  wearable_pause_until: '',
+  wearable_pause_mode: 'alerts_only'
+});
+const uwStatusMsg = uwRef('');
+const uwBusy = uwRef(false);
+
+function uwAuthHeaders(extra: Record<string, string> = {}) {
+  const tok = localStorage.getItem('jarvis_token') || localStorage.getItem('token') || localStorage.getItem('jwt') || '';
+  return tok ? { Authorization: `Bearer ${tok}`, ...extra } : { ...extra };
+}
+
+async function uwLoadPrefs() {
+  try {
+    const r = await fetch('/api/v1/preferences', { headers: uwAuthHeaders() });
+    const j = await r.json();
+    if (j?.data) {
+      uwUniversalPrefs.value = { ...uwUniversalPrefs.value, ...j.data };
+    }
+  } catch {}
+}
+
+async function uwSavePatch(patch: Record<string, any>, msg = '✅ Salvo') {
+  uwBusy.value = true;
+  uwUniversalPrefs.value = { ...uwUniversalPrefs.value, ...patch };
+  try {
+    const r = await fetch('/api/v1/preferences', {
+      method: 'PUT',
+      headers: uwAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(patch)
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    uwStatusMsg.value = msg;
+  } catch (e: any) {
+    uwStatusMsg.value = '❌ Erro ao salvar: ' + (e?.message || 'rede');
+  } finally {
+    uwBusy.value = false;
+  }
+}
+
+function uwSetPauseHours(hours: number) {
+  if (hours <= 0) {
+    uwSavePatch({ wearable_pause_until: '' }, '🟢 Todos os módulos reativados!');
+    return;
+  }
+  const until = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  uwSavePatch({ wearable_pause_until: until, wearable_pause_mode: uwUniversalPrefs.value.wearable_pause_mode }, `⏸️ Pausado até ${new Date(until).toLocaleString('pt-BR')}`);
+}
+
+async function uwTriggerHealthConnect(openPermissions = false) {
+  uwBusy.value = true;
+  uwStatusMsg.value = openPermissions ? '📱 Abrindo permissões do Health Connect no celular...' : '🔄 Sincronizando Health Connect do celular...';
+  try {
+    const r = await fetch('/api/v1/sensors/sync-health-connect', {
+      method: 'POST',
+      headers: uwAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ deviceId: 'phone', openPermissions })
+    });
+    const j = await r.json();
+    uwStatusMsg.value = (j.success ? '✅ ' : '⚠️ ') + (j.message || j.error || 'Concluído');
+  } catch (e: any) {
+    uwStatusMsg.value = '❌ ' + (e?.message || 'Falha de rede');
+  } finally {
+    uwBusy.value = false;
+  }
+}
+
+uwOnMounted(() => { uwLoadPrefs(); });
+
 </script>
 
 <style scoped>

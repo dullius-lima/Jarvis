@@ -21,7 +21,7 @@ function normalizeColloquial(text: string): string {
 
 function stripDeviceSuffix(text: string): string {
   return normalizeColloquial(text)
-    .replace(/\s+(?:no|na|do|da)\s+(?:meu\s+|minha\s+)?(?:celular|telefone|s25|galaxy|tv|televis[aã]o|tcl|pc|computador|notebook|windows)[.!?]*$/i, '')
+    .replace(/\s+(?:no|na|do|da)\s+(?:meu\s+|minha\s+)?(?:celular|telefone|s25|galaxy|tv|televis[aã]o|tcl|rel[oó]gio|watch|pc|computador|notebook|windows)[.!?]*$/i, '')
     .replace(/\s+(?:para\s+mim|pra\s+mim|por\s+favor|agora|a[ií])[.!?]*$/i, '')
     .replace(/[.!?]+$/g, '')
     .trim();
@@ -128,8 +128,14 @@ export async function tryHandleUiControlCommand(prompt: string, originDeviceId: 
   let action = '';
   let payload: Record<string, any> = {};
 
+  // 0. Checagem ativa de sinais vitais no relógio
+  if (/(?:chequ[ea]|checar|med[ei]|medir|verifiqu[ea]|verificar|atualiz[ae])\s+(?:os\s+|meus\s+)?(?:sinais\s+vitais|batimentos|bpm|frequ[eê]ncia\s+card[ií]aca)/i.test(clean)) {
+    target = await resolveDeviceByPromptOrId('watch ' + rawClean, originDeviceId);
+    action = 'check_vitals';
+    payload = {};
+  }
   // 0A. Despertador / Alarme nativo
-  if (/(?:coloc[ae]|colocar|defin[ae]|definir|cri[ae]|criar|bot[ae]|botar|ajust[ae]|ajustar|program[ae]|programar|ativ[ae]|ativar)\s+(?:um\s+|o\s+)?(?:despertador|alarme)|^(?:despertador|alarme)\s+(?:para|às|as)/i.test(clean)) {
+  else if (/(?:coloc[ae]|colocar|defin[ae]|definir|cri[ae]|criar|bot[ae]|botar|ajust[ae]|ajustar|program[ae]|programar|ativ[ae]|ativar)\s+(?:um\s+|o\s+)?(?:despertador|alarme)|^(?:despertador|alarme)\s+(?:para|às|as)/i.test(clean)) {
     const hm = clean.match(/(?:para\s+(?:as|às)\s+|às\s+|as\s+|para\s+)?(\d{1,2})(?:\s*(?::|h|horas?\s*e?)\s*(\d{1,2}))?(?:\s*(?:horas?|h|da\s+manh[aã]|da\s+tarde|da\s+noite))?/i);
     if (hm) {
       let hour = parseInt(hm[1], 10);

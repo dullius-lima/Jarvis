@@ -507,7 +507,16 @@ export function registerDeviceMeshRoutes(app: Express, pool?: any) {
   app.post('/api/v1/device/sync-context', async (req: Request, res: Response) => {
     if (!(await isAuthorizedDeviceOrAdmin(req))) return res.status(401).json({ success: false, error: 'Não autorizado' });
     try {
-      const { deviceId = 'galaxy_s25', apps = [], contacts = [] } = req.body || {};
+      const { deviceId = 'galaxy_s25', apps = [], contacts = [], usagePatterns = [] } = req.body || {};
+      if (dbPool && Array.isArray(usagePatterns) && usagePatterns.length > 0) {
+        const uKey = `device_usage:${String(deviceId)}`;
+        await dbPool.query(
+          `INSERT INTO dynamic_collections (collection_name, event_id, document_data, webhook_source, execution_status)
+           VALUES ('device_usage_patterns', $1, $2::jsonb, $3, 'LEARNED')
+           ON CONFLICT (event_id) DO UPDATE SET document_data = EXCLUDED.document_data, created_at = NOW();`,
+          [uKey, JSON.stringify({ deviceId, usagePatterns, appsCount: apps.length, updatedAt: new Date().toISOString() }), String(deviceId)]
+        ).catch(() => {});
+      }
       if (Array.isArray(apps) && apps.length > 0) deviceAppsRegistry.set(String(deviceId), apps);
       const dbPool = pool || (await import('../config/database.js')).pool;
       let savedContacts = 0;
