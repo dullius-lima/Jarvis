@@ -214,6 +214,24 @@ public class DeviceCommandExecutor {
                     return;
                 }
                 if ("UI_CONTROL".equals(obj.optString("type"))) {
+                String hcAct = obj.optString("action", "");
+                if ("sync_health_connect".equals(hcAct) || "open_health_connect".equals(hcAct)) {
+                    final String hcReqId = obj.optString("requestId", "");
+                    final Context appC = ctx.getApplicationContext();
+                    cmdPool.execute(() -> {
+                        String hcRes = "open_health_connect".equals(hcAct)
+                                ? (JarvisHealthConnectBridge.openPermissionsScreen(appC)
+                                    ? "ACK:Tela de permissões do Health Connect aberta no celular."
+                                    : "ERR:Não foi possível abrir o Health Connect neste celular.")
+                                : JarvisHealthConnectBridge.syncNowBlocking(appC, true);
+                        try {
+                            if (!hcReqId.isEmpty()) {
+                                sendWsJson(new JSONObject().put("type", "ui_ack").put("requestId", hcReqId).put("result", hcRes));
+                            }
+                        } catch (Throwable ignored) {}
+                    });
+                    return;
+                }
                 final Context appC = ctx.getApplicationContext();
                 cmdPool.execute(() -> JarvisUiController.execute(appC, obj));
                 return;

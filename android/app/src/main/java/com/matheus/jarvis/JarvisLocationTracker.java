@@ -328,11 +328,14 @@ public class JarvisLocationTracker {
             long now = System.currentTimeMillis();
             if (forceOnDemand && (now - lastSensorPostTs < 15_000L)) return;
 
-            JSONObject prefs = fetchServerPrefs();
+            JSONObject prefs = fetchServerPrefs(app);
             if (prefs == null) return;
             if (!prefs.optBoolean("sensors_master_enabled", false)) return;
 
             if ("watch".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_watch_biometrics", false)) return;
+            if ("phone".equals(SENSOR_SOURCE_TYPE) && prefs.optBoolean("sensors_health_connect_ring", false)) {
+                new Thread(() -> JarvisHealthConnectBridge.syncNowBlocking(app, forceOnDemand), "JarvisHC").start();
+            }
             if ("phone".equals(SENSOR_SOURCE_TYPE) && !prefs.optBoolean("sensors_phone_environment", false)) return;
 
             int intervalMin = prefs.optInt("sensors_sync_interval_min", 15);
@@ -438,11 +441,15 @@ public class JarvisLocationTracker {
         } catch (Exception ignored) {}
     }
 
-    private static JSONObject fetchServerPrefs() {
+    private static JSONObject fetchServerPrefs(Context app) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(BASE_URL + "/api/v1/preferences").openConnection();
             c.setRequestMethod("GET");
+            String devId = JarvisDeviceIdentity.getDeviceId(app);
+            String token = resolveDeviceToken(app);
+            if (devId != null && !devId.isEmpty()) c.setRequestProperty("x-device-id", devId);
+            if (token != null && !token.isEmpty()) c.setRequestProperty("x-device-token", token);
             c.setConnectTimeout(3000);
             c.setReadTimeout(3000);
             if (c.getResponseCode() != 200) return null;
